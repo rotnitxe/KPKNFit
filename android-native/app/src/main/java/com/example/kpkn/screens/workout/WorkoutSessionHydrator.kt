@@ -18,6 +18,7 @@ import com.example.kpkn.data.models.normalizeMobilityCompatibility
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.data.repository.StartWorkoutResult
 import com.example.kpkn.domain.exercises.normalizedIdentityFields
+import com.example.kpkn.domain.exercises.resolvedCanonicalExerciseId
 import com.example.kpkn.domain.exercises.catalogv2.SessionCatalogNameReconciler
 import com.example.kpkn.domain.training.ProgramProgressEngine
 import com.example.kpkn.domain.training.ProgramExecutionReplacementEngine
@@ -190,6 +191,8 @@ class WorkoutSessionHydrator(
         }
         val restoredSession = com.example.kpkn.domain.training.ExerciseTrainingMax.hydrateSession(program, resumedState?.session ?: executionSession)
             .normalizeMobilityCompatibility()
+            .normalizedIdentityFields()
+            .let(::reconcileHydratedSessionNames)
             .let(ports::normalizeSupersetsForWorkout)
             .let(ports::sanitizeSessionLoadModes)
         val restoredCompletedSets = resumedState?.completedSets ?: emptyMap()
@@ -276,13 +279,23 @@ class WorkoutSessionHydrator(
         }
 
         if (resumedState == null) {
+            val sortedHistoryLogs = repository.history.value
+                .sortedByDescending { com.example.kpkn.domain.time.TrainingDates.logDateMs(it) }
             for (exercise in exercisesForMode) {
                 val exKey = ports.canonicalExerciseKey(exercise)
+                val configId = exercise.catalogConfigurationId?.takeIf { it.isNotBlank() }
                 val tags = restoredUserCreatedTags[exKey].orEmpty().toMutableList()
-                val selectedPlanTag = exercise.workoutTagId?.let { id -> tags.firstOrNull { it.id == id } }
+                val anyNonDefaultOwnsUntagged = tags.any {
+                    !it.isDefault && !WorkoutTagResolver.isDefaultName(it.name) && it.ownsUntaggedHistory
+                }
+                val selectedPlanTag = exercise.workoutTagId?.let { id ->
+                    tags.firstOrNull { it.id == id && !it.isDefault && !WorkoutTagResolver.isDefaultName(it.name) }
+                        ?: tags.firstOrNull { it.id == id }
+                }
                 val existingDefault = tags.firstOrNull { it.isDefault || WorkoutTagResolver.isDefaultName(it.name) }
                 val defaultTag = existingDefault?.let { existing ->
-                    existing.copy(isDefault = true, ownsUntaggedHistory = true).also { updated ->
+                    val targetOwnsUntagged = if (anyNonDefaultOwnsUntagged) false else true
+                    existing.copy(isDefault = true, ownsUntaggedHistory = targetOwnsUntagged).also { updated ->
                         if (updated != existing) repository.upsertWorkoutTag(updated)
                     }
                 } ?: WorkoutTagResolver.withNormalized(
@@ -292,13 +305,36 @@ class WorkoutSessionHydrator(
                         exerciseKey = exKey,
                         createdAtIso = java.time.Instant.now().toString(),
                         lastUsedAtIso = java.time.Instant.now().toString(),
-                        ownsUntaggedHistory = true,
+                        ownsUntaggedHistory = !anyNonDefaultOwnsUntagged,
                         isDefault = true,
                     ),
                 ).also { created -> repository.upsertWorkoutTag(created) }
-                if (defaultTag !in tags) tags += defaultTag
+                val defaultIdx = tags.indexOfFirst { it.id == defaultTag.id }
+                if (defaultIdx >= 0) tags[defaultIdx] = defaultTag else tags += defaultTag
                 restoredUserCreatedTags[exKey] = tags
-                val chosen = selectedPlanTag?.takeUnless { it.id == defaultTag.id } ?: defaultTag
+
+                fun tagFromLog(log: com.example.kpkn.data.models.WorkoutLog): WorkoutTag? {
+                    val matchedEx = log.completedExercises.firstOrNull { ce ->
+                        val sameConfig = configId != null && ce.catalogConfigurationId == configId
+                        val sameKey = ce.resolvedCanonicalExerciseId().equals(exKey, ignoreCase = true) || ce.exerciseId == exercise.id
+                        sameConfig || (configId == null && sameKey)
+                    }
+                    val fromSet = matchedEx?.sets?.lastOrNull { !it.skipped && !it.isWarmup && !it.tagId.isNullOrBlank() }?.tagId
+                    val fromMap = matchedEx?.let { ce -> log.exerciseTagIds[ce.exerciseId] } ?: log.exerciseTagIds[exercise.id]
+                    val tid = fromSet ?: fromMap ?: return null
+                    return tags.firstOrNull { it.id == tid }
+                }
+
+                val historyTag = priorSessionLog?.let(::tagFromLog)
+                    ?: sortedHistoryLogs.firstNotNullOfOrNull(::tagFromLog)
+                val recentNonDefaultTag = tags
+                    .filterNot { it.id == defaultTag.id || it.isDefault || WorkoutTagResolver.isDefaultName(it.name) }
+                    .filter { it.lastUsedAtIso.isNotBlank() }
+                    .maxByOrNull { it.lastUsedAtIso }
+                val chosen = selectedPlanTag?.takeUnless { it.id == defaultTag.id }
+                    ?: historyTag
+                    ?: recentNonDefaultTag
+                    ?: defaultTag
                 restoredActiveTags[exercise.id] = listOf(chosen.id)
                 restoredTags[exercise.id] = chosen.name
                 val chosenProfile = hydratedProfiles.first.values.firstOrNull { profile ->
@@ -318,8 +354,12 @@ class WorkoutSessionHydrator(
         exercisesForMode.filter { it.id !in restoredActiveTags }.forEach { exercise ->
             val exKey = ports.canonicalExerciseKey(exercise)
             val tags = restoredUserCreatedTags[exKey].orEmpty().toMutableList()
-            val default = tags.firstOrNull { it.isDefault || WorkoutTagResolver.isDefaultName(it.name) }
-                ?.let { it.copy(isDefault = true, ownsUntaggedHistory = true) }
+            val anyNonDefaultOwnsUntagged = tags.any {
+                !it.isDefault && !WorkoutTagResolver.isDefaultName(it.name) && it.ownsUntaggedHistory
+            }
+            val existingDefault = tags.firstOrNull { it.isDefault || WorkoutTagResolver.isDefaultName(it.name) }
+            val default = existingDefault
+                ?.let { it.copy(isDefault = true, ownsUntaggedHistory = !anyNonDefaultOwnsUntagged) }
                 ?: WorkoutTagResolver.withNormalized(
                     com.example.kpkn.data.models.WorkoutTag(
                         id = java.util.UUID.randomUUID().toString(),
@@ -327,12 +367,18 @@ class WorkoutSessionHydrator(
                         exerciseKey = exKey,
                         createdAtIso = java.time.Instant.now().toString(),
                         lastUsedAtIso = java.time.Instant.now().toString(),
-                        ownsUntaggedHistory = true,
+                        ownsUntaggedHistory = !anyNonDefaultOwnsUntagged,
                         isDefault = true,
                     ),
                 )
-            if (default !in tags) tags += default
-            if (tags.firstOrNull { it.id == default.id } != default) repository.upsertWorkoutTag(default)
+            val defaultIdx = tags.indexOfFirst { it.id == default.id }
+            if (defaultIdx >= 0) {
+                if (tags[defaultIdx] != default) repository.upsertWorkoutTag(default)
+                tags[defaultIdx] = default
+            } else {
+                tags += default
+                repository.upsertWorkoutTag(default)
+            }
             restoredUserCreatedTags[exKey] = tags
             val executionTag = restoredTags[exercise.id]?.let { token ->
                 tags.firstOrNull { it.id == token || WorkoutTagResolver.namesMatch(it.name, token) }
@@ -419,9 +465,7 @@ class WorkoutSessionHydrator(
 
         updateState {
             it.copy(
-                session = restoredSession.normalizedIdentityFields()
-                    .let(::reconcileHydratedSessionNames)
-                    .let(ports::normalizeSupersetsForWorkout),
+                session = restoredSession,
                 loadSuggestions = restoredSuggestions,
                 activeMode = restoredMode,
                 weekId = resolvedWeekId,
@@ -480,9 +524,11 @@ class WorkoutSessionHydrator(
                 ),
                 pacingAlertMode = PacingAlertMode.fromStored(resumedState?.pacingAlertMode),
                 localBudgetStartedAtMs = resumedState?.localBudgetStartedAtMs.orEmpty(),
-                exerciseNotes = resumedState?.exerciseNotes.orEmpty(),
+                exerciseNotes = resumedState?.exerciseNotes?.takeIf { it.isNotEmpty() }
+                    ?: priorSessionLog?.exerciseNotes.orEmpty(),
                 exercisePhotos = resumedState?.exercisePhotos.orEmpty(),
                 sessionMilestones = resumedState?.sessionMilestones.orEmpty(),
+                pendingStructuralChanges = resumedState?.pendingStructuralChanges.orEmpty(),
                 sessionNotes = resumedState?.sessionNotes.orEmpty(),
                 recordedSportId = resumedState?.recordedSportId,
                 sessionSavedNotes = resumedState?.sessionSavedNotes ?: priorSessionLog?.sessionSavedNotes.orEmpty(),

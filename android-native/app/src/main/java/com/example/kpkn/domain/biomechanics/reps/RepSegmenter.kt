@@ -1890,7 +1890,8 @@ object RepSegmenter {
             // Si la serie empieza y acaba abajo (en reposo), la polaridad es la buena aunque haya pausas largas arriba.
             val start = edgeLevel(fromStart = true)
             val end = edgeLevel(fromStart = false)
-            return !(!start.isNaN() && !end.isNaN() && start < mid && end < mid)
+            val strictFloor = if (profile.id == AnalysisProfileId.TRICEPS_EXTENDED_REST) lRest + 0.30 * aFull else mid
+            return !(!start.isNaN() && !end.isNaN() && start < strictFloor && end < strictFloor)
         }
 
         /** Mediana de rd en el primer (o el último) segundo con datos de la serie; NaN si no hay. */

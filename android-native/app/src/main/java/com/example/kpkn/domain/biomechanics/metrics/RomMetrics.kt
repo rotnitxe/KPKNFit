@@ -1,6 +1,7 @@
 package com.example.kpkn.domain.biomechanics.metrics
 
 import com.example.kpkn.domain.biomechanics.kinematics.Side
+import com.example.kpkn.domain.biomechanics.kinematics.ViewKind
 import com.example.kpkn.domain.biomechanics.pose.PoseLandmark
 import com.example.kpkn.domain.biomechanics.profiles.AnalysisProfileId
 import com.example.kpkn.domain.biomechanics.profiles.RomAngle
@@ -11,8 +12,8 @@ import com.example.kpkn.domain.biomechanics.reps.RepCycle
  * cifras de la serie salen de las repeticiones FULL: [sdDeg] necesita 2, y [trendDeg] y [slopeDegPerRep], al menos
  * `MetricsTuning.romTrendMinFull`.
  *
- * @property trendDeg media de las 2 últimas FULL − media de las 2 primeras (negativo: el recorrido se acorta).
- * @property slopeDegPerRep pendiente OLS del ROM frente al número de repetición, en °/rep.
+ * [source] indica si el ángulo proviene de imagen 2D corregida o de 3D «world» aproximado en vistas oblicuas.
+ * [perRepVerticalCm], [perRepVerticalPct] y [verticalMeanCm] miden la excursión vertical del punto de barra.
  */
 class RomSummary(
     val available: Boolean,
@@ -22,36 +23,64 @@ class RomSummary(
     val cvPct: Double?,
     val trendDeg: Double?,
     val slopeDegPerRep: Double?,
+    val source: RomSource? = null,
+    val perRepVerticalCm: DoubleArray = DoubleArray(0),
+    val perRepVerticalPct: DoubleArray = DoubleArray(0),
+    val verticalMeanCm: Double? = null,
 )
 
 /**
  * ROM por repetición y por serie (§7, «ROM»).
  *
- * - **Por repetición:** el rango del ángulo del perfil (`JointAngleSeries`, a 5 Hz) durante la repetición. Para una repetición
- *   que sale del reposo, llega a un giro y vuelve es |ángulo(giro) − ángulo(salida)|, pero no depende del instante exacto del
- *   giro: se busca entre la salida y la llegada de `RepPhaseResult` con un margen de [MetricsTuning.repWindowMarginS] (la
- *   salida y la llegada de la sentadilla sin disco se sitúan a ±0,5 s) y sobre una media móvil de 0,3 s que quita el ruido
- *   del pico.
+ * - **Por repetición:** el rango del ángulo del perfil (`JointAngleSeries`, a 5 Hz) durante la repetición, usando
+ *   el suavizado ligero de [MetricsTuning.extremumWindowS] para no aplanar los picos en repeticiones rápidas.
  * - **Por serie:** media, DE, CV y tendencia de las FULL.
- * - **Disponibilidad:** solo si la vista está en `metricViews` del perfil; en RAISE (β no depende del giro), en cualquier vista.
- *   En otra vista no hay ROM (D17: en oblicuo no hay ROM en v1).
+ * - **Disponibilidad:** 2D en las vistas métricas del perfil (o RAISE en cualquiera); en vistas `OBLIQUE` o `FRONT`
+ *   para rodilla/cadera/codo usa respaldo 3D «world» marcado como [RomSource.WORLD_3D_APPROX].
  */
 object RomMetrics {
-    fun compute(ctx: MetricContext): RomSummary {
+    fun compute(ctx: MetricContext, calibration: PathCalibration? = null): RomSummary {
         val cycles = ctx.cycles
         val perRep = DoubleArray(cycles.size) { Double.NaN }
-        val none = RomSummary(false, perRep, null, null, null, null, null)
+        val perRepVertCm = DoubleArray(cycles.size) { Double.NaN }
+        val perRepVertPct = DoubleArray(cycles.size) { Double.NaN }
+        val verticalMeanCm = computeVerticalBarRom(ctx, calibration, perRepVertCm, perRepVertPct)
+        val none = RomSummary(
+            available = false,
+            perRepDeg = perRep,
+            meanDeg = null,
+            sdDeg = null,
+            cvPct = null,
+            trendDeg = null,
+            slopeDegPerRep = null,
+            source = null,
+            perRepVerticalCm = perRepVertCm,
+            perRepVerticalPct = perRepVertPct,
+            verticalMeanCm = verticalMeanCm,
+        )
         val angle = ctx.profile.romAngle ?: return none
         if (cycles.isEmpty() || !ctx.geometryOk) return none
-        if (angle != RomAngle.ARM_ELEVATION && !ctx.metricViewOk) return none
 
+        val use2d = angle == RomAngle.ARM_ELEVATION || ctx.metricViewOk
+        val supportsWorld3d = !use2d &&
+            angle in setOf(RomAngle.KNEE, RomAngle.HIP, RomAngle.ELBOW) &&
+            ctx.view == ViewKind.OBLIQUE &&
+            ctx.profile.metricViews.isNotEmpty()
+        if (!use2d && !supportsWorld3d) return none
+
+        val romSource = if (use2d) RomSource.IMAGE_2D else RomSource.WORLD_3D_APPROX
         val tuning = ctx.tuning
         val smoothed = HashMap<Side, DoubleArray>()
         val missing = HashSet<Side>()
         fun smoothedOf(side: Side): DoubleArray? {
             smoothed[side]?.let { return it }
             if (side in missing) return null
-            val sm = JointAngleSeries.build(ctx.prepared, angle, side, tuning)?.let { SeriesMath.movingAverage(it.v, ctx.extremumHalf) }
+            val built = if (use2d) {
+                JointAngleSeries.build(ctx.prepared, angle, side, tuning)
+            } else {
+                JointAngleSeries.buildWorld3d(ctx.prepared, angle, side, tuning)
+            }
+            val sm = built?.let { SeriesMath.movingAverage(it.v, ctx.extremumHalf) }
             if (sm == null) missing.add(side) else smoothed[side] = sm
             return sm
         }
@@ -72,7 +101,21 @@ object RomMetrics {
             if (cycle.kind == RepKind.FULL && !perRep[k].isNaN()) fullRoms.add(perRep[k])
         }
         val available = perRep.any { !it.isNaN() }
-        if (fullRoms.isEmpty()) return RomSummary(available, perRep, null, null, null, null, null)
+        if (fullRoms.isEmpty()) {
+            return RomSummary(
+                available = available,
+                perRepDeg = perRep,
+                meanDeg = null,
+                sdDeg = null,
+                cvPct = null,
+                trendDeg = null,
+                slopeDegPerRep = null,
+                source = if (available) romSource else null,
+                perRepVerticalCm = perRepVertCm,
+                perRepVerticalPct = perRepVertPct,
+                verticalMeanCm = verticalMeanCm,
+            )
+        }
 
         val mean = fullRoms.average()
         val sd = SeriesMath.sampleSd(fullRoms)
@@ -88,7 +131,53 @@ object RomMetrics {
             cvPct = SeriesMath.finiteOrNull(cv),
             trendDeg = SeriesMath.finiteOrNull(trend),
             slopeDegPerRep = SeriesMath.finiteOrNull(slope),
+            source = romSource,
+            perRepVerticalCm = perRepVertCm,
+            perRepVerticalPct = perRepVertPct,
+            verticalMeanCm = verticalMeanCm,
         )
+    }
+
+    private fun computeVerticalBarRom(
+        ctx: MetricContext,
+        calibration: PathCalibration?,
+        perRepCmOut: DoubleArray,
+        perRepPctOut: DoubleArray,
+    ): Double? {
+        val barY = ctx.barYSmooth ?: return null
+        val cycles = ctx.cycles
+        if (cycles.isEmpty()) return null
+        val excursionsBh = DoubleArray(cycles.size) { Double.NaN }
+        var refFullMax = 0.0
+        for ((k, cycle) in cycles.withIndex()) {
+            val w = ctx.repWindow(cycle, 0.0) ?: continue
+            if (SeriesMath.validFraction(barY, w.first, w.last) < ctx.tuning.metrics.minWindowValidFraction) continue
+            val high = SeriesMath.maxIn(barY, w.first, w.last)
+            val low = SeriesMath.minIn(barY, w.first, w.last)
+            if (high.isNaN() || low.isNaN()) continue
+            val exc = high - low
+            if (exc > 0.0) {
+                excursionsBh[k] = exc
+                if (cycle.kind == RepKind.FULL && exc > refFullMax) refFullMax = exc
+            }
+        }
+        val ref = if (refFullMax > 0.0) refFullMax else excursionsBh.filter { !it.isNaN() }.maxOrNull() ?: return null
+        val s = ctx.bodyHeightFh
+        val cmPerBhV = if (calibration != null && s != null && s > 0.0) {
+            s * calibration.frameHeightPx * calibration.metersPerPxV * 100.0
+        } else Double.NaN
+        val fullCms = ArrayList<Double>()
+        for (k in cycles.indices) {
+            val exc = excursionsBh[k]
+            if (exc.isNaN()) continue
+            perRepPctOut[k] = (exc / ref * 100.0).coerceIn(0.0, 200.0)
+            if (!cmPerBhV.isNaN()) {
+                val cm = exc * cmPerBhV
+                perRepCmOut[k] = cm
+                if (cycles[k].kind == RepKind.FULL) fullCms.add(cm)
+            }
+        }
+        return if (fullCms.isEmpty()) null else SeriesMath.finiteOrNull(fullCms.average())
     }
 
     /** La tendencia compara las medias de las [TREND_REPS] últimas y las [TREND_REPS] primeras FULL. */

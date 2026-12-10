@@ -53,6 +53,7 @@ object FoodPreparations {
     fun of(state: FoodStateV2): FoodPreparation = when (state) {
         FoodStateV2.RAW -> FoodPreparation.RAW
         FoodStateV2.COOKED -> FoodPreparation.COOKED
+        FoodStateV2.SAUTEED -> FoodPreparation.SAUTEED
         FoodStateV2.STEAMED -> FoodPreparation.STEAMED
         FoodStateV2.GRILLED -> FoodPreparation.GRILLED
         FoodStateV2.BAKED -> FoodPreparation.BAKED

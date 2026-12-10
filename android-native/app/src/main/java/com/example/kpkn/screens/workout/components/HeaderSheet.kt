@@ -55,7 +55,7 @@ internal fun HeaderSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, d
     val exit by animateFloatAsState(if (closing) 1f else 0f, tween(if (reduced) 0 else 180), label = "header-sheet-exit")
     val travel = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
     LaunchedEffect(closing) {
-        // Si `onDismiss` no cierra (p. ej. «Configurar serie» con cambios pide confirmar), la hoja vuelve a su sitio en vez de quedar
+        // Si `onDismiss` no cierra (p. ej. «Editar series» con cambios pide confirmar), la hoja vuelve a su sitio en vez de quedar
         // invisible bajo el velo; si cierra, la hoja sale de la composición en el mismo cuadro.
         if (closing) { if (!reduced) delay(180); onDismiss(); closing = false }
     }

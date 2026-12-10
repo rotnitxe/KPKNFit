@@ -120,7 +120,6 @@ private fun TrainingChoiceStep(step: SetupStepId, state: SetupWizardState, vm: S
             onSelect = { value -> if (value !in selected) vm.setStepChoice(step, value) },
         )
     }
-    SetupBodySkipAction(step = step, vm = vm)
 }
 
 // ─── Avisos de rechazo (Paquete A · C3/C4 y Paquete C · C.P11) ─────────────────────────────────────────────────

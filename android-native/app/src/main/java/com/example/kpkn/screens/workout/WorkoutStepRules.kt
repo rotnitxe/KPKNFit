@@ -11,6 +11,7 @@ import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.data.models.isCardio
 import com.example.kpkn.data.models.supersetGroupRefOrLegacyId
 import com.example.kpkn.domain.workout.SupersetRules
+import com.example.kpkn.domain.workout.expectedSideNamesForSetIndex
 
 enum class WorkoutStepType {
     CARDIO,
@@ -257,18 +258,8 @@ object WorkoutStepRules {
      * canonical step builder all use this exact ordering so L→R/R→L never
      * diverges between surfaces.
      */
-    fun workingSidesForSet(exercise: Exercise, setIndex: Int): List<String> {
-        if (!exercise.isEffectivelyUnilateral()) return emptyList()
-        val set = exercise.sets.getOrNull(setIndex) ?: return emptyList()
-        val hasLeftOnly = set.leftTarget != null && set.rightTarget == null
-        val hasRightOnly = set.rightTarget != null && set.leftTarget == null
-        return when {
-            hasLeftOnly -> listOf("left")
-            hasRightOnly -> listOf("right")
-            exercise.unilateralSideOrder == UnilateralSideOrder.LEFT_RIGHT -> listOf("left", "right")
-            else -> listOf("right", "left")
-        }
-    }
+    fun workingSidesForSet(exercise: Exercise, setIndex: Int): List<String> =
+        exercise.expectedSideNamesForSetIndex(setIndex)
 
     fun buildSetPositions(
         session: Session,

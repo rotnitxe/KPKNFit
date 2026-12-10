@@ -523,7 +523,8 @@ class SessionEditorManualOverrideTest {
             SessionEditorDraftStore.rulePreferencesWriteOverrideForTests = null
         }
         assertFalse("no debe navegar al salir mientras el editor pref-only requiera retry: ${committedWithPreferenceFailure.message}", committedWithPreferenceFailure.success)
-        assertTrue("Room confirmó la edición aunque la preferencia siga pendiente", committedWithPreferenceFailure.message.contains("guardado en Room"))
+        assertFalse("el aviso al usuario no debe exponer jerga técnica de Room", committedWithPreferenceFailure.message.contains("Room", ignoreCase = true))
+        assertTrue("confirma que la sesión sí se guardó aunque falten ajustes", committedWithPreferenceFailure.message.contains("se guardó", ignoreCase = true))
         assertTrue("per-session preferences remain dirty", vm.uiState.value.hasUnsavedChanges)
         assertNull("committed transfer is removed from the recoverable draft", vm.uiState.value.pendingTransferToDays)
         val recovery = vm.persistedDraftFor("week", 0, 0, sessionId)
@@ -1157,7 +1158,8 @@ class SessionEditorManualOverrideTest {
 
         val partial = withFailingRulePreferenceWrite(programId, sessionId) { vm.saveSession() }
         assertFalse(partial.message, partial.success)
-        assertTrue(partial.message, partial.message.contains("guardado en Room"))
+        assertFalse(partial.message, partial.message.contains("Room", ignoreCase = true))
+        assertTrue(partial.message, partial.message.contains("se guardó", ignoreCase = true))
         assertTrue("los extras siguen pendientes", vm.uiState.value.hasUnsavedChanges)
         assertNull("la transferencia consumida no vuelve", vm.uiState.value.pendingTransferToDays)
         assertEquals(SessionEditorGlobalRuleExtras(), vm.uiState.value.savedRuleExtras)

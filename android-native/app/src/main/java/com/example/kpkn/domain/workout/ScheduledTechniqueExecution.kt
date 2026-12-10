@@ -79,6 +79,8 @@ fun ExerciseSet.isInlineEditorScheduledTechnique(): Boolean {
     val technique = plannedIntensityTechniques.firstOrNull {
         it.type == TechniqueType.DROP_SET || it.type == TechniqueType.REST_PAUSE
     } ?: return false
+    if (technique.params["chainSet"] == "true") return false
+    if (technique.params["inlineEditor"] == "true" || isMyoReps()) return true
     return when (technique.type) {
         TechniqueType.DROP_SET -> technique.params.containsKey("weightPcts")
         TechniqueType.REST_PAUSE -> restAfterSeconds == null
@@ -260,7 +262,7 @@ object MyoRepsPreset {
         val technique = com.example.kpkn.data.models.PlannedTechnique(
             id = existing?.id ?: java.util.UUID.randomUUID().toString(), type = TechniqueType.REST_PAUSE,
             params = existing?.params.orEmpty() + mapOf("style" to "myo", "count" to count.coerceIn(1,5).toString(), "reps" to reps.coerceIn(3,5).toString(),
-                "pauseSeconds" to pauseSeconds.coerceIn(10,30).toString(), "betweenMarked" to "true"))
+                "pauseSeconds" to pauseSeconds.coerceIn(10,30).toString(), "betweenMarked" to "true", "inlineEditor" to "true"))
         return set.copy(isRestPause = true,isDropSet = false,dropSets = emptyList(),restPauses = emptyList(),restAfterSeconds = null,
             plannedIntensityTechniques = set.plannedIntensityTechniques.filterNot { it.type == TechniqueType.REST_PAUSE || it.type == TechniqueType.DROP_SET } + technique)
     }

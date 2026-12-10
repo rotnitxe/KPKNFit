@@ -2,6 +2,7 @@ package com.example.kpkn.screens.sessioneditor.components
 
 import com.example.kpkn.domain.performance.StrengthModel
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import com.example.kpkn.ui.design.motion.KpknDuration
@@ -81,6 +82,9 @@ import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
 import com.example.kpkn.screens.onboarding.design.entreno.plan.ExercisePattern
 import com.example.kpkn.screens.onboarding.design.entreno.plan.PatternGlyph
 import com.example.kpkn.screens.onboarding.design.entreno.plan.exercisePatternOf
+import com.example.kpkn.screens.onboarding.design.wizardReducedMotion
+import com.example.kpkn.screens.sessioneditor.SessionEditorDragTarget
+import com.example.kpkn.screens.sessioneditor.registerSessionEditorGrip
 import com.example.kpkn.screens.sessioneditor.resolvePartAccent
 import com.example.kpkn.screens.sessioneditor.safeDoubleOrNull
 import com.example.kpkn.screens.sessioneditor.safeIntOrNull
@@ -146,9 +150,18 @@ internal fun ExerciseEditorCard(
     showCardioPlacementChip: Boolean = false,
     onToggleCardioPlacement: (() -> Unit)? = null,
     cardioHistory: com.example.kpkn.domain.cardio.CardioTypeHistory? = null,
+    expandedOverride: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+    gripRegistrationKey: String? = null,
+    gripTarget: SessionEditorDragTarget.Exercise? = null,
 ) {
     val local = rememberExerciseEditorLocalState(exercise)
-    var expanded by rememberSaveable(exercise.id) { mutableStateOf(false) }
+    var internalExpanded by rememberSaveable(exercise.id) { mutableStateOf(false) }
+    val expanded = expandedOverride ?: internalExpanded
+    fun setExpanded(next: Boolean) {
+        if (onExpandedChange != null) onExpandedChange(next)
+        else internalExpanded = next
+    }
     var showCustomUnitModal by local.showCustomUnitModal
     var showGoalSheet by local.showGoalSheet
     var rmInputMode by local.rmInputMode
@@ -219,14 +232,15 @@ internal fun ExerciseEditorCard(
         rmInputMode = if (exercise.prFor1RM != null) "pr" else rmInputMode
     }
     LaunchedEffect(autoExpand) {
-        if (autoExpand) { expanded = true; onAutoExpandHandled() }
+        if (autoExpand) { setExpanded(true); onAutoExpandHandled() }
     }
 
     // Pulido v1 · EDITOR · A2: el borrado pendiente de esta fila (lo provee la lista) y si hay otra fila en el aire (se pliegan las abiertas).
     val removal = LocalEdRemoval.current
     val listDragging = LocalEdListDragging.current
+    val reducedMotion = wizardReducedMotion()
     LaunchedEffect(listDragging, removal.pending) {
-        if ((listDragging || removal.pending) && expanded) expanded = false
+        if ((listDragging || removal.pending) && expanded) setExpanded(false)
     }
     val rowTitle = remember(displayParts, exercise.isEffectivelyUnilateral()) {
         edRowTitle(displayParts.parentName, displayParts.chips, exercise.isEffectivelyUnilateral())
@@ -237,8 +251,8 @@ internal fun ExerciseEditorCard(
             .fillMaxWidth()
             .then(if (cardio != null) Modifier.cardioFreshFlash(exercise.id) else Modifier)
             .onGloballyPositioned { onBoundsChange(it.boundsInWindow()) }
-            // Al ordenar, la fila que se arrastra se queda vacía: su sitio lo ocupa el hueco punteado y la ficha levantada flota encima.
-            .graphicsLayer { alpha = if (isDragging) 0f else 1f },
+            // Al ordenar, la fila original queda tenue como referencia mientras la ficha levantada sigue al dedo.
+            .graphicsLayer { alpha = if (isDragging) 0.22f else 1f },
     ) {
         // Fila plegada (`.ed-row`): el asa, la miniatura, el texto, la estrella y la flecha se deslizan juntos para borrar; el asa tiene su gesto.
         EdSwipeDeleteRow(
@@ -254,15 +268,14 @@ internal fun ExerciseEditorCard(
             val latestOnDrag = rememberUpdatedState(onDrag)
             val latestOnDragEnd = rememberUpdatedState(onDragEnd)
             val latestOnDragCancel = rememberUpdatedState(onDragCancel)
-            EdExerciseRow(
-                title = rowTitle,
-                dose = dose,
-                expanded = expanded,
-                onToggle = { expanded = !expanded },
-                onLongPress = onOpenQuickActions,
-                showGrip = enableDrag,
-                gripLifted = isDragging,
-                gripModifier = Modifier
+            val baseGripModifier = if (gripTarget != null && gripRegistrationKey != null) {
+                Modifier.registerSessionEditorGrip(
+                    key = gripRegistrationKey,
+                    target = gripTarget,
+                    enabled = enableDrag && !removal.pending,
+                )
+            } else {
+                Modifier
                     .onGloballyPositioned { coords ->
                         val b = coords.boundsInWindow()
                         handleWindowOrigin = Offset(b.left, b.top)
@@ -282,7 +295,17 @@ internal fun ExerciseEditorCard(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             latestOnDragCancel.value()
                         },
-                    ),
+                    )
+            }
+            EdExerciseRow(
+                title = rowTitle,
+                dose = dose,
+                expanded = expanded,
+                onToggle = { setExpanded(!expanded) },
+                onLongPress = onOpenQuickActions,
+                showGrip = enableDrag,
+                gripLifted = isDragging,
+                gripModifier = baseGripModifier,
                 bodyModifier = if (memberBox) {
                     swipeModifier
                         .padding(horizontal = 8.dp)
@@ -331,7 +354,11 @@ internal fun ExerciseEditorCard(
         AnimatedVisibility(
             visible = expanded && !removal.pending,
             enter = expandVertically(kpknTween<androidx.compose.ui.unit.IntSize>(KpknDuration(300), KpknMotion.Estandar)),
-            exit = shrinkVertically(kpknTween<androidx.compose.ui.unit.IntSize>(KpknDuration(300), KpknMotion.Estandar)),
+            exit = if (listDragging || reducedMotion) {
+                ExitTransition.None
+            } else {
+                shrinkVertically(kpknTween<androidx.compose.ui.unit.IntSize>(KpknDuration(300), KpknMotion.Estandar))
+            },
         ) {
             ExerciseEditorExpanded(
                 exercise = exercise,

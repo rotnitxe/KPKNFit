@@ -26,6 +26,14 @@ data class BodyRecordDraft(
     val armCm: Double? = null,
     val thighCm: Double? = null,
     val neckCm: Double? = null,
+    val armLeftCm: Double? = null,
+    val armRightCm: Double? = null,
+    val thighLeftCm: Double? = null,
+    val thighRightCm: Double? = null,
+    val calfLeftCm: Double? = null,
+    val calfRightCm: Double? = null,
+    val forearmLeftCm: Double? = null,
+    val forearmRightCm: Double? = null,
 )
 
 /** Medición nueva a [now], sin cifras. */
@@ -43,6 +51,14 @@ fun bodyRecordFrom(row: BodyHistoryRow): BodyRecordDraft = BodyRecordDraft(
     armCm = row.armCm,
     thighCm = row.thighCm,
     neckCm = row.neckCm,
+    armLeftCm = row.armLeftCm,
+    armRightCm = row.armRightCm,
+    thighLeftCm = row.thighLeftCm,
+    thighRightCm = row.thighRightCm,
+    calfLeftCm = row.calfLeftCm,
+    calfRightCm = row.calfRightCm,
+    forearmLeftCm = row.forearmLeftCm,
+    forearmRightCm = row.forearmRightCm,
 )
 
 /** Las medidas de la hoja, en el orden en que se muestran. El peso y los porcentajes van aparte. */
@@ -51,7 +67,15 @@ internal val BODY_RECORD_MEASURES: List<BodyMetric> = listOf(
     BodyMetric.HIP,
     BodyMetric.CHEST,
     BodyMetric.ARM,
+    BodyMetric.ARM_LEFT,
+    BodyMetric.ARM_RIGHT,
+    BodyMetric.FOREARM_LEFT,
+    BodyMetric.FOREARM_RIGHT,
     BodyMetric.THIGH,
+    BodyMetric.THIGH_LEFT,
+    BodyMetric.THIGH_RIGHT,
+    BodyMetric.CALF_LEFT,
+    BodyMetric.CALF_RIGHT,
     BodyMetric.NECK,
 )
 
@@ -66,6 +90,14 @@ fun BodyRecordDraft.valueOf(metric: BodyMetric): Double? = when (metric) {
     BodyMetric.ARM -> armCm
     BodyMetric.THIGH -> thighCm
     BodyMetric.NECK -> neckCm
+    BodyMetric.ARM_LEFT -> armLeftCm
+    BodyMetric.ARM_RIGHT -> armRightCm
+    BodyMetric.THIGH_LEFT -> thighLeftCm
+    BodyMetric.THIGH_RIGHT -> thighRightCm
+    BodyMetric.CALF_LEFT -> calfLeftCm
+    BodyMetric.CALF_RIGHT -> calfRightCm
+    BodyMetric.FOREARM_LEFT -> forearmLeftCm
+    BodyMetric.FOREARM_RIGHT -> forearmRightCm
 }
 
 /** Copia del borrador con [metric] cambiada a [value] (null la quita). */
@@ -79,6 +111,14 @@ fun BodyRecordDraft.withValue(metric: BodyMetric, value: Double?): BodyRecordDra
     BodyMetric.ARM -> copy(armCm = value)
     BodyMetric.THIGH -> copy(thighCm = value)
     BodyMetric.NECK -> copy(neckCm = value)
+    BodyMetric.ARM_LEFT -> copy(armLeftCm = value)
+    BodyMetric.ARM_RIGHT -> copy(armRightCm = value)
+    BodyMetric.THIGH_LEFT -> copy(thighLeftCm = value)
+    BodyMetric.THIGH_RIGHT -> copy(thighRightCm = value)
+    BodyMetric.CALF_LEFT -> copy(calfLeftCm = value)
+    BodyMetric.CALF_RIGHT -> copy(calfRightCm = value)
+    BodyMetric.FOREARM_LEFT -> copy(forearmLeftCm = value)
+    BodyMetric.FOREARM_RIGHT -> copy(forearmRightCm = value)
 }
 
 /** Solo las cifras que tienen valor, listas para guardar. */

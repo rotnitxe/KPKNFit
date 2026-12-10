@@ -74,10 +74,18 @@ class MuscleVolumePanelViewModel(
     private val zone: () -> ZoneId = { ZoneId.systemDefault() },
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.IO,
     initialRequest: MuscleVolumePanelRequest = MuscleVolumePanelRequest(),
+    initialView: MuscleVolumeView = MuscleVolumeView.LIST,
+    initialMetricMode: MusclePanelMetricMode = MusclePanelMetricMode.VOLUME,
 ) : ViewModel() {
 
     private val request = MutableStateFlow(initialRequest.copy(programId = programId))
-    private val _state = MutableStateFlow(MuscleVolumePanelUiState(request = request.value))
+    private val _state = MutableStateFlow(
+        MuscleVolumePanelUiState(
+            request = request.value,
+            view = initialView,
+            metricMode = initialMetricMode,
+        ),
+    )
     val state: StateFlow<MuscleVolumePanelUiState> = _state.asStateFlow()
 
     init {

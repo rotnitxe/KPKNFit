@@ -298,21 +298,16 @@ class WorkoutStoryModelTest {
     }
 
     @Test
-    fun listaLargaDeEjerciciosGeneraTarjetasDeContinuacion916() {
+    fun listaLargaDeEjerciciosSiempreCabeEnUnaSolaHistoria916() {
         val lifts = (1..10).map { ejercicio("e$it", "Ejercicio $it", 50.0, 45.0) }
         val pages = workoutStoryPagesFrom(
             datos(lifts = lifts, program = Program(id = "p1", name = "Fuerza")),
             WorkoutStoryOptions(exerciseList = true),
         )
-        assertEquals(2, pages.size)
-        assertEquals(6, pages[0].exerciseLines.size)
-        assertEquals(4, pages[1].exerciseLines.size)
+        assertEquals(1, pages.size)
+        assertEquals(10, pages[0].exerciseLines.size)
         assertEquals("Ejercicio 1", pages[0].exerciseLines.first().name)
-        assertEquals("Ejercicio 6", pages[0].exerciseLines.last().name)
-        assertEquals("Ejercicio 7", pages[1].exerciseLines.first().name)
-        assertEquals("Ejercicio 10", pages[1].exerciseLines.last().name)
-        assertTrue(pages[0].meta!!.contains("1/2"))
-        assertTrue(pages[1].meta!!.contains("Continuación · 2/2"))
+        assertEquals("Ejercicio 10", pages[0].exerciseLines.last().name)
     }
 
     @Test
@@ -389,7 +384,7 @@ class WorkoutStoryModelTest {
     }
 
     @Test
-    fun paginacionConservaTodosLosEjerciciosParaUnoSeisSieteYQuinceConTituloLargo() {
+    fun historiaUnicaConservaTodosLosEjerciciosParaUnoSeisSieteYQuinceConTituloLargo() {
         val quince = (1..15).map { ejercicio("e$it", "Ejercicio número $it", 60.0, null) }
         val longTitle = "Sesión de hipertrofia tren superior pesado"
 
@@ -413,10 +408,10 @@ class WorkoutStoryModelTest {
 
         assertEquals(1, one.size)
         assertEquals(1, six.size)
-        assertEquals(2, seven.size)
-        assertEquals(7, seven.flatMap { it.exerciseLines }.size)
-        assertEquals(quince.map { it.name }, fifteenLong.flatMap { page -> page.exerciseLines.map { it.name } })
-        assertTrue(fifteenLong.size >= 3)
+        assertEquals(1, seven.size)
+        assertEquals(1, fifteenLong.size)
+        assertEquals(7, seven.single().exerciseLines.size)
+        assertEquals(quince.map { it.name }, fifteenLong.single().exerciseLines.map { it.name })
     }
 
     @Test

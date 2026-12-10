@@ -8,6 +8,7 @@ import com.example.kpkn.data.exercises.resolveCatalogExerciseInfo
 import com.example.kpkn.data.models.CompletedSet
 import com.example.kpkn.data.models.DifficultySignalV2
 import com.example.kpkn.data.models.Exercise
+import com.example.kpkn.data.models.ExerciseSet
 import com.example.kpkn.data.models.HistoryColorV2
 import com.example.kpkn.data.models.IntensityMode
 import com.example.kpkn.data.models.LoadModeV2
@@ -35,8 +36,10 @@ import com.example.kpkn.domain.workout.isStackedIntensityTechnique
 import com.example.kpkn.domain.workout.isVolumeReplacedTechnique
 import com.example.kpkn.domain.workout.scheduledTechniquePlan
 import com.example.kpkn.domain.workout.resolveScheduledTechniqueExecution
+import com.example.kpkn.domain.workout.ScheduledTechniqueDefaults
 import com.example.kpkn.domain.workout.ScheduledTechniqueKind
 import com.example.kpkn.domain.workout.isInlineEditorScheduledTechnique
+import com.example.kpkn.domain.workout.nextDropInputLoad
 import com.example.kpkn.domain.workout.techniqueScope
 import com.example.kpkn.data.models.SessionEnergySummary
 import com.example.kpkn.data.models.Settings
@@ -90,7 +93,7 @@ class WorkoutSetRecorder(
         fun applyScheduledLoadOverride(exerciseId: String, setIdx: Int, side: String?, load: Double)
         fun refreshLoadSuggestions(state: WorkoutUiState, onlyExerciseId: String? = null)
         suspend fun persistOngoingStateAndAwait(snapshot: WorkoutUiState, onCommitted: () -> Unit): WorkoutPersistResult
-        fun nextSet(stopRest: Boolean = true)
+        fun nextSet(stopRest: Boolean = true, expectedOriginExerciseId: String? = null)
         fun selectWorkoutStep(stepKey: String, preserveRest: Boolean = false)
         fun nextIncompleteStepAfter(state: WorkoutUiState): WorkoutStep?
         fun sessionForActiveMode(base: Session, mode: WeekVariant): Session
@@ -624,9 +627,35 @@ class WorkoutSetRecorder(
                 )
             } ?: emptyList()
 
+            val isExecutionError = report.isFailedSet || report.executionError
+            fun findPendingOtherSideName(completedMap: Map<String, CompletedSet>): String? {
+                if (!isUnilateralExercise || resolvedSide == null || amrapActive || isExecutionError || !advancesExecution || isOpenTechnique) {
+                    return null
+                }
+                val currentCode = when (resolvedSide.lowercase()) {
+                    "left", "l" -> "L"
+                    "right", "r" -> "R"
+                    else -> return null
+                }
+                val pendingCode = exercise.expectedSidesForSetIndex(targetSetIdx)
+                    .firstOrNull { code ->
+                        code != "B" && code != currentCode && run {
+                            val counterpartKey = "${exercise.id}_${targetSetIdx}_$code"
+                            val existing = completedMap[counterpartKey]
+                            existing == null || existing.techniqueStatus == com.example.kpkn.data.models.RecordedTechniqueStatus.OPEN
+                        }
+                    } ?: return null
+                return when (pendingCode) {
+                    "L" -> "left"
+                    "R" -> "right"
+                    else -> null
+                }
+            }
+
             val applyRecorded: (WorkoutUiState) -> WorkoutUiState = { current ->
                 val mergedCompleted = current.completedSets + (key to completedSet)
                 val recordedExerciseIdx = allExercises.indexOfFirst { it.id == exercise.id }
+                val pendingOtherSide = findPendingOtherSideName(mergedCompleted)
                 current.copy(
                     completedSets = mergedCompleted,
                     showUltraFastSheet = false,
@@ -636,8 +665,13 @@ class WorkoutSetRecorder(
                     // nextSet() must never advance from a stale cursor.
                     currentExerciseIdx = recordedExerciseIdx.takeIf { it >= 0 } ?: current.currentExerciseIdx,
                     currentSetIdx = targetSetIdx,
-                    activeStepKey = if (amrapActive) WorkoutStepRules.workingStepKey(exercise.id, targetSetIdx, resolvedSide)
-                        else currentWorkoutStep?.stepKey ?: WorkoutStepRules.workingStepKey(exercise.id, targetSetIdx, resolvedSide),
+                    activeStepKey = pendingOtherSide?.let { otherSide ->
+                        WorkoutStepRules.workingStepKey(exercise.id, targetSetIdx, otherSide)
+                    } ?: if (amrapActive) {
+                        WorkoutStepRules.workingStepKey(exercise.id, targetSetIdx, resolvedSide)
+                    } else {
+                        currentWorkoutStep?.stepKey ?: WorkoutStepRules.workingStepKey(exercise.id, targetSetIdx, resolvedSide)
+                    },
                     setAdvancedFeedback = current.setAdvancedFeedback + (key to report),
                     planDeviations = current.planDeviations + newDeviations,
                     setJustLoggedKey = key,
@@ -666,16 +700,62 @@ class WorkoutSetRecorder(
             val taggedDraftKey = tagScopedWorkoutSetDraftKey(draftKey, completedTagId)
             val taggedFallbackKey = tagScopedWorkoutSetDraftKey(fallbackKey, completedTagId)
             val consumedDraftKeys = setOf(draftKey, fallbackKey, taggedDraftKey, taggedFallbackKey)
-            val recordedCandidate = applyRecorded(submitted).copy(
+            val recordedState = applyRecorded(submitted)
+            val now = System.currentTimeMillis()
+            val pendingOtherSideForInheritance = findPendingOtherSideName(recordedState.completedSets)
+            fun withInheritedCounterpartDraft(
+                drafts: Map<String, WorkoutSetDraft>,
+                otherSide: String?,
+            ): Map<String, WorkoutSetDraft> {
+                if (otherSide == null) return drafts
+                val otherDraftKey = workoutSetKey(exercise.id, targetSetIdx, otherSide)
+                val taggedOtherDraftKey = tagScopedWorkoutSetDraftKey(otherDraftKey, completedTagId)
+                if (drafts[otherDraftKey]?.isDirty == true || drafts[taggedOtherDraftKey]?.isDirty == true) {
+                    return drafts
+                }
+                val inheritedWeight = (completedSet.originalLoad ?: completedSet.weight)
+                    ?.takeIf { it > 0.0 }
+                    ?.toLiveNumberString()
+                val inheritedValue = when (resolvedUnitMode) {
+                    UnitModeV2.TIME -> completedSet.timeSeconds?.takeIf { it > 0 }?.toString()
+                    UnitModeV2.DISTANCE, UnitModeV2.CUSTOM -> completedLiveQuantity(completedSet, resolvedUnitMode)
+                        ?.takeIf { it > 0.0 }
+                        ?.toLiveNumberString()
+                    UnitModeV2.REPS -> completedSet.reps.takeIf { it > 0 }?.toString()
+                }
+                val inheritedDraft = WorkoutSetDraft(
+                    weightText = inheritedWeight,
+                    weightManuallyFixed = !inheritedWeight.isNullOrBlank(),
+                    valueText = inheritedValue,
+                    loadMode = resolvedLoadMode,
+                    selectedSide = otherSide,
+                    // Invariante LV8: nunca preseleccionar esfuerzo ni fallo en Lado 2.
+                    intensityText = null,
+                    effortMode = sanitizeEffortMode(
+                        completedSet.actualIntensityMode,
+                        fallback = if (completedSet.rpe != null) IntensityMode.RPE else IntensityMode.RIR,
+                    ),
+                    reachedFailure = false,
+                    tagId = completedTagId,
+                    isDirty = true,
+                    updatedAtMs = now,
+                )
+                return drafts + (otherDraftKey to inheritedDraft) + (taggedOtherDraftKey to inheritedDraft)
+            }
+            val recordedCandidate = recordedState.copy(
                 setDrafts = if (isOpenTechnique) {
                     val committed = (submitted.setDrafts[draftKey] ?: WorkoutSetDraft(tagId = completedTagId))
                         .withCommittedTechniqueProgress(report.techniqueProgress)
                     submitted.setDrafts + (draftKey to committed) + (taggedDraftKey to committed)
-                } else submitted.setDrafts - consumedDraftKeys,
+                } else {
+                    withInheritedCounterpartDraft(
+                        submitted.setDrafts - consumedDraftKeys,
+                        pendingOtherSideForInheritance,
+                    )
+                },
                 persistedLoadModeBySet = submitted.persistedLoadModeBySet + (fallbackKey to resolvedLoadMode),
                 persistedLoadModeByExercise = submitted.persistedLoadModeByExercise + (exercise.id to resolvedLoadMode),
             )
-            val now = System.currentTimeMillis()
             val calibrationRecord = if (isOpenTechnique) null else (buildRecordedApreCalibration(recordedCandidate, exercise, targetSetIdx,
                 completedSet, now, repository.settings.value.resolvedEquipmentInventory())
                 ?: if (performedPurpose == SetPurpose.CALIBRATOR && !completedSet.skipped) {
@@ -689,12 +769,15 @@ class WorkoutSetRecorder(
                 submitted.calibrationDecisions, completedSet.id, calibrationRecord, now)))
             val publishRecorded: () -> Unit = {
                 updateState { current ->
-                    val remainingDrafts = if (isOpenTechnique) {
+                    val baseRemainingDrafts = if (isOpenTechnique) {
                         val committed = (current.setDrafts[draftKey] ?: WorkoutSetDraft(tagId = completedTagId))
                             .withCommittedTechniqueProgress(report.techniqueProgress)
                         current.setDrafts + (draftKey to committed) + (taggedDraftKey to committed)
                     } else current.setDrafts.filter { (draftId, draft) ->
                         draftId !in consumedDraftKeys || submitted.setDrafts[draftId] != draft
+                    }
+                    val remainingDrafts = if (isOpenTechnique) baseRemainingDrafts else {
+                        withInheritedCounterpartDraft(baseRemainingDrafts, pendingOtherSideForInheritance)
                     }
                     current.copy(
                         completedSets = current.completedSets + candidate.completedSets,
@@ -789,7 +872,6 @@ class WorkoutSetRecorder(
                 ),
             )
 
-            val isExecutionError = report.isFailedSet || report.executionError
             val wasLastSet = targetSetIdx == exercise.sets.lastIndex
 
             val postUpdateCompleted = getState().completedSets
@@ -855,6 +937,30 @@ class WorkoutSetRecorder(
                         side = resolvedSide,
                         load = scheduledNext.nextLoad,
                     )
+                } else if (nextCanonicalIndex < exercise.sets.size) {
+                    val nextSet = exercise.sets[nextCanonicalIndex]
+                    val chainedNextLoad = if (nextSet.isChainedVolumeReplaced() && weight > 0.0) {
+                        val nextPlan = nextSet.scheduledTechniquePlan()
+                        when {
+                            nextSet.isDropSet -> nextDropInputLoad(
+                                current = weight,
+                                dropKg = nextPlan?.dropKg ?: ScheduledTechniqueDefaults.DROP_KG,
+                                mode = resolvedLoadMode,
+                            )
+                            nextSet.isRestPause -> weight
+                            else -> null
+                        }
+                    } else {
+                        null
+                    }
+                    if (chainedNextLoad != null) {
+                        ports.applyScheduledLoadOverride(
+                            exerciseId = exercise.id,
+                            setIdx = nextCanonicalIndex,
+                            side = resolvedSide,
+                            load = chainedNextLoad,
+                        )
+                    }
                 }
                 // Keep the live cursor on the next pending step while the
                 // authored rest runs. Calling nextSet with no remaining step
@@ -864,7 +970,7 @@ class WorkoutSetRecorder(
                     if (nextExerciseIdx >= 0 && nextExerciseIdx != getState().currentExerciseIdx) {
                         // The navigator also presents any required exercise
                         // feedback; stopRest=false keeps the upcoming rest alive.
-                        ports.nextSet(stopRest = false)
+                        ports.nextSet(stopRest = false, expectedOriginExerciseId = exercise.id)
                     } else {
                         ports.selectWorkoutStep(nextStep.stepKey, preserveRest = true)
                     }
@@ -916,7 +1022,7 @@ class WorkoutSetRecorder(
             } else {
                 null
             }
-            val scheduledRestForCurrent = scheduledPlan?.let {
+            val scheduledExecutionForRest = scheduledPlan?.let {
                 plannedSet?.resolveScheduledTechniqueExecution(
                     phaseIndex = scheduledPhaseForRest,
                     currentLoad = weight,
@@ -926,8 +1032,9 @@ class WorkoutSetRecorder(
                     actualIntensityMode = completedSet.actualIntensityMode,
                     actualIntensityValue = completedSet.actualIntensityValue,
                     loadMode = resolvedLoadMode,
-                )?.restAfterSeconds
+                )
             }
+            val scheduledRestForCurrent = scheduledExecutionForRest?.restAfterSeconds
             val sessionForRest = state.session?.let { ports.sessionForActiveMode(it, state.activeMode) }
             val supersetGroup = sessionForRest?.effectiveSupersetGroupFor(exercise)?.takeUnless { it.isOptional }
             val sameSupersetRound = nextStepForRest?.supersetGroupId != null &&
@@ -939,6 +1046,18 @@ class WorkoutSetRecorder(
                 sameSupersetRound -> RestTimerKind.SUPERSET_INTRA
                 supersetGroup != null -> RestTimerKind.SUPERSET_ROUND
                 else -> RestTimerKind.STANDARD
+            }
+            val nextPlannedSetForRest = nextStepForRest
+                ?.takeIf { it.exerciseId == exercise.id && it.type == WorkoutStepType.WORKING_SET }
+                ?.setIndex
+                ?.let { exercise.sets.getOrNull(it) }
+                ?: exercise.sets.getOrNull(targetSetIdx + 1)
+            val nextChainedRest = when {
+                nextPlannedSetForRest.isChainedVolumeReplaced() && nextPlannedSetForRest?.isDropSet == true -> 0
+                nextPlannedSetForRest.isChainedVolumeReplaced() && nextPlannedSetForRest?.isRestPause == true ->
+                    nextPlannedSetForRest.scheduledTechniquePlan()?.pauseSeconds
+                        ?: ScheduledTechniqueDefaults.REST_PAUSE_SECONDS
+                else -> null
             }
             val plannedRestForKind = when (restKind) {
                 RestTimerKind.BETWEEN_SIDES -> exercise.restBetweenSidesSeconds ?: 0
@@ -952,13 +1071,12 @@ class WorkoutSetRecorder(
                     ?: baseRest
                 RestTimerKind.WARMUP -> exercise.warmupSets.getOrNull(targetSetIdx)?.restBetween ?: baseRest
                 RestTimerKind.STANDARD -> {
-                    val nextPlannedSet = exercise.sets.getOrNull(targetSetIdx + 1)
-                    val nextIsChained = nextPlannedSet?.isVolumeReplacedTechnique() == true
                     val currentSetRest = exercise.sets.getOrNull(targetSetIdx)?.restAfterSeconds?.takeIf { it >= 0 }
                     when {
+                        scheduledExecutionForRest?.hasFollowUp == true -> scheduledRestForCurrent
+                            ?: ScheduledTechniqueDefaults.REST_PAUSE_SECONDS
+                        nextChainedRest != null -> nextChainedRest
                         scheduledRestForCurrent != null -> scheduledRestForCurrent
-                        nextIsChained && nextPlannedSet?.isDropSet == true -> 0
-                        nextIsChained && nextPlannedSet?.isRestPause == true -> nextPlannedSet.restAfterSeconds?.takeIf { it >= 0 } ?: 15
                         else -> currentSetRest ?: baseRest
                     }
                 }
@@ -973,11 +1091,45 @@ class WorkoutSetRecorder(
             val completedWorkingUnits = getState().completedSets.keys.mapNotNull { k ->
                 parseCompletedSetKey(k)?.let { "${it.exerciseId}_${it.setIdx}" }
             }.distinct().size
-            // Rest follows the authored plan; no physiological drain or silent dose adjustment.
-            val adaptiveRest = plannedRestForKind.coerceAtLeast(0)
+            val effectiveRpeForRest: Double? = when {
+                completedSet.isFailure || report.reachedFailure -> 10.0
+                completedSet.rpe != null -> completedSet.rpe
+                completedSet.actualIntensityMode == IntensityMode.RPE -> completedSet.actualIntensityValue
+                completedSet.actualIntensityMode == IntensityMode.RIR ->
+                    (completedSet.rir?.toDouble() ?: completedSet.actualIntensityValue)?.let { 10.0 - it }
+                completedSet.rir != null -> (10.0 - completedSet.rir)
+                else -> null
+            }
+            val targetRpeForRest: Double? = when {
+                plannedSet?.isFailure == true || plannedSet?.intensityMode == IntensityMode.FAILURE -> 10.0
+                plannedSet?.targetRPE != null -> plannedSet.targetRPE
+                plannedSet?.targetRIR != null -> (10.0 - plannedSet.targetRIR)
+                else -> null
+            }
+            val restRecommendation = com.example.kpkn.domain.workout.SuggestedRestEngine.suggest(
+                com.example.kpkn.domain.workout.SuggestedRestInput(
+                    plannedRestSeconds = plannedRestForKind.coerceAtLeast(0),
+                    restKind = restKind.name,
+                    isChainedTechniqueTransition = nextChainedRest != null ||
+                        scheduledExecutionForRest?.hasFollowUp == true,
+                    actualReps = actualReps,
+                    targetRepsMin = plannedRepRange?.min,
+                    targetRepsMax = plannedRepRange?.max,
+                    actualRpe = effectiveRpeForRest,
+                    targetRpe = targetRpeForRest,
+                    reachedFailure = completedSet.isFailure || report.reachedFailure,
+                    technicalBreak = report.isFailedSet || report.executionError,
+                    hasPartials = report.isPartial || (report.partialReps ?: 0) > 0,
+                    isAmrap = amrapActive,
+                    hadStackedTechnique = report.dropSets.isNotEmpty() || report.restPauses.isNotEmpty(),
+                    exerciseType = dbInfo?.type,
+                    bodyPart = dbInfo?.bodyPart,
+                ),
+            )
+            val adaptiveRest = restRecommendation.seconds
             if (advancesExecution) {
                 val nextPlannedSet = exercise.sets.getOrNull(targetSetIdx + 1)
-                val nextIsChained = nextPlannedSet?.isVolumeReplacedTechnique() == true
+                val nextIsChained = nextPlannedSet.isChainedVolumeReplaced()
                 val plannedRest = when (restKind) {
                     RestTimerKind.SUPERSET_INTRA,
                     RestTimerKind.SUPERSET_ROUND,
@@ -996,6 +1148,7 @@ class WorkoutSetRecorder(
                     ports.adjustRestTimeForPace(plannedRestForKind.coerceAtLeast(0))
                 } else {
                     ports.adjustRestTimeForPace(adaptiveRest)
+                        .coerceAtMost(com.example.kpkn.domain.workout.SuggestedRestEngine.MAX_SUGGESTED_REST_SECONDS)
                 }
 
                 // Drop/rest-pause pauses run inside the card. Do not start the
@@ -1006,18 +1159,19 @@ class WorkoutSetRecorder(
                         (plannedSet.isRestPause && report.restPauses.isEmpty())
                     )
                 val effectivePlanned = if (techniqueStillOpen) 0 else adjustedPlanned
+                val effectiveAdaptive = adjustedAdaptive.coerceAtLeast(0)
+                val effectiveReason = restRecommendation.reason?.takeIf {
+                    effectiveAdaptive != effectivePlanned && effectiveAdaptive > 0
+                }
 
                 val pendingSuggestion = PendingRestSuggestion(
                     plannedSeconds = effectivePlanned,
-                    adaptiveSeconds = if (restKind == RestTimerKind.SUPERSET_INTRA || plannedRestForKind <= 0) {
-                        adjustedAdaptive.coerceAtLeast(0)
-                    } else {
-                        adjustedAdaptive.coerceAtLeast(0)
-                    },
+                    adaptiveSeconds = effectiveAdaptive,
                     exerciseName = displayWorkoutExerciseName(exercise),
                     exerciseId = exercise.id,
                     lastSet = completedSet,
                     advancedFeedback = report,
+                    reason = effectiveReason,
                 )
                 updateState { it.copy(pendingRestSuggestion = pendingSuggestion) }
                 if (effectivePlanned > 0 && !(isExecutionError && !wasLastSet)) {
@@ -1029,7 +1183,7 @@ class WorkoutSetRecorder(
                         kind = restKind,
                     )
                 } else if (effectivePlanned <= 0 && nextStepForRest == null &&
-                    !techniqueStillOpen && !isExecutionError && !amrapActive
+                    !techniqueStillOpen && !isExecutionError && !amrapActive && !unilateralPendingOtherSide
                 ) {
                     // A final authored rest of 0 still needs the normal finish
                     // transition. No timer will fire to open feedback/summary.
@@ -1078,6 +1232,9 @@ class WorkoutSetRecorder(
         "right" -> "${exerciseId}_${setIdx}_R"
         else -> "${exerciseId}_$setIdx"
     }
+
+    private fun ExerciseSet?.isChainedVolumeReplaced(): Boolean =
+        this != null && isVolumeReplacedTechnique() && !isInlineEditorScheduledTechnique()
 
     private fun counterpartSide(side: String): String = if (side == "left") "right" else "left"
 }

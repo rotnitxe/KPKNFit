@@ -82,3 +82,35 @@ internal fun edAutoScrollDelta(pointerY: Float, listTop: Float, listBottom: Floa
         else -> 0f
     }
 }
+
+/**
+ * Calibrated auto-scroll for Session Editor drags using the usable viewport bounds
+ * (`viewportTop..viewportBottom`, excluding the top frosted header bar). Uses focused
+ * edge zones (76 dp top / 88 dp bottom) with a quadratic ease-in ramp up to 14 dp/frame
+ * so dragging inside the middle of the list never triggers unintended scrolling.
+ */
+internal fun edEditorDragAutoScrollDelta(
+    pointerY: Float,
+    viewportTop: Float,
+    viewportBottom: Float,
+    density: Float,
+): Float {
+    val height = (viewportBottom - viewportTop).coerceAtLeast(0f)
+    if (height <= 0f || density <= 0f) return 0f
+    val topZone = minOf(76f * density, height * 0.25f)
+    val bottomZone = minOf(88f * density, height * 0.25f)
+    val maxStep = 14f * density
+    val zoneTop = viewportTop + topZone
+    val zoneBottom = viewportBottom - bottomZone
+    return when {
+        pointerY < zoneTop && topZone > 0f -> {
+            val t = ((zoneTop - pointerY) / topZone).coerceIn(0f, 1f)
+            -(t * t) * maxStep
+        }
+        pointerY > zoneBottom && bottomZone > 0f -> {
+            val t = ((pointerY - zoneBottom) / bottomZone).coerceIn(0f, 1f)
+            (t * t) * maxStep
+        }
+        else -> 0f
+    }
+}

@@ -81,6 +81,19 @@ internal fun calibrationContextForSet(
 fun exerciseLoadIncrementKey(exercise: Exercise): String =
     exercise.catalogConfigurationId ?: exercise.resolvedCanonicalExerciseId()
 
+internal fun resolveExerciseLoadIncrementKg(
+    exercise: Exercise,
+    settings: com.example.kpkn.data.models.Settings? = null,
+    set: ExerciseSet? = null,
+    equipmentInventory: EquipmentInventory? = settings?.resolvedEquipmentInventory(),
+): Double = calibrationIncrement(
+    exercise = exercise,
+    set = set ?: exercise.sets.firstOrNull() ?: ExerciseSet(id = "", targetReps = 10),
+    inventory = equipmentInventory,
+    customIncrementsKg = settings?.exerciseLoadIncrementsKg.orEmpty(),
+    defaultStepKg = settings?.let { com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(it) },
+)
+
 internal fun calibrationIncrement(
     exercise: Exercise,
     set: ExerciseSet,
@@ -107,9 +120,17 @@ internal fun calibrationIncrement(
 internal fun manuallyFixedCalibrationSet(state: WorkoutUiState, exercise: Exercise, index: Int, side: String?): Boolean {
     val key = workoutSetKey(exercise.id, index, side)
     val baseKey = workoutSetKey(exercise.id, index)
+    val tagId = state.activeTagsByExercise[exercise.id]?.firstOrNull() ?: exercise.workoutTagId
+    val taggedKey = tagId?.let { tagScopedWorkoutSetDraftKey(key, it) }
+    val taggedBaseKey = tagId?.let { tagScopedWorkoutSetDraftKey(baseKey, it) }
     val set = exercise.sets[index]
-    val draft = state.setDrafts[key] ?: state.setDrafts[baseKey]
+    val draft = taggedKey?.let(state.setDrafts::get)
+        ?: state.setDrafts[key]?.takeIf { it.tagId == tagId || it.tagId == null }
+        ?: taggedBaseKey?.let(state.setDrafts::get)
+        ?: state.setDrafts[baseKey]?.takeIf { it.tagId == tagId || it.tagId == null }
     return key in state.manualLoadOverrides || baseKey in state.manualLoadOverrides ||
+        (taggedKey != null && taggedKey in state.manualLoadOverrides) ||
+        (taggedBaseKey != null && taggedBaseKey in state.manualLoadOverrides) ||
         (if (side.isNullOrBlank()) set.manualLoadRequiredSides.isNotEmpty()
             else side in set.manualLoadRequiredSides || "bilateral" in set.manualLoadRequiredSides) ||
         (draft?.weightManuallyFixed == true || (draft?.weightManuallyFixed == null &&
@@ -361,9 +382,10 @@ internal fun acceptedCalibrationLoad(state: WorkoutUiState, exercise: Exercise, 
     inventory: EquipmentInventory? = null): Double? {
     if (state.acceptedCalibrationReferences.isEmpty()) return null
     val set = exercise.sets.getOrNull(index) ?: return null
-    // The authored TM recipe continues through the existing program proposal channel.
+    // The authored TM recipe continues through the existing program proposal channel; active APRE owns S1-S4.
     if (set.loadBasis == LoadBasis.PERCENT_TM || exercise.referenceTrainingMax != null ||
         exercise.trainingMode == TrainingMode.SOLO_RPE ||
+        com.example.kpkn.domain.training.resolveLiveApreBlock(exercise)?.indices?.contains(index) == true ||
         manuallyFixedCalibrationSet(state, exercise, index, side)) return null
     val context = calibrationContextForSet(state, exercise, index, side)
     val reference = ReferenceResolver.resolve(context, CalibrationReferenceCandidates(

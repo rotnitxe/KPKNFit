@@ -324,18 +324,49 @@ private class MonthHeader(
     val meta: TextLayoutResult,
 )
 
-/** Mide la cabecera. El nombre usa el interlineado de [nameSize] y sube la mitad del espacio sobrante, como drawStoryHeader. */
-private fun TextMeasurer.monthHeader(eyebrow: String, name: String, nameSize: Float, meta: String): MonthHeader {
+/** Ajusta [nameSize] hacia abajo en pasos de 2 px (piso 60 px) para que [name] quepa en una sola línea sin puntos suspensivos. */
+internal fun TextMeasurer.fitMonthTitleSingleLine(name: String, baseSize: Float = 113.4f, minSize: Float = 60f): Pair<Float, TextLayoutResult> {
     val column = StoryCanvas.COLUMN_WIDTH.toInt()
-    val style = monthNameStyle(nameSize)
-    val nameLayout = storyText(name, style, width = column, maxLines = 3, ellipsis = true)
+    var resolvedSize = baseSize
+    var layout = storyText(name, monthNameStyle(resolvedSize), width = column, maxLines = 1, ellipsis = false)
+    while ((layout.didOverflowWidth || layout.lineCount > 1) && resolvedSize > minSize) {
+        resolvedSize = (resolvedSize - 2f).coerceAtLeast(minSize)
+        layout = storyText(name, monthNameStyle(resolvedSize), width = column, maxLines = 1, ellipsis = false)
+    }
+    return resolvedSize to layout
+}
+
+/** Mide la cabecera. El nombre usa el interlineado de [nameSize] y sube la mitad del espacio sobrante, como drawStoryHeader. */
+private fun TextMeasurer.monthHeader(
+    eyebrow: String,
+    name: String,
+    nameSize: Float,
+    meta: String,
+    singleLineFit: Boolean = false,
+): MonthHeader {
+    val column = StoryCanvas.COLUMN_WIDTH.toInt()
+    val resolvedSize: Float
+    val nameLayout: TextLayoutResult
+    if (singleLineFit) {
+        val (fittedSize, fittedLayout) = fitMonthTitleSingleLine(name, baseSize = nameSize, minSize = 60f)
+        resolvedSize = fittedSize
+        nameLayout = if (fittedLayout.didOverflowWidth || fittedLayout.lineCount > 1) {
+            storyText(name, monthNameStyle(resolvedSize), width = column, maxLines = 3, ellipsis = true)
+        } else {
+            fittedLayout
+        }
+    } else {
+        resolvedSize = nameSize
+        nameLayout = storyText(name, monthNameStyle(resolvedSize), width = column, maxLines = 3, ellipsis = true)
+    }
+    val style = monthNameStyle(resolvedSize)
     val natural = storyText(name, style.copy(lineHeight = TextUnit.Unspecified), width = column, maxLines = 3, ellipsis = true)
     val naturalLine = natural.size.height.toFloat() / natural.lineCount.coerceAtLeast(1)
     return MonthHeader(
         eyebrow = storyText(eyebrow.uppercase(Locale.forLanguageTag("es")), monthEyebrowStyle, width = column, maxLines = 1),
         name = nameLayout,
-        nameSize = nameSize,
-        nameLift = (nameSize - naturalLine) / 2f,
+        nameSize = resolvedSize,
+        nameLift = (resolvedSize - naturalLine) / 2f,
         meta = storyText(meta, monthMetaStyle, width = column, maxLines = 1, ellipsis = true),
     )
 }
@@ -492,7 +523,13 @@ private fun DrawScope.drawMonthResumen(story: MonthStory, measurer: TextMeasurer
     )
     val cells = story.stats.map { measurer.monthStatCell(it) }
     val badge = story.badge?.let { MonthBadge(measurer.storyText(it, monthBadgeStyle)) }
-    val header = measurer.monthHeader(story.monthLabel, "Mi ${story.monthName}", 113.4f, story.programName ?: "Todos tus programas")
+    val header = measurer.monthHeader(
+        story.monthLabel,
+        "Mi ${story.monthName}",
+        113.4f,
+        story.programName ?: "Todos tus programas",
+        singleLineFit = true,
+    )
     val gridHeight = monthGridHeight(cells)
     val contentHeight = gridHeight + (badge?.let { MONTH_BADGE_GAP + it.height } ?: 0f)
     val footTop = drawStoryFoot(measurer, MONTH_FOOT)

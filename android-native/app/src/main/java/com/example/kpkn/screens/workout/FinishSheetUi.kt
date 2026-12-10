@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,9 +21,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -51,15 +56,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -69,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.kpkn.data.models.SessionChecklistItem
@@ -77,8 +83,11 @@ import com.example.kpkn.screens.workout.components.FreeClockIcons
 import com.example.kpkn.screens.workout.components.Lx
 import com.example.kpkn.screens.workout.components.LxButton
 import com.example.kpkn.ui.components.icons.KpknLineIcons
+import com.example.kpkn.ui.components.kpknGlass
 import com.example.kpkn.ui.design.depth.KpknShadow
 import com.example.kpkn.ui.design.depth.kpknShadow
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import com.example.kpkn.ui.design.motion.KpknAnimation
 import com.example.kpkn.ui.design.motion.KpknChannel
 import com.example.kpkn.ui.design.motion.KpknCountUp
@@ -221,9 +230,10 @@ internal class FinishSheetState(
     val ridgeRecordIndex: Int,
     val storyTemplateSummary: String = "General · ejercicios y progreso",
     val pendingSeriesNotice: PendingSeriesNotice? = null,
+    val pendingProgramChangesCount: Int = 0,
 )
 
-internal enum class FinishPanelKind { NOTES, EFFORT }
+internal enum class FinishPanelKind { NOTES, EFFORT, TASKS }
 private enum class FinishDeckTab(val label: String) { HITOS("Hitos"), COMPARATIVA("Comparativa"), MUSCULOS("Músculos") }
 
 internal class FinishSheetActions(
@@ -231,6 +241,7 @@ internal class FinishSheetActions(
     val onPrepareStory: () -> Unit = {},
     val onOpenNotes: () -> Unit = {},
     val onOpenRate: () -> Unit = {},
+    val onOpenTasks: () -> Unit = {},
     val onClosePanel: () -> Unit = {},
     val onPhotos: () -> Unit = {},
     val onSave: () -> Unit = {},
@@ -242,6 +253,8 @@ internal class FinishSheetActions(
     val onToggleTask: (String) -> Unit = {},
     val onRemoveTask: (String) -> Unit = {},
     val onContinuePending: () -> Unit = {},
+    val onSavePendingProgramChanges: () -> Unit = {},
+    val onDiscardPendingProgramChanges: () -> Unit = {},
 )
 
 /** El contenido de la hoja (sin la ventana): arte del encabezado, módulos, acciones y el panel de anotaciones. */
@@ -254,71 +267,134 @@ internal fun FinishSheetContent(
 ) {
     val m = state.model
     val d = state.dims
-    Box(modifier.fillMaxWidth().clipToBounds().testTag("finish-sheet")) {
-        // `.lx-art`: 200 dp de líneas detrás de todo, pegadas arriba (posición absoluta en el lienzo: no empuja nada).
-        RidgeArt(state.ridges, state.ridgeRecordIndex, Modifier.fillMaxWidth().height(200.dp).align(Alignment.TopStart))
-        Column(Modifier.fillMaxWidth().verticalScroll(scrollState)) {
-            Box {
-                Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = d.headerTop.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("RESUMEN DE SESIÓN", style = Lx.inter(11.sp, FontWeight.SemiBold, 1.5.sp), color = Lx.Muted)
-                    }
-                    Text(m.name, Modifier.padding(top = 5.dp, bottom = 3.dp).testTag("finish-title"),
-                        style = androidx.compose.ui.text.TextStyle(fontFamily = WizardFonts.display, fontWeight = FontWeight.Bold, fontSize = 25.sp, lineHeight = 27.5.sp, letterSpacing = (-0.6).sp),
-                        color = Lx.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        androidx.compose.ui.text.buildAnnotatedString {
-                            append("${m.dateLine} · ")
-                            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold, color = Lx.Ink)); append(finishDurationLabel(m.durationSeconds, m.minutes)); pop()
-                            append(" · ${finishActivityLabel(m)}")
-                        },
-                        style = Lx.inter(12.5.sp), color = Lx.Muted,
-                    )
-                }
-            }
-            val defaultTab = when {
-                m.recordList.isNotEmpty() || m.milestones.isNotEmpty() -> FinishDeckTab.HITOS
-                m.liftProgress.any { it.best != null } -> FinishDeckTab.COMPARATIVA
-                else -> FinishDeckTab.MUSCULOS
-            }
-            var selectedDeckTab by rememberSaveable(m.name, m.records, m.milestones.size) { mutableStateOf(defaultTab) }
+    val sheetHazeState = remember { HazeState() }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .then(if (m.empty) Modifier else Modifier.fillMaxHeight())
+            .clipToBounds()
+            .testTag("finish-sheet"),
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .hazeSource(sheetHazeState)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFF1B1B1D), Color(0xFF17171A), Color(0xFF121215)),
+                    ),
+                ),
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .then(if (m.empty) Modifier else Modifier.fillMaxHeight()),
+        ) {
             Column(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (m.empty) Modifier else Modifier.weight(1f))
+                    .verticalScroll(scrollState),
             ) {
-                if (m.sets > 0) DataModule(state, actions)
-                m.cardio?.let { CardioRow(it) }
-                if (!m.empty && (m.record != null || m.milestones.isNotEmpty())) {
-                    FeaturedMilestoneBanner(m) { selectedDeckTab = FinishDeckTab.HITOS }
-                }
-                if (!m.empty && (m.recordList.isNotEmpty() || m.milestones.isNotEmpty() || m.liftProgress.any { it.best != null } || m.muscles.isNotEmpty())) {
-                    FinishDetailDeck(
-                        model = m,
-                        dims = d,
-                        selectedTab = selectedDeckTab,
-                        onSelectTab = { selectedDeckTab = it },
-                    )
-                }
-            }
-            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = if (m.empty) 18.dp else 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!m.empty) StoryCard(state, actions)
-                QuickRow(state, actions)
-                state.errorMessage?.let {
-                    Row(Modifier.fillMaxWidth().semantics { contentDescription = it }.testTag("finish-error"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(KpknLineIcons.Info, null, Modifier.padding(top = 1.dp).size(15.dp), tint = Lx.Danger)
-                        Text(it, style = Lx.inter(12.sp, line = 16.8.sp), color = Lx.Danger)
+                Box(Modifier.fillMaxWidth()) {
+                    // `.lx-art`: 200 dp de líneas detrás de todo, pegadas arriba dentro del área de scroll.
+                    RidgeArt(state.ridges, state.ridgeRecordIndex, Modifier.fillMaxWidth().height(200.dp).align(Alignment.TopStart))
+                    Column(Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = d.headerTop.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("RESUMEN DE SESIÓN", style = Lx.inter(11.sp, FontWeight.SemiBold, 1.5.sp), color = Lx.Muted)
+                            }
+                            Text(m.name, Modifier.padding(top = 5.dp, bottom = 3.dp).testTag("finish-title"),
+                                style = androidx.compose.ui.text.TextStyle(fontFamily = WizardFonts.display, fontWeight = FontWeight.Bold, fontSize = 25.sp, lineHeight = 27.5.sp, letterSpacing = (-0.6).sp),
+                                color = Lx.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                androidx.compose.ui.text.buildAnnotatedString {
+                                    append("${m.dateLine} · ")
+                                    pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold, color = Lx.Ink)); append(finishDurationLabel(m.durationSeconds, m.minutes)); pop()
+                                    append(" · ${finishActivityLabel(m)}")
+                                },
+                                style = Lx.inter(12.5.sp), color = Lx.Muted,
+                            )
+                        }
+                        val defaultTab = when {
+                            m.recordList.isNotEmpty() || m.milestones.isNotEmpty() -> FinishDeckTab.HITOS
+                            m.liftProgress.any { it.best != null } -> FinishDeckTab.COMPARATIVA
+                            else -> FinishDeckTab.MUSCULOS
+                        }
+                        var selectedDeckTab by rememberSaveable(m.name, m.records, m.milestones.size) { mutableStateOf(defaultTab) }
+                        Column(
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (m.sets > 0) DataModule(state, actions)
+                            m.cardio?.let { CardioRow(it) }
+                            if (!m.empty && (m.record != null || m.milestones.isNotEmpty())) {
+                                FeaturedMilestoneBanner(m) { selectedDeckTab = FinishDeckTab.HITOS }
+                            }
+                            if (!m.empty && (m.recordList.isNotEmpty() || m.milestones.isNotEmpty() || m.liftProgress.any { it.best != null } || m.muscles.isNotEmpty())) {
+                                FinishDetailDeck(
+                                    model = m,
+                                    dims = d,
+                                    selectedTab = selectedDeckTab,
+                                    onSelectTab = { selectedDeckTab = it },
+                                )
+                            }
+                        }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = if (m.empty) 18.dp else 10.dp,
+                                    bottom = 16.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (state.pendingProgramChangesCount > 0) {
+                                PendingProgramChangesCard(
+                                    count = state.pendingProgramChangesCount,
+                                    enabled = !state.saving,
+                                    onSaveToProgram = actions.onSavePendingProgramChanges,
+                                    onKeepSessionOnly = actions.onDiscardPendingProgramChanges,
+                                )
+                            }
+                            QuickRow(state, actions)
+                            state.errorMessage?.let {
+                                Row(Modifier.fillMaxWidth().semantics { contentDescription = it }.testTag("finish-error"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(KpknLineIcons.Info, null, Modifier.padding(top = 1.dp).size(15.dp), tint = Lx.Danger)
+                                    Text(it, style = Lx.inter(12.sp, line = 16.8.sp), color = Lx.Danger)
+                                }
+                            }
+                            state.blockedMessage?.let {
+                                Text(it, Modifier.fillMaxWidth().testTag("finish-blocked"), style = Lx.inter(12.5.sp, line = 17.5.sp), color = Lx.Faint, textAlign = TextAlign.Center)
+                            }
+                            state.pendingSeriesNotice?.let { notice ->
+                                Text(notice.message, Modifier.fillMaxWidth().testTag("finish-pending-series"), style = Lx.inter(12.5.sp, line = 17.5.sp), color = Lx.Faint)
+                                Text(notice.actionLabel, Modifier.clickable(enabled = !state.saving, onClick = actions.onContinuePending).padding(vertical = 8.dp).testTag("finish-continue-pending"), style = Lx.inter(13.sp, FontWeight.SemiBold), color = Lx.Ink)
+                            }
+                            if (!m.empty) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(34.dp)
+                                        .graphicsLayer { alpha = if (state.saving) 0.38f else 1f }
+                                        .clickable(enabled = !state.saving, role = Role.Button, onClick = actions.onBack)
+                                        .testTag("finish-back"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("Volver a la sesión", style = Lx.inter(13.5.sp, FontWeight.Medium), color = Lx.Muted)
+                                }
+                            }
+                        }
                     }
                 }
-                state.blockedMessage?.let {
-                    Text(it, Modifier.fillMaxWidth().testTag("finish-blocked"), style = Lx.inter(12.5.sp, line = 17.5.sp), color = Lx.Faint, textAlign = TextAlign.Center)
-                }
-                state.pendingSeriesNotice?.let { notice ->
-                    Text(notice.message, Modifier.fillMaxWidth().testTag("finish-pending-series"), style = Lx.inter(12.5.sp, line = 17.5.sp), color = Lx.Faint)
-                    Text(notice.actionLabel, Modifier.clickable(enabled = !state.saving, onClick = actions.onContinuePending).padding(vertical = 8.dp).testTag("finish-continue-pending"), style = Lx.inter(13.sp, FontWeight.SemiBold), color = Lx.Ink)
-                }
-                SaveButton(state, actions)
-                BackButton(state, actions)
             }
+            FinishStickyDock(
+                state = state,
+                actions = actions,
+                hazeState = sheetHazeState,
+            )
         }
         NotesPanel(state, actions)
     }
@@ -434,48 +510,58 @@ private fun DataModule(state: FinishSheetState, actions: FinishSheetActions) {
             }
         }
 
+        val exerciseCount = remember(m.lifts, m.liftProgress) {
+            m.liftProgress.size.takeIf { it > 0 } ?: m.lifts.size
+        }
+        val durationSeconds = m.durationSeconds
+        val durationValue = if (durationSeconds in 1..59) durationSeconds.toString() else m.minutes.toString()
+        val durationUnit = if (durationSeconds in 1..59) "seg" else "min"
+        val targetSub = "$durationUnit · ${m.targetMinutes?.let { "meta $it min" } ?: "efectiva"}"
+
         Row(
-            Modifier.fillMaxWidth().drawWithContent {
-                drawLine(Lx.Div, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx())
-                drawContent()
-            }.padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0x08FFFFFF))
+                .border(1.dp, Color(0x12FFFFFF), RoundedCornerShape(16.dp))
+                .padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            val i0 = 0.55f
-            val durationSeconds = m.durationSeconds
-            val durationValue = if (durationSeconds in 1..59) durationSeconds.toString() else m.minutes.toString()
-            val durationUnit = if (durationSeconds in 1..59) "seg" else "min"
-            val targetLabel = m.targetMinutes?.let { "meta $it min" } ?: "vuelta 60 min"
-            Tile(
-                Modifier.weight(1f),
-                m.durationFraction,
-                durationValue,
-                "Duración",
-                "$durationUnit · $targetLabel",
-                d,
-                i0 + 0.07f,
-                false,
+            FinishKpiCell(
+                modifier = Modifier.weight(1f),
+                value = durationValue,
+                label = "Duración",
+                sub = targetSub,
                 active = activeKpi == "duration",
-            ) { activeKpi = if (activeKpi == "duration") null else "duration" }
-            Tile(
-                Modifier.weight(1f),
-                m.setsFraction,
-                "${m.sets}",
-                "Series",
-                "de ${m.plannedSets} planificadas",
-                d,
-                i0 + 0.14f,
-                false,
+                onClick = { activeKpi = if (activeKpi == "duration") null else "duration" },
+            )
+            Box(Modifier.width(1.dp).height(30.dp).background(Color(0x14FFFFFF)))
+            FinishKpiCell(
+                modifier = Modifier.weight(1f),
+                value = "${m.sets}",
+                label = "Series",
+                sub = "de ${m.plannedSets}",
                 active = activeKpi == "sets",
-            ) { activeKpi = if (activeKpi == "sets") null else "sets" }
+                onClick = { activeKpi = if (activeKpi == "sets") null else "sets" },
+            )
+            Box(Modifier.width(1.dp).height(30.dp).background(Color(0x14FFFFFF)))
+            FinishKpiCell(
+                modifier = Modifier.weight(1f),
+                value = "$exerciseCount",
+                label = "Ejercicios",
+                sub = if (m.records > 0) "${m.records} récords" else "completados",
+                active = activeKpi == "exercises",
+                onClick = { activeKpi = if (activeKpi == "exercises") null else "exercises" },
+            )
         }
 
         activeKpi?.let { kpi ->
-            val pct = if (kpi == "duration") (m.durationFraction * 100).toInt() else (m.setsFraction * 100).toInt()
-            val detailText = if (kpi == "duration") {
-                "Tiempo efectivo: ${finishDurationLabel(m.durationSeconds, m.minutes)} ($pct% de la referencia)"
-            } else {
-                "Cumplimiento: ${m.sets} de ${m.plannedSets} series ($pct%)"
+            val pctDuration = (m.durationFraction * 100).toInt()
+            val pctSets = (m.setsFraction * 100).toInt()
+            val detailText = when (kpi) {
+                "duration" -> "Tiempo efectivo: ${finishDurationLabel(m.durationSeconds, m.minutes)} ($pctDuration% de la referencia)"
+                "sets" -> "Cumplimiento: ${m.sets} de ${m.plannedSets} series ($pctSets%)"
+                else -> "$exerciseCount ejercicios ejecutados · ${finishGrouped(m.volume, 0)} kg totales"
             }
             Text(
                 detailText,
@@ -619,44 +705,28 @@ private fun InteractiveSpark(points: List<Double>, selectedIndex: Int, onSelectI
     }
 }
 
-/** Un anillo con su cifra, su nombre y su subtítulo. Se llena en 1,1 s con la curva `trazo` y el retardo propio (`lx-A08`). */
+/** Celda compacta de KPI tabular en el módulo superior de la hoja de cierre. */
 @Composable
-private fun Tile(
+private fun FinishKpiCell(
     modifier: Modifier,
-    fraction: Float,
-    center: String,
+    value: String,
     label: String,
     sub: String,
-    d: FinishDims,
-    delaySec: Float,
-    coral: Boolean,
-    active: Boolean = false,
-    onClick: (() -> Unit)?,
+    active: Boolean,
+    onClick: () -> Unit,
 ) {
-    Row(
-        modifier.kpknAnimate(rise((delaySec * 1000).toInt()))
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (active) Color(0x12FFFFFF) else Color(0x06FFFFFF))
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) Color(0x10FFFFFF) else Color.Transparent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        val pose = rememberKpknPose(remember(delaySec) { draw(1100, (delaySec * 1000).toInt()) })
-        Box(Modifier.size((d.ring - 4).dp), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize()) {
-                val u = size.minDimension / 56f
-                drawCircle(Color(0x12FFFFFF), 22f * u, center = Offset(28f * u, 28f * u), style = Stroke(5f * u))
-                val sweep = 360f * fraction.coerceIn(0f, 1f) * (1f - pose.pose()[KpknChannel.DashOffset])
-                if (sweep > 0f) drawArc(if (coral) Lx.Mus else Lx.Ink, -90f, sweep, false, topLeft = Offset(6f * u, 6f * u), size = Size(44f * u, 44f * u),
-                    style = Stroke(5f * u, cap = StrokeCap.Round))
-            }
-            Text(center, style = Lx.num(14.sp), color = Lx.Ink)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(label, style = Lx.inter(12.sp, FontWeight.SemiBold), color = Lx.Ink, maxLines = 1)
-            if (d.showTileSub) Text(sub, style = Lx.inter(10.5.sp), color = Lx.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+        Text(value, style = Lx.num(16.sp, weight = FontWeight.Bold), color = Lx.Ink, maxLines = 1)
+        Text(label, style = Lx.inter(11.sp, FontWeight.SemiBold), color = Lx.Muted, maxLines = 1)
+        Text(sub, style = Lx.inter(10.sp), color = Lx.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -687,6 +757,75 @@ private fun CardioRow(c: FinishCardio) {
                 },
                 style = Lx.num(12.sp, weight = FontWeight.Normal), color = Lx.Faint, maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+private fun PendingProgramChangesCard(
+    count: Int,
+    enabled: Boolean,
+    onSaveToProgram: () -> Unit,
+    onKeepSessionOnly: () -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0x14FFFFFF))
+            .border(1.dp, ModuleBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("finish-pending-program-changes"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            "Cambios sin guardar en el programa ($count)",
+            style = Lx.inter(13.sp, FontWeight.SemiBold),
+            color = Lx.Ink,
+        )
+        Text(
+            "Ajustaste ejercicios o series durante la sesión.",
+            style = Lx.inter(11.5.sp),
+            color = Lx.Muted,
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x26FFFFFF))
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onSaveToProgram)
+                    .padding(vertical = 8.dp)
+                    .testTag("finish-save-program-changes"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Guardar en el programa",
+                    style = Lx.inter(12.sp, FontWeight.SemiBold),
+                    color = Lx.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0x0FFFFFFF))
+                    .clickable(enabled = enabled, role = Role.Button, onClick = onKeepSessionOnly)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("finish-discard-program-changes"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Solo hoy",
+                    style = Lx.inter(12.sp, FontWeight.Medium),
+                    color = Lx.Muted,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -737,7 +876,7 @@ private fun FeaturedMilestoneBanner(model: FinishModel, onOpenMilestones: () -> 
             Text(title, style = Lx.inter(13.sp, FontWeight.SemiBold), color = Lx.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, Modifier.padding(top = 2.dp), style = Lx.inter(11.5.sp), color = Lx.Mus, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        val totalMilestones = maxOf(model.recordList.size, model.milestones.size)
+        val totalMilestones = model.recordList.count { !it.isInitialReference } + model.milestones.size
         if (totalMilestones > 1) {
             Text(
                 "+${totalMilestones - 1}",
@@ -756,7 +895,7 @@ private fun FinishDetailDeck(
     selectedTab: FinishDeckTab,
     onSelectTab: (FinishDeckTab) -> Unit,
 ) {
-    val hitoCount = maxOf(model.recordList.size, model.milestones.size)
+    val hitoCount = model.recordList.count { !it.isInitialReference } + model.milestones.size
     Column(
         Modifier.fillMaxWidth().kpknAnimate(rise(700)).clip(RoundedCornerShape(22.dp)).background(ModuleBg)
             .border(1.dp, ModuleBorder, RoundedCornerShape(22.dp)).padding(dims.musclePadding).testTag("finish-deck"),
@@ -807,17 +946,26 @@ private fun FinishDetailDeck(
 @Composable
 private fun MilestonesDeckPage(model: FinishModel) {
     var expandedIdx by rememberSaveable { mutableStateOf<Int?>(null) }
-    val records = model.recordList
+    var showAll by rememberSaveable(model.name) { mutableStateOf(false) }
+    val records = model.recordList.filter { !it.isInitialReference }
+    val references = model.recordList.filter { it.isInitialReference }
     val sessionMilestones = model.milestones
-    if (records.isEmpty() && sessionMilestones.isEmpty()) {
+    val totalCount = records.size + sessionMilestones.size + references.size
+    if (totalCount == 0) {
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Sin récords nuevos en esta sesión", style = Lx.inter(12.5.sp, FontWeight.Medium), color = Lx.Muted)
             Text("La carga queda registrada para tus comparativas de próxima semana.", style = Lx.inter(11.sp), color = Lx.Faint)
         }
         return
     }
+    var remainingBudget = if (showAll) Int.MAX_VALUE else 2
+    val visibleRecords = records.take(remainingBudget)
+    remainingBudget = (remainingBudget - visibleRecords.size).coerceAtLeast(0)
+    val visibleMilestones = sessionMilestones.take(remainingBudget)
+    remainingBudget = (remainingBudget - visibleMilestones.size).coerceAtLeast(0)
+    val visibleReferences = references.take(remainingBudget)
     Column(Modifier.fillMaxWidth().testTag("finish-milestones-list"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        records.forEachIndexed { idx, r ->
+        visibleRecords.forEachIndexed { idx, r ->
             val open = expandedIdx == idx
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0x08FFFFFF))
@@ -827,7 +975,7 @@ private fun MilestonesDeckPage(model: FinishModel) {
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "${if (r.isInitialReference) "Referencia" else "Récord"} · ${r.exerciseName}",
+                        "Récord · ${r.exerciseName}",
                         Modifier.weight(1f),
                         style = Lx.inter(12.5.sp, FontWeight.SemiBold),
                         color = Lx.Ink,
@@ -845,7 +993,7 @@ private fun MilestonesDeckPage(model: FinishModel) {
                 }
             }
         }
-        sessionMilestones.forEachIndexed { idx, ms ->
+        visibleMilestones.forEachIndexed { idx, ms ->
             val key = 100 + idx
             val open = expandedIdx == key
             Column(
@@ -870,42 +1018,135 @@ private fun MilestonesDeckPage(model: FinishModel) {
                 }
             }
         }
+        visibleReferences.forEachIndexed { idx, r ->
+            val key = 200 + idx
+            val open = expandedIdx == key
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0x05FFFFFF))
+                    .clickable(role = Role.Button) { expandedIdx = if (open) null else key }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Primera referencia · ${r.exerciseName}",
+                        Modifier.weight(1f),
+                        style = Lx.inter(12.sp, FontWeight.Medium),
+                        color = Lx.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        r.currentLabel,
+                        style = Lx.num(11.sp, weight = FontWeight.Medium),
+                        color = Lx.Faint,
+                    )
+                }
+                if (open) {
+                    Text("Queda registrada como punto de partida para futuras sesiones.", style = Lx.inter(11.sp), color = Lx.Faint)
+                }
+            }
+        }
+        if (totalCount > 2) {
+            Text(
+                if (showAll) "Mostrar menos" else "Ver todos ($totalCount)",
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x0FFFFFFF))
+                    .clickable(role = Role.Button) { showAll = !showAll }
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                    .testTag("finish-milestones-toggle"),
+                style = Lx.inter(11.sp, FontWeight.SemiBold),
+                color = Lx.Muted,
+            )
+        }
     }
 }
 
 @Composable
 private fun MusclesModuleContent(model: FinishModel) {
-    val maxValue = max(1.0, model.muscles.maxOf { it.total })
+    val maxValue = max(1.0, model.muscles.maxOfOrNull { it.total } ?: 1.0)
     var selectedIdx by rememberSaveable(model.name) { mutableStateOf(0) }
+    var showAll by rememberSaveable(model.name) { mutableStateOf(false) }
+    val visibleMuscles = if (showAll) model.muscles else model.muscles.take(4)
+    val thermalBrush = Brush.horizontalGradient(
+        listOf(Color(0xFF7FE3B0), Color(0xFFE8D47C), Color(0xFFF49A6E)),
+    )
+    val totalActiveBrush = Brush.horizontalGradient(
+        listOf(Color(0x997FE3B0), Color(0x99E8D47C), Color(0x99F49A6E)),
+    )
+    val totalFillColor = Color(0xB3F2EEE6)
     Column(Modifier.fillMaxWidth().testTag("finish-muscles"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("SERIES EFECTIVAS", style = Lx.inter(10.sp, FontWeight.SemiBold, 1.2.sp), color = Lx.Faint)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(12.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(Lx.Ink))
+                Box(Modifier.size(12.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(thermalBrush))
                 Text("directas", style = Lx.inter(10.5.sp), color = Lx.Faint)
-                Box(Modifier.padding(start = 4.dp).size(12.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x4DF2EEE6)))
+                Box(Modifier.padding(start = 4.dp).size(12.dp, 5.dp).clip(RoundedCornerShape(3.dp)).background(totalFillColor))
                 Text("total", style = Lx.inter(10.5.sp), color = Lx.Faint)
             }
         }
-        model.muscles.forEachIndexed { i, mu ->
+        visibleMuscles.forEachIndexed { i, mu ->
             val delay = 200 + i * 50
             val active = i == selectedIdx
+            val totalFraction = (mu.total / maxValue).toFloat().coerceIn(0f, 1f)
+            val directFraction = (mu.direct / maxValue).toFloat().coerceIn(0f, totalFraction)
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                     .background(if (active) Color(0x0BFFFFFF) else Color.Transparent)
                     .clickable(role = Role.Button) { selectedIdx = i }
                     .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .kpknAnimate(fadeUp(delay)),
+                    .kpknAnimate(fadeUp(delay))
+                    .testTag("finish-muscle-row-$i"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(mu.name, Modifier.width(92.dp), style = Lx.inter(12.sp, if (active) FontWeight.SemiBold else FontWeight.Normal), color = if (active) Lx.Ink else Lx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Box(Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x12FFFFFF))) {
-                    Box(Modifier.fillMaxWidth((mu.total / maxValue).toFloat().coerceIn(0f, 1f)).fillMaxHeight().kpknAnimate(grow(delay), transformOrigin = TransformOrigin(0f, 0.5f)).background(Color(0x4DF2EEE6)))
-                    Box(Modifier.fillMaxWidth((mu.direct / maxValue).toFloat().coerceIn(0f, 1f)).fillMaxHeight().kpknAnimate(grow(delay), transformOrigin = TransformOrigin(0f, 0.5f)).background(Lx.Ink))
+                Box(Modifier.weight(1f).height(7.dp).clip(RoundedCornerShape(3.5.dp)).background(Color(0x12FFFFFF))) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(totalFraction)
+                            .fillMaxHeight()
+                            .kpknAnimate(grow(delay), transformOrigin = TransformOrigin(0f, 0.5f))
+                            .then(if (active) Modifier.background(totalActiveBrush) else Modifier.background(totalFillColor))
+                            .testTag("finish-muscle-total-$i"),
+                    )
+                    if (directFraction > 0f) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth(directFraction)
+                                .fillMaxHeight()
+                                .kpknAnimate(grow(delay), transformOrigin = TransformOrigin(0f, 0.5f))
+                                .then(if (active) Modifier.background(thermalBrush) else Modifier.background(Lx.Ink))
+                                .testTag("finish-muscle-direct-$i"),
+                        )
+                    }
+                    if (mu.direct > 0.0 && mu.direct < mu.total) {
+                        Row(
+                            Modifier.fillMaxWidth(directFraction).fillMaxHeight(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Box(Modifier.width(1.dp).fillMaxHeight().background(Color(0xAA17171A)))
+                        }
+                    }
                 }
                 Text(finishGrouped(mu.total, 1), Modifier.width(34.dp), style = Lx.num(12.sp), color = Lx.Ink, textAlign = TextAlign.End, maxLines = 1)
             }
+        }
+        if (model.muscles.size > 4) {
+            Text(
+                if (showAll) "Mostrar menos" else "Ver todos (${model.muscles.size})",
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x0FFFFFFF))
+                    .clickable(role = Role.Button) { showAll = !showAll }
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                    .testTag("finish-muscles-toggle"),
+                style = Lx.inter(11.sp, FontWeight.SemiBold),
+                color = Lx.Muted,
+            )
         }
         model.muscles.getOrNull(selectedIdx)?.let { sel ->
             val indirect = (sel.total - sel.direct).coerceAtLeast(0.0)
@@ -1143,6 +1384,8 @@ private fun WeeklyComparison(lifts: List<FinishLiftProgress>) {
     if (rows.isEmpty()) return
     var useLastSession by rememberSaveable { mutableStateOf(false) }
     var expandedIdx by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val visibleRows = if (showAll) rows else rows.take(3)
     Column(
         Modifier.fillMaxWidth().testTag("finish-week-comparison"),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1159,7 +1402,7 @@ private fun WeeklyComparison(lifts: List<FinishLiftProgress>) {
                 }
             }
         }
-        rows.forEachIndexed { index, lift ->
+        visibleRows.forEachIndexed { index, lift ->
             val metric = finishWeeklyMetric(lift)
             val open = expandedIdx == index
             Column(
@@ -1173,31 +1416,97 @@ private fun WeeklyComparison(lifts: List<FinishLiftProgress>) {
                     Text(lift.name, style = Lx.inter(12.5.sp, FontWeight.Medium), color = Lx.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("Sin métrica comparable para esta modalidad", style = Lx.inter(11.sp), color = Lx.Faint)
                 } else {
-                    val previous = if (useLastSession) {
-                        when (metric.kind) {
-                            FinishWeeklyMetricKind.ESTIMATED_ONE_RM -> lift.previous?.estimated1Rm?.takeIf { it > 0.0 }
+                    val baselinePoint = if (useLastSession) lift.previous else lift.previousWeek
+                    val todaySet = lift.best
+                    val sameRepsLoadComparison = metric.kind == FinishWeeklyMetricKind.ESTIMATED_ONE_RM &&
+                        todaySet != null &&
+                        baselinePoint != null &&
+                        baselinePoint.loadKnown &&
+                        todaySet.reps > 0 &&
+                        todaySet.reps == baselinePoint.reps
+                    val todayLoad = todaySet?.let {
+                        com.example.kpkn.domain.workout.CompletedSetLoadSemantics.externalLoadKg(it)
+                    }
+                    val asymmetricUnloggedE1rm = metric.kind == FinishWeeklyMetricKind.ESTIMATED_ONE_RM &&
+                        todaySet != null &&
+                        baselinePoint != null &&
+                        !baselinePoint.hadEffort &&
+                        finishSetHasEffort(todaySet)
+                    val todayValueForCompare = when {
+                        sameRepsLoadComparison && todayLoad != null -> todayLoad
+                        asymmetricUnloggedE1rm && todaySet != null ->
+                            finishSetRawOneRm(todaySet)?.takeIf { it > 0.0 } ?: metric.currentValue
+                        else -> metric.currentValue
+                    }
+                    val previousForCompare = when {
+                        baselinePoint == null -> null
+                        sameRepsLoadComparison -> baselinePoint.weight
+                        asymmetricUnloggedE1rm -> baselinePoint.rawEstimated1Rm.takeIf { it > 0.0 }
+                        else -> when (metric.kind) {
+                            FinishWeeklyMetricKind.ESTIMATED_ONE_RM -> baselinePoint.estimated1Rm.takeIf { it > 0.0 }
                             FinishWeeklyMetricKind.ADDED_LOAD,
                             FinishWeeklyMetricKind.ASSISTANCE,
-                            -> lift.previous?.weight?.takeIf { it >= 0.0 }
+                            -> baselinePoint.weight.takeIf { it >= 0.0 }
                             FinishWeeklyMetricKind.BODYWEIGHT_REPS,
                             FinishWeeklyMetricKind.TIME_SECONDS,
-                            -> lift.previous?.comparableScore?.takeIf { it > 0.0 }
-                            FinishWeeklyMetricKind.DISTANCE_KM -> lift.previous?.comparableScore?.div(1000.0)?.takeIf { it > 0.0 }
+                            -> baselinePoint.comparableScore.takeIf { it > 0.0 }
+                            FinishWeeklyMetricKind.DISTANCE_KM -> baselinePoint.comparableScore.div(1000.0).takeIf { it > 0.0 }
                         }
-                    } else metric.previousValue
-                    val maxValue = maxOf(metric.currentValue, previous ?: 0.0).coerceAtLeast(0.01)
-                    val currentImproved = previous?.let {
-                        if (metric.lowerIsBetter) metric.currentValue < it else metric.currentValue > it
+                    }
+                    val previousForBar = when {
+                        baselinePoint == null -> null
+                        asymmetricUnloggedE1rm -> baselinePoint.rawEstimated1Rm.takeIf { it > 0.0 }
+                        else -> when (metric.kind) {
+                            FinishWeeklyMetricKind.ESTIMATED_ONE_RM -> baselinePoint.estimated1Rm.takeIf { it > 0.0 }
+                            FinishWeeklyMetricKind.ADDED_LOAD,
+                            FinishWeeklyMetricKind.ASSISTANCE,
+                            -> baselinePoint.weight.takeIf { it >= 0.0 }
+                            FinishWeeklyMetricKind.BODYWEIGHT_REPS,
+                            FinishWeeklyMetricKind.TIME_SECONDS,
+                            -> baselinePoint.comparableScore.takeIf { it > 0.0 }
+                            FinishWeeklyMetricKind.DISTANCE_KM -> baselinePoint.comparableScore.div(1000.0).takeIf { it > 0.0 }
+                        }
+                    }
+                    val currentForBar = if (asymmetricUnloggedE1rm && todaySet != null) {
+                        finishSetRawOneRm(todaySet)?.takeIf { it > 0.0 } ?: metric.currentValue
+                    } else {
+                        metric.currentValue
+                    }
+                    val maxValue = maxOf(currentForBar, previousForBar ?: 0.0).coerceAtLeast(0.01)
+                    val deltaRaw = previousForCompare?.let { todayValueForCompare - it }
+                    val minPosThreshold = when (metric.kind) {
+                        FinishWeeklyMetricKind.BODYWEIGHT_REPS -> 0.5
+                        FinishWeeklyMetricKind.DISTANCE_KM -> 0.01
+                        FinishWeeklyMetricKind.TIME_SECONDS -> 1.0
+                        else -> 0.5
+                    }
+                    val tieThreshold = when (metric.kind) {
+                        FinishWeeklyMetricKind.DISTANCE_KM -> 0.005
+                        FinishWeeklyMetricKind.BODYWEIGHT_REPS,
+                        FinishWeeklyMetricKind.TIME_SECONDS,
+                        -> 0.5
+                        else -> 0.05
+                    }
+                    val currentImproved = deltaRaw?.let {
+                        if (metric.lowerIsBetter) it <= -minPosThreshold else it >= minPosThreshold
                     } == true
-                    val deltaVal = previous?.let { metric.currentValue - it }
-                    val deltaTag = lift.deltaKg?.let { kg ->
-                        val sign = if (kg > 0.01) "+" else if (kg < -0.01) "−" else "="
-                        if (abs(kg) <= 0.01) "=" else "$sign${finishGrouped(abs(kg), 1)} kg"
-                    } ?: deltaVal?.let {
-                        val pos = if (metric.lowerIsBetter) it < -0.05 else it > 0.05
-                        val sign = if (it >= 0) "+" else "−"
-                        val unit = if (metric.kind == FinishWeeklyMetricKind.BODYWEIGHT_REPS) " reps" else " kg"
-                        "${if (pos) "↑ " else ""}$sign${finishGrouped(abs(it), if (metric.kind == FinishWeeklyMetricKind.BODYWEIGHT_REPS) 0 else 1)}$unit"
+                    val deltaTag = deltaRaw?.let { delta ->
+                        if (abs(delta) < tieThreshold) {
+                            "="
+                        } else {
+                            val sign = if (delta >= 0) "+" else "−"
+                            val (decimals, unitSuffix) = when (metric.kind) {
+                                FinishWeeklyMetricKind.BODYWEIGHT_REPS -> 0 to " reps"
+                                FinishWeeklyMetricKind.DISTANCE_KM -> 2 to " km"
+                                FinishWeeklyMetricKind.TIME_SECONDS -> 0 to " s"
+                                FinishWeeklyMetricKind.ESTIMATED_ONE_RM ->
+                                    1 to if (sameRepsLoadComparison) " kg" else " kg e1RM"
+                                FinishWeeklyMetricKind.ADDED_LOAD,
+                                FinishWeeklyMetricKind.ASSISTANCE,
+                                -> 1 to " kg"
+                            }
+                            "${if (currentImproved) "↑ " else ""}$sign${finishGrouped(abs(delta), decimals)}$unitSuffix"
+                        }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("${lift.name} · ${metric.unitLabel}", Modifier.weight(1f), style = Lx.inter(12.sp, FontWeight.SemiBold), color = Lx.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1205,11 +1514,23 @@ private fun WeeklyComparison(lifts: List<FinishLiftProgress>) {
                             Text(deltaTag, style = Lx.num(11.sp, weight = FontWeight.SemiBold), color = if (currentImproved) Lx.Done else Lx.Muted)
                         }
                     }
-                    FinishWeeklyBar("Hoy", metric.currentValue, maxValue, metric.display(metric.currentValue), if (currentImproved) Lx.Done else Lx.Ink)
-                    if (previous != null) {
-                        FinishWeeklyBar(if (useLastSession) "Última" else "Sem. ant.", previous, maxValue, metric.display(previous), Lx.Muted)
+                    FinishWeeklyBar("Hoy", currentForBar, maxValue, metric.display(currentForBar), if (currentImproved) Lx.Done else Lx.Ink)
+                    if (previousForBar != null) {
+                        FinishWeeklyBar(if (useLastSession) "Última" else "Sem. ant.", previousForBar, maxValue, metric.display(previousForBar), Lx.Muted)
                     } else {
                         Text(if (useLastSession) "Sin sesión previa comparable" else "Sin dato comparable la semana anterior", style = Lx.inter(10.5.sp), color = Lx.Faint)
+                    }
+                    if (metric.kind == FinishWeeklyMetricKind.ESTIMATED_ONE_RM && todaySet != null && baselinePoint != null) {
+                        val todaySetLabel = com.example.kpkn.domain.workout.CompletedSetLoadSemantics.displaySet(todaySet)
+                        val prevSetLabel = baselinePoint.displayLabel
+                            ?: "${finishGrouped(baselinePoint.weight, 1)} kg × ${baselinePoint.reps}"
+                        Text(
+                            "$todaySetLabel vs $prevSetLabel",
+                            style = Lx.inter(10.5.sp),
+                            color = Lx.Faint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     if (open) {
                         Text(
@@ -1220,6 +1541,20 @@ private fun WeeklyComparison(lifts: List<FinishLiftProgress>) {
                     }
                 }
             }
+        }
+        if (rows.size > 3) {
+            Text(
+                if (showAll) "Mostrar menos" else "Ver todos (${rows.size})",
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x0FFFFFFF))
+                    .clickable(role = Role.Button) { showAll = !showAll }
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                    .testTag("finish-comparison-toggle"),
+                style = Lx.inter(11.sp, FontWeight.SemiBold),
+                color = Lx.Muted,
+            )
         }
     }
 }
@@ -1254,44 +1589,8 @@ private fun RecordExtra(r: FinishRecord) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// Acciones
+// Acciones y Dock Sticky
 // ---------------------------------------------------------------------------------------------------------------------------------
-
-@Composable
-private fun StoryCard(state: FinishSheetState, actions: FinishSheetActions) {
-    val d = state.dims
-    Row(
-        Modifier.fillMaxWidth().kpknAnimate(rise(1000)).clip(RoundedCornerShape(20.dp)).background(ModuleBg).border(1.dp, ModuleBorder, RoundedCornerShape(20.dp)).padding(d.storyPadding),
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier.weight(1f).clickable(role = Role.Button, onClick = actions.onPrepareStory).testTag("finish-prepare-story"),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (d.showThumb) {
-                val shape = RoundedCornerShape(8.dp)
-                Box(Modifier.width(d.thumbWidth.dp).height((d.thumbWidth * 16f / 9f).dp).kpknShadow(KpknShadow.BordeInterior, shape).clip(shape).background(Color(0xFF0A0A0A))) {
-                    state.storyThumb?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop) }
-                }
-            }
-            Column(Modifier.weight(1f)) {
-                Text("Preparar historia", style = Lx.inter(14.sp, FontWeight.SemiBold), color = Lx.Ink)
-                Text(state.storyTemplateSummary, Modifier.padding(top = 2.dp), style = Lx.inter(12.sp, line = 16.2.sp), color = Lx.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Icon(KpknLineIcons.ChevronRight, null, Modifier.size(16.dp), tint = Lx.Faint)
-        }
-        Column(
-            Modifier.width(d.shareWidth.dp).drawWithContent {
-                drawLine(Lx.Div, Offset(0f, 0f), Offset(0f, size.height), 1.dp.toPx())
-                drawContent()
-            }.padding(start = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text("Compartir al guardar", style = Lx.inter(11.sp, line = 13.75.sp), color = Lx.Faint, textAlign = TextAlign.Center)
-            LxSwitch(state.shareAfterSave) { actions.onShare(it) }
-        }
-    }
-}
 
 /** `.lx-sw` (44 × 26): el fondo y la bola se mueven en 200 ms con `suave` (`lx-T07`, `lx-T08`, `lx-X09`). */
 @Composable
@@ -1311,9 +1610,16 @@ internal fun LxSwitch(on: Boolean, onChange: (Boolean) -> Unit) {
 
 @Composable
 private fun QuickRow(state: FinishSheetState, actions: FinishSheetActions) {
+    val pendingTasks = state.checklist.count { !it.done }
+    val tasksBadge = when {
+        pendingTasks > 0 -> pendingTasks.toString()
+        state.checklist.isNotEmpty() -> "✓"
+        else -> null
+    }
     Row(Modifier.fillMaxWidth().kpknAnimate(rise(1050)), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         QuickButton(Modifier.weight(1f), "Notas", FreeClockIcons.Note, if (state.notes.isNotBlank()) "✓" else null, actions.onOpenNotes, "finish-notes-open")
         QuickButton(Modifier.weight(1f), "Fotos", FreeClockIcons.Image, state.photoCount.takeIf { it > 0 }?.toString(), actions.onPhotos, "finish-photos-open")
+        QuickButton(Modifier.weight(1f), "Tareas", KpknLineIcons.Check, tasksBadge, actions.onOpenTasks, "finish-tasks-open")
     }
 }
 
@@ -1321,21 +1627,55 @@ private fun QuickRow(state: FinishSheetState, actions: FinishSheetActions) {
 private fun QuickButton(modifier: Modifier, label: String, icon: ImageVector, badge: String?, onClick: () -> Unit, tag: String) {
     Row(
         modifier.height(44.dp).clip(RoundedCornerShape(22.dp)).background(Color(0x0BFFFFFF)).clickable(role = Role.Button, onClick = onClick).testTag(tag),
-        horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, Modifier.size(17.dp), tint = Lx.Muted)
-        Text(label, style = Lx.inter(13.sp, FontWeight.Medium), color = Lx.Muted, maxLines = 1)
-        if (badge == "✓") Icon(KpknLineIcons.Check, "con nota", Modifier.size(11.dp), tint = Lx.Done)
-        else if (badge != null) Text(badge, style = Lx.num(13.sp), color = Lx.Ink)
+        Icon(icon, null, Modifier.size(16.dp), tint = Lx.Muted)
+        Text(label, style = Lx.inter(12.5.sp, FontWeight.Medium), color = Lx.Muted, maxLines = 1)
+        if (badge == "✓") Icon(KpknLineIcons.Check, "con contenido", Modifier.size(11.dp), tint = Lx.Done)
+        else if (badge != null) Text(badge, style = Lx.num(12.sp, weight = FontWeight.SemiBold), color = Lx.Ink)
     }
 }
 
 @Composable
-private fun SaveButton(state: FinishSheetState, actions: FinishSheetActions) {
+private fun FinishStickyDock(
+    state: FinishSheetState,
+    actions: FinishSheetActions,
+    hazeState: HazeState,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .kpknGlass(
+                hazeState = hazeState,
+                shape = RoundedCornerShape(24.dp),
+                additionalScrim = Color(0x9E141416),
+            )
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (state.model.empty) {
+            SaveButton(state, actions, Modifier.fillMaxWidth())
+            BackButton(state, actions)
+        } else {
+            SaveButton(state, actions, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun SaveButton(state: FinishSheetState, actions: FinishSheetActions, modifier: Modifier = Modifier) {
     val disabled = state.saving || state.model.empty
     Row(
-        Modifier.fillMaxWidth().height(state.dims.saveHeight.dp).graphicsLayer { alpha = if (disabled) 0.38f else 1f }.clip(RoundedCornerShape(50)).background(Lx.Ink)
-            .clickable(enabled = !disabled, role = Role.Button, onClick = actions.onSave).testTag("finish-save"),
+        modifier
+            .height(if (state.model.empty) state.dims.saveHeight.dp else 48.dp)
+            .graphicsLayer { alpha = if (disabled) 0.38f else 1f }
+            .clip(RoundedCornerShape(50))
+            .background(Lx.Ink)
+            .clickable(enabled = !disabled, role = Role.Button, onClick = actions.onSave)
+            .testTag("finish-save"),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
     ) {
         if (state.saving) {
@@ -1350,7 +1690,7 @@ private fun SaveButton(state: FinishSheetState, actions: FinishSheetActions) {
         }
         Text(
             when { state.saving -> "Guardando…"; state.model.empty -> "Sin datos para guardar"; else -> "Guardar sesión" },
-            style = Lx.inter(16.sp, FontWeight.SemiBold), color = Lx.OnInk,
+            style = Lx.inter(15.5.sp, FontWeight.SemiBold), color = Lx.OnInk,
         )
     }
 }
@@ -1381,80 +1721,93 @@ private fun BackButton(state: FinishSheetState, actions: FinishSheetActions) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// Panel «Anotaciones»
+// Drawers separados: «Notas», «Tareas post-sesión» y «Valorar sesión»
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 /** El panel entra desde la derecha dentro de la misma hoja (`lx-T01`: 300 ms `estandar`; reducido: salta). */
 @Composable
 private fun NotesPanel(state: FinishSheetState, actions: FinishSheetActions) {
     val x by animateKpknFloatAsState(if (state.panelOpen) 0f else 1.04f, KpknDuration(280), Estandar)
+    val drawerTag = when (state.panelKind) {
+        FinishPanelKind.TASKS -> "finish-tasks-drawer"
+        else -> "finish-notes-panel"
+    }
+    val backTag = when (state.panelKind) {
+        FinishPanelKind.NOTES -> "finish-notes-back"
+        FinishPanelKind.TASKS -> "finish-tasks-back"
+        FinishPanelKind.EFFORT -> "finish-rate-back"
+    }
+    val backDesc = when (state.panelKind) {
+        FinishPanelKind.NOTES -> "Cerrar notas"
+        FinishPanelKind.TASKS -> "Cerrar tareas"
+        FinishPanelKind.EFFORT -> "Cerrar valoración"
+    }
+    val panelTitle = when (state.panelKind) {
+        FinishPanelKind.NOTES -> "Notas"
+        FinishPanelKind.TASKS -> "Tareas post-sesión"
+        FinishPanelKind.EFFORT -> "Valorar sesión"
+    }
+    val doneTag = if (state.panelKind == FinishPanelKind.TASKS) "finish-tasks-done" else "finish-notes-done"
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = constraints.maxWidth.toFloat()
         Column(
             Modifier.fillMaxSize().graphicsLayer { translationX = x * width }.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Color(0xFF1B1B1D))
-                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp).testTag("finish-notes-panel"),
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp).testTag(drawerTag),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(44.dp).clip(CircleShape).background(Color(0x0DFFFFFF)).clickable(role = Role.Button, onClick = actions.onClosePanel)
-                .semantics { contentDescription = if (state.panelKind == FinishPanelKind.NOTES) "Cerrar anotaciones" else "Cerrar valoración" }
-                .testTag(if (state.panelKind == FinishPanelKind.NOTES) "finish-notes-back" else "finish-rate-back"),
+                        .semantics { contentDescription = backDesc }
+                        .testTag(backTag),
                     contentAlignment = Alignment.Center,
                 ) { Icon(KpknLineIcons.ChevronLeft, null, Modifier.size(18.dp), tint = Lx.Ink) }
                 Text(
-                    if (state.panelKind == FinishPanelKind.NOTES) "Anotaciones" else "Valorar sesión",
+                    panelTitle,
                     style = androidx.compose.ui.text.TextStyle(fontFamily = WizardFonts.display, fontWeight = FontWeight.Bold, fontSize = 21.sp, letterSpacing = (-0.4).sp),
                     color = Lx.Ink,
                 )
             }
-            if (state.panelKind == FinishPanelKind.NOTES) Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("NOTAS", style = Lx.inter(10.5.sp, FontWeight.SemiBold, 1.4.sp), color = Lx.Faint)
-                    Box(Modifier.padding(top = 6.dp).fillMaxWidth().heightIn(min = 84.dp).clip(RoundedCornerShape(16.dp)).background(ModuleBg).padding(12.dp)) {
+            when (state.panelKind) {
+                FinishPanelKind.NOTES -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("NOTAS DE LA SESIÓN", style = Lx.inter(10.5.sp, FontWeight.SemiBold, 1.4.sp), color = Lx.Faint)
+                    Box(Modifier.fillMaxWidth().heightIn(min = 140.dp).clip(RoundedCornerShape(16.dp)).background(ModuleBg).padding(14.dp)) {
                         BasicTextField(
                             value = state.notes, onValueChange = actions.onNotes,
-                            textStyle = Lx.inter(14.sp, line = 19.6.sp).copy(color = Lx.Ink), cursorBrush = SolidColor(Lx.Ink),
-                            modifier = Modifier.fillMaxWidth().testTag("finish-notes"),
+                            textStyle = Lx.inter(14.5.sp, line = 21.sp).copy(color = Lx.Ink), cursorBrush = SolidColor(Lx.Ink),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp).testTag("finish-notes"),
                         )
-                        if (state.notes.isBlank()) Text("Nota de la sesión", style = Lx.inter(14.sp, line = 19.6.sp), color = Lx.Faint)
+                        if (state.notes.isBlank()) Text("¿Cómo te sentiste, qué ajustes o cargas usar la próxima?", style = Lx.inter(14.sp, line = 20.sp), color = Lx.Faint)
                     }
+                    Text("Las notas se guardan en el resumen e historial de tu sesión.", style = Lx.inter(12.sp, line = 16.sp), color = Lx.Faint)
                 }
-                Column {
-                    Text("TAREAS", Modifier.padding(bottom = 2.dp), style = Lx.inter(10.5.sp, FontWeight.SemiBold, 1.4.sp), color = Lx.Faint)
+                FinishPanelKind.TASKS -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("RECORDATORIOS PARA LA PRÓXIMA SESIÓN", style = Lx.inter(10.5.sp, FontWeight.SemiBold, 1.4.sp), color = Lx.Faint)
                     state.checklist.forEach { item -> TaskRow(item, actions) }
                     var draft by rememberSaveable { mutableStateOf("") }
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 44.dp).drawWithContent { drawLine(Lx.Div, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()); drawContent() },
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).background(ModuleBg).padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.weight(1f)) {
                             BasicTextField(draft, { draft = it }, singleLine = true, textStyle = Lx.inter(14.sp).copy(color = Lx.Ink), cursorBrush = SolidColor(Lx.Ink), modifier = Modifier.fillMaxWidth())
-                            if (draft.isEmpty()) Text("Añadir tarea", style = Lx.inter(14.sp), color = Lx.Dim)
+                            if (draft.isEmpty()) Text("Añadir recordatorio o tarea", style = Lx.inter(14.sp), color = Lx.Dim)
                         }
                         Box(
                             Modifier.height(40.dp).clickable(enabled = draft.isNotBlank(), role = Role.Button) { actions.onAddTask(draft); draft = "" }.padding(horizontal = 8.dp).testTag("finish-add-task"),
                             contentAlignment = Alignment.Center,
-                        ) { Text("Añadir", style = Lx.inter(13.sp, FontWeight.Medium), color = if (draft.isBlank()) Lx.Faint else Lx.Ink) }
+                        ) { Text("Añadir", style = Lx.inter(13.sp, FontWeight.SemiBold), color = if (draft.isBlank()) Lx.Faint else Lx.Ink) }
                     }
                 }
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 54.dp).drawWithContent { drawLine(Lx.Div, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()); drawContent() }
-                        .clickable(role = Role.Button, onClick = actions.onPhotos).testTag("finish-photos-row"),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(38.dp).clip(CircleShape).background(Color(0x0CFFFFFF)), contentAlignment = Alignment.Center) { Icon(FreeClockIcons.Image, null, Modifier.size(18.dp), tint = Lx.Muted) }
-                    Text("Fotos y medios de la sesión", Modifier.weight(1f), style = Lx.inter(14.sp, FontWeight.Medium), color = Lx.Ink)
-                    Icon(KpknLineIcons.ChevronRight, null, Modifier.size(15.dp), tint = Lx.Faint)
+                FinishPanelKind.EFFORT -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text("ESFUERZO PERCIBIDO", style = Lx.inter(10.5.sp, FontWeight.SemiBold, 1.4.sp), color = Lx.Faint)
+                    Text("¿Qué tan exigente fue la sesión?", style = Lx.inter(15.sp, FontWeight.Medium), color = Lx.Ink)
+                    EffortScale(state.effortSelected, actions.onEffort)
+                    Text("La valoración queda guardada con el resumen de esta sesión.", style = Lx.inter(12.sp, line = 16.sp), color = Lx.Faint)
                 }
             }
-            else Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("ESFUERZO PERCIBIDO", style = Lx.inter(10.5.sp, FontWeight.SemiBold, 1.4.sp), color = Lx.Faint)
-                Text("¿Qué tan exigente fue la sesión?", style = Lx.inter(15.sp, FontWeight.Medium), color = Lx.Ink)
-                EffortScale(state.effortSelected, actions.onEffort)
-                Text("La valoración queda guardada con el resumen de esta sesión.", style = Lx.inter(12.sp, line = 16.sp), color = Lx.Faint)
-            }
-            LxButton("Listo", actions.onClosePanel, Modifier.fillMaxWidth(), fontSize = 16.sp, tag = "finish-notes-done")
+            LxButton("Listo", actions.onClosePanel, Modifier.fillMaxWidth(), fontSize = 16.sp, tag = doneTag)
         }
     }
 }
@@ -1477,10 +1830,10 @@ private fun TaskRow(item: SessionChecklistItem, actions: FinishSheetActions) {
     }
 }
 
-/** Escala de 11 barras que suben (20–42 dp en modo compacto o 22–52 dp en panel), se arrastra con el dedo; tocar la marcada otra vez vuelve a auto. */
+/** Slider térmico continuo de esfuerzo (0–10) con arrastre continuo y marcas accesibles por número. */
 @Composable
 private fun EffortScale(effort: Double?, onEffort: (Double?) -> Unit, compact: Boolean = false, showHeader: Boolean = true) {
-    Column {
+    Column(Modifier.fillMaxWidth().testTag("finish-effort-scale")) {
         if (showHeader) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
                 Text("ESFUERZO DE LA SESIÓN", style = Lx.inter(10.5.sp, FontWeight.SemiBold, 1.4.sp), color = Lx.Faint)
@@ -1488,30 +1841,78 @@ private fun EffortScale(effort: Double?, onEffort: (Double?) -> Unit, compact: B
             }
         }
         var widthPx by remember { mutableStateOf(1f) }
-        fun valueAt(x: Float) = ((x / widthPx) * 11f).toInt().coerceIn(0, 10)
-        val maxBarHeight = if (compact) 40.dp else 52.dp
-        Row(
-            Modifier.padding(top = if (showHeader) 8.dp else 2.dp).fillMaxWidth().height(maxBarHeight)
-                .pointerInput(effort) { detectTapGestures { p -> val v = valueAt(p.x); onEffort(if (effort != null && Math.round(effort).toInt() == v) null else v.toDouble()) } }
-                .pointerInput(Unit) { detectDragGestures { change, _ -> onEffort(valueAt(change.position.x).toDouble()) } }
-                .onSizeChanged { widthPx = it.width.toFloat() }
-                .testTag("finish-effort-scale"),
-            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom,
+        val density = LocalDensity.current
+        fun valueAt(x: Float) = ((x / widthPx) * 10f).let { kotlin.math.round(it).toInt() }.coerceIn(0, 10)
+        val fraction = ((effort ?: 0.0) / 10.0).toFloat().coerceIn(0f, 1f)
+        val thermalBrush = Brush.horizontalGradient(
+            listOf(Color(0xFF7FE3B0), Color(0xFFE8D47C), Color(0xFFF49A6E), Color(0xFFEF6F64)),
+        )
+        Box(
+            Modifier
+                .padding(top = if (showHeader) 10.dp else 4.dp)
+                .fillMaxWidth()
+                .height(if (compact) 28.dp else 34.dp)
+                .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
+                .pointerInput(effort) {
+                    detectTapGestures { p ->
+                        val v = valueAt(p.x)
+                        onEffort(if (effort != null && Math.round(effort).toInt() == v) null else v.toDouble())
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { change, _ ->
+                        onEffort(valueAt(change.position.x).toDouble())
+                    }
+                },
+            contentAlignment = Alignment.CenterStart,
         ) {
-            val rounded = effort?.let { Math.round(it).toInt() }
-            for (i in 0..10) {
-                val on = rounded != null && i <= rounded
-                // `lx-T06`: el fondo de cada barra cambia en 160 ms con `suave`.
-                val barColor by animateKpknColorAsState(if (on) Lx.Ink else Color(0x12FFFFFF), KpknDuration(160))
-                val barH = if (compact) (18 + 2 * i).dp else (22 + 3 * i).dp
+            Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)).background(Color(0x16FFFFFF))) {
+                if (effort != null) {
+                    Box(Modifier.fillMaxWidth(fraction.coerceAtLeast(0.03f)).fillMaxHeight().background(thermalBrush, RoundedCornerShape(5.dp)))
+                } else {
+                    Box(Modifier.fillMaxSize().background(thermalBrush).graphicsLayer { alpha = 0.28f })
+                }
+            }
+            if (effort != null) {
+                val thumbSizePx = with(density) { 18.dp.roundToPx() }
+                val thumbOffsetX = ((widthPx - thumbSizePx) * fraction).toInt().coerceAtLeast(0)
                 Box(
-                    Modifier.weight(1f).height(barH).clip(RoundedCornerShape(if (compact) 7.dp else 9.dp)).background(barColor).semantics { contentDescription = "Esfuerzo $i" },
-                    contentAlignment = Alignment.BottomCenter,
-                ) { Text("$i", Modifier.padding(bottom = if (compact) 2.dp else 4.dp), style = Lx.inter(if (compact) 10.sp else 11.sp, FontWeight.SemiBold), color = if (on) Lx.OnInk else Lx.Faint) }
+                    Modifier
+                        .offset { IntOffset(thumbOffsetX, 0) }
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Lx.Ink)
+                        .border(2.dp, Color(0xFF1B1B1D), CircleShape),
+                )
             }
         }
+        val rounded = effort?.let { Math.round(it).toInt() }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("0 · muy suave", style = Lx.inter(10.5.sp), color = Lx.Dim); Text("10 · máximo", style = Lx.inter(10.5.sp), color = Lx.Dim)
+            for (i in 0..10) {
+                val selected = rounded == i
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) Color(0x1EFFFFFF) else Color.Transparent)
+                        .clickable(role = Role.Button) {
+                            onEffort(if (selected) null else i.toDouble())
+                        }
+                        .semantics { contentDescription = "Esfuerzo $i" }
+                        .padding(vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "$i",
+                        style = Lx.inter(if (selected) 11.sp else 10.sp, if (selected) FontWeight.Bold else FontWeight.Medium),
+                        color = if (selected) Lx.Ink else Lx.Faint,
+                    )
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("0 · muy suave", style = Lx.inter(10.5.sp), color = Lx.Dim)
+            Text("10 · máximo", style = Lx.inter(10.5.sp), color = Lx.Dim)
         }
     }
 }

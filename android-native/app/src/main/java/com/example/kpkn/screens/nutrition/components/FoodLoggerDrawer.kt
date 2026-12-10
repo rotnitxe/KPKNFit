@@ -255,6 +255,7 @@ fun FoodLoggerDrawer(
     var errorPulse by remember(draft) { draft::errorPulse }
     // Transient sheet state: it does not need to survive a recreation.
     var showDiscardConfirmation by remember { mutableStateOf(false) }
+    var showEditDescribe by remember(draft) { mutableStateOf(false) }
     var sheetRevision by remember { mutableIntStateOf(0) }
     var draftLogId by remember(draft) { draft::draftLogId }
     // WP-U11: editing a registered meal (title, primary action, discard text) comes from the draft, so it survives rotation.
@@ -635,7 +636,14 @@ fun FoodLoggerDrawer(
                     createLastResortManualTags(descriptionSnapshot)
                 }
                 lastAnalyzedDescription = descriptionSnapshot
-                analysisNotice = datasetNotReadyNotice()
+                val notice = datasetNotReadyNotice()
+                analysisNotice = notice
+                if (isEditing && notice == null && tags.isNotEmpty()) {
+                    tags = tags.map { tag -> if (tag.origin.isPinned) tag else tag.copy(origin = TagOrigin.EDIT) }
+                    description = ""
+                    lastAnalyzedDescription = ""
+                    showEditDescribe = false
+                }
                 endTraceOnce(
                     "completed",
                     mapOf(
@@ -1218,66 +1226,67 @@ fun FoodLoggerDrawer(
         }
     }
 
-                    fun updateTagCalories(tagId: String, calories: Double) {
+    fun applyManualNutrients(tagId: String, transform: (LoggedFood) -> LoggedFood) {
         tags = tags.map { tag ->
             if (tag.id == tagId) {
                 val old = tag.loggedFood ?: return@map tag
-                if (old.calories <= 0.0) return@map tag
-                val scale = calories / old.calories
-                tag.copy(loggedFood = old.copy(
-                    calories = calories,
+                val updated = transform(old)
+                tag.copy(
+                    loggedFood = updated,
+                    baseLoggedFood = updated,
+                    hasManualEdits = true,
+                    nutrientsManuallyEdited = true,
+                )
+            } else tag
+        }
+        refreshTag(tagId)
+    }
+
+    fun updateTagCalories(tagId: String, calories: Double) {
+        val safeCalories = kotlin.math.round(calories.coerceAtLeast(0.0)).toDouble()
+        applyManualNutrients(tagId) { old ->
+            val macroKcal = old.protein * 4.0 + old.carbs * 4.0 + old.fats * 9.0
+            val denom = when {
+                old.calories > 0.0 -> old.calories
+                macroKcal > 0.0 -> macroKcal
+                else -> 0.0
+            }
+            if (denom > 0.0) {
+                val scale = safeCalories / denom
+                old.copy(
+                    calories = safeCalories,
                     protein = kotlin.math.round(old.protein * scale * 10) / 10.0,
                     carbs = kotlin.math.round(old.carbs * scale * 10) / 10.0,
                     fats = kotlin.math.round(old.fats * scale * 10) / 10.0,
-                ), hasManualEdits = true)
-            } else tag
+                )
+            } else {
+                old.copy(calories = safeCalories)
+            }
         }
-        refreshTag(tagId)
     }
 
     fun updateTagProtein(tagId: String, protein: Double) {
-        tags = tags.map { tag ->
-            if (tag.id == tagId) {
-                val old = tag.loggedFood ?: return@map tag
-                val roundedP = kotlin.math.round(protein * 10) / 10.0
-                val newCalories = kotlin.math.round(roundedP * 4.0 + old.carbs * 4.0 + old.fats * 9.0)
-                tag.copy(loggedFood = old.copy(
-                    protein = roundedP,
-                    calories = newCalories,
-                ), hasManualEdits = true)
-            } else tag
+        val roundedP = kotlin.math.round(protein.coerceAtLeast(0.0) * 10) / 10.0
+        applyManualNutrients(tagId) { old ->
+            val newCalories = kotlin.math.round(roundedP * 4.0 + old.carbs * 4.0 + old.fats * 9.0)
+            old.copy(protein = roundedP, calories = newCalories)
         }
-        refreshTag(tagId)
     }
 
     fun updateTagCarbs(tagId: String, carbs: Double) {
-        tags = tags.map { tag ->
-            if (tag.id == tagId) {
-                val old = tag.loggedFood ?: return@map tag
-                val roundedC = kotlin.math.round(carbs * 10) / 10.0
-                val newCalories = kotlin.math.round(old.protein * 4.0 + roundedC * 4.0 + old.fats * 9.0)
-                tag.copy(loggedFood = old.copy(
-                    carbs = roundedC,
-                    calories = newCalories,
-                ), hasManualEdits = true)
-            } else tag
+        val roundedC = kotlin.math.round(carbs.coerceAtLeast(0.0) * 10) / 10.0
+        applyManualNutrients(tagId) { old ->
+            val newCalories = kotlin.math.round(old.protein * 4.0 + roundedC * 4.0 + old.fats * 9.0)
+            old.copy(carbs = roundedC, calories = newCalories)
         }
-        refreshTag(tagId)
     }
 
     fun updateTagFats(tagId: String, fats: Double) {
-        tags = tags.map { tag ->
-            if (tag.id == tagId) {
-                val old = tag.loggedFood ?: return@map tag
-                val roundedF = kotlin.math.round(fats * 10) / 10.0
-                val newCalories = kotlin.math.round(old.protein * 4.0 + old.carbs * 4.0 + roundedF * 9.0)
-                tag.copy(loggedFood = old.copy(
-                    fats = roundedF,
-                    calories = newCalories,
-                ), hasManualEdits = true)
-            } else tag
+        val roundedF = kotlin.math.round(fats.coerceAtLeast(0.0) * 10) / 10.0
+        applyManualNutrients(tagId) { old ->
+            val newCalories = kotlin.math.round(old.protein * 4.0 + old.carbs * 4.0 + roundedF * 9.0)
+            old.copy(fats = roundedF, calories = newCalories)
         }
-        refreshTag(tagId)
     }
 
     fun removeTag(tagId: String) { tags = tags.filter { it.id != tagId } }
@@ -1672,6 +1681,10 @@ fun FoodLoggerDrawer(
             ).copy(foodQuery = queryUsed, confirmedDimensions = setOf("identity")),
         )
         tags = tags + tag
+        if (isEditing && activeTab == 1) {
+            activeTab = 0
+            searchQuery = ""
+        }
         saveError = null
         showToast("${identity.name.trim().replaceFirstChar { it.uppercase() }} añadido", "Deshacer") {
             tags = tags.filterNot { it.id == tag.id }
@@ -1683,6 +1696,10 @@ fun FoodLoggerDrawer(
         val added = foods.map { food -> loggedFoodToEditableTag(food.copy(id = UUID.randomUUID().toString())) }
         if (added.isEmpty()) return
         tags = tags + added
+        if (isEditing && activeTab == 1) {
+            activeTab = 0
+            searchQuery = ""
+        }
         reviewRequired = tags.any { it.hasMaterialQuestion() }
         saveError = null
         val ids = added.map { it.id }.toSet()
@@ -1883,7 +1900,7 @@ fun FoodLoggerDrawer(
     }
 
     val gutter = Modifier.padding(horizontal = 16.dp)
-    val showSeg = activeTab == 1 || (!hasTagsNow && !isAnalyzing && analysisNotice == null)
+    val showSeg = !isEditing && (activeTab == 1 || (!hasTagsNow && !isAnalyzing && analysisNotice == null))
     val writeMode = when {
         isAnalyzing -> LoggerWriteMode.READING
         editingText || description.isBlank() -> LoggerWriteMode.EDIT
@@ -1895,14 +1912,14 @@ fun FoodLoggerDrawer(
     val recentFoods = remember(allLogs) { loggerRecentFoods(allLogs, LocalDate.now()) }
 
     @Composable
-    fun WriteBox(modifier: Modifier = Modifier) {
+    fun WriteBox(modifier: Modifier = Modifier, placeholder: String = "¿Qué comiste? Escríbelo como lo contarías") {
         LoggerDescribeField(
             text = description,
             onTextChange = { description = it },
             onAnalyze = { editingText = false; analyzeDescription() },
             mode = writeMode,
             analyzeLabel = analyzeLabel,
-            showAnalyze = description.isNotBlank() && (!hasTagsNow || descriptionEditedNow),
+            showAnalyze = description.isNotBlank() && (!hasTagsNow || descriptionEditedNow || isEditing),
             onDictate = { dictation.toggle() },
             listening = dictation.listening,
             dictationReady = dictation.ready,
@@ -1911,6 +1928,7 @@ fun FoodLoggerDrawer(
             onEditRequest = { editingText = true },
             fontSize = if (writeMode == LoggerWriteMode.RESULT && analysisNotice != null) 16f else null,
             readingIndex = readingIndex,
+            placeholder = placeholder,
             modifier = modifier,
         )
     }
@@ -1943,98 +1961,11 @@ fun FoodLoggerDrawer(
                 }
 
                 if (activeTab == 0) {
-                    item(key = "write") { WriteBox(gutter) }
-                    if (isAnalyzing) {
-                        item(key = "ana") {
-                            LoggerAnalysisPanel(
-                                text = description,
-                                readingIndex = readingIndex,
-                                icons = loggerMentionRanges(description).take(4).map { range ->
-                                    loggerFoodIcon(description.substring(range.first, range.last + 1))
-                                },
-                                modifier = gutter.padding(top = 12.dp),
-                            )
-                        }
-                    } else {
-                        analysisNotice?.let {
-                            item(key = "notice") {
-                                val text = loggerNoticeText(
-                                    if (tags.any { !it.origin.isPinned }) LoggerNoticeKind.PARTIAL else LoggerNoticeKind.NOTHING,
-                                    tags.filterNot { it.origin.isPinned }.map(::tagDisplayName),
-                                )
-                                LoggerAnalysisNotice(
-                                    title = text.title,
-                                    message = text.message,
-                                    onRetry = { analyzeDescription() },
-                                    onSearch = { searchQuery = description; activeTab = 1 },
-                                    modifier = gutter.padding(top = 12.dp),
-                                )
-                            }
-                        }
-                        if (!hasTagsNow && description.isBlank()) {
-                            if (repeatCards.isNotEmpty()) {
-                                item(key = "repeat_label") { LoggerPageGroup("Repetir", modifier = gutter) }
-                                item(key = "repeat") {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.padding(top = 4.dp),
-                                    ) {
-                                        items(repeatCards, key = { it.key }) { card ->
-                                            LoggerRepeatCardView(card.title, card.subtitle) { addLoggedFoods(card.foods, card.title) }
-                                        }
-                                    }
-                                }
-                            }
-                            val favoriteTemplates = mealTemplates.filter { "template:${it.id}" in favoriteIds }
-                            val favoriteCount = favoriteFoods.size + favoriteTemplates.size
-                            if (favoriteCount > 0) {
-                                item(key = "fav_label") {
-                                    LoggerPageGroup(
-                                        "Favoritos",
-                                        modifier = gutter,
-                                        action = if (favoriteCount > 2) {
-                                            {
-                                                LoggerAct(
-                                                    text = if (showAllFavorites) "Ver menos" else "Ver todos",
-                                                    onClick = { showAllFavorites = !showAllFavorites },
-                                                    color = LoggerColors.faint,
-                                                )
-                                            }
-                                        } else null,
-                                    )
-                                }
-                                item(key = "favorites") {
-                                    LoggerTightModule(gutter) {
-                                        val rows: List<LoggerFavoriteEntry> = favoriteFoods.map { food ->
-                                            LoggerFavoriteEntry(
-                                                name = food.name.trim().replaceFirstChar { it.uppercase() },
-                                                caption = "${loggerSearchPortion(food, food.name).kcal} kcal",
-                                                onOpen = {
-                                                    if (food.recipe != null) { recipeToOpen = food; editRecipe = false; showRecipes = true }
-                                                    else detailFood = food
-                                                },
-                                                onAdd = { addSearchFood(food) },
-                                            )
-                                        } + favoriteTemplates.map { template ->
-                                            LoggerFavoriteEntry(
-                                                name = template.name,
-                                                caption = "${kotlin.math.round(template.foods.sumOf { it.calories }).toInt()} kcal",
-                                                onOpen = { applyTemplate(template) },
-                                                onAdd = { applyTemplate(template) },
-                                            )
-                                        }
-                                        rows.take(if (showAllFavorites) rows.size else 2).forEachIndexed { index, row ->
-                                            LoggerFavoriteRow(row.name, row.caption, onOpen = row.onOpen, onAdd = row.onAdd, divider = index > 0)
-                                        }
-                                    }
-                                }
-                            }
+                    if (isEditing) {
+                        if (pendingCount > 0) {
+                            item(key = "pending") { LoggerPendingLine(pendingCount, gutter.padding(top = 12.dp)) }
                         }
                         if (hasTagsNow) {
-                            if (pendingCount > 0) {
-                                item(key = "pending") { LoggerPendingLine(pendingCount, gutter.padding(top = 12.dp)) }
-                            }
                             item(key = "sum") {
                                 LoggerSummaryCard(
                                     kcal = kcalNow,
@@ -2042,25 +1973,229 @@ fun FoodLoggerDrawer(
                                     carbs = tagTotals.carbs,
                                     fats = tagTotals.fats,
                                     targetKcal = dailyKcalTarget,
+                                    modifier = gutter.padding(top = 8.dp),
+                                )
+                            }
+                        }
+                        item(key = "registered_group") {
+                            LoggerPageGroup("Alimentos registrados", modifier = gutter)
+                        }
+                        itemsIndexed(tags, key = { _, tag -> "food_" + tag.id }) { index, tag ->
+                            Box(gutter.padding(top = if (index == 0) 0.dp else 8.dp)) { FoodCardFor(tag, index, compact = false) }
+                        }
+                        item(key = "edit_add_group") {
+                            LoggerPageGroup(
+                                label = "Añadir alimento",
+                                modifier = gutter,
+                                action = if (showEditDescribe) {
+                                    {
+                                        LoggerAct(
+                                            text = "Cerrar",
+                                            onClick = {
+                                                showEditDescribe = false
+                                                description = ""
+                                                editingText = false
+                                                analysisNotice = null
+                                            },
+                                            color = LoggerColors.faint,
+                                        )
+                                    }
+                                } else null,
+                            )
+                        }
+                        if (!showEditDescribe) {
+                            item(key = "edit_add_actions") {
+                                LoggerTightModule(gutter) {
+                                    LoggerMenuRow(
+                                        icon = com.example.kpkn.ui.components.icons.KpknLineIcons.Edit,
+                                        title = "Escribir o dictar alimento",
+                                        subtitle = "Agrega otro plato o bebida por texto o voz",
+                                        divider = false,
+                                        onClick = { showEditDescribe = true; editingText = true },
+                                    )
+                                    LoggerMenuRow(
+                                        icon = com.example.kpkn.ui.components.icons.KpknLineIcons.Search,
+                                        title = "Buscar en el catálogo",
+                                        subtitle = "Elegir un producto, receta o favorito",
+                                        divider = true,
+                                        onClick = { activeTab = 1 },
+                                    )
+                                }
+                            }
+                        } else {
+                            item(key = "write") {
+                                WriteBox(
+                                    modifier = gutter,
+                                    placeholder = "Añade otro alimento (ej. 1 manzana o 200 ml de leche)",
+                                )
+                            }
+                            if (isAnalyzing) {
+                                item(key = "ana") {
+                                    LoggerAnalysisPanel(
+                                        text = description,
+                                        readingIndex = readingIndex,
+                                        icons = loggerMentionRanges(description).take(4).map { range ->
+                                            loggerFoodIcon(description.substring(range.first, range.last + 1))
+                                        },
+                                        modifier = gutter.padding(top = 12.dp),
+                                    )
+                                }
+                            } else {
+                                analysisNotice?.let {
+                                    item(key = "notice") {
+                                        val text = loggerNoticeText(
+                                            if (tags.any { !it.origin.isPinned }) LoggerNoticeKind.PARTIAL else LoggerNoticeKind.NOTHING,
+                                            tags.filterNot { it.origin.isPinned }.map(::tagDisplayName),
+                                        )
+                                        LoggerAnalysisNotice(
+                                            title = text.title,
+                                            message = text.message,
+                                            onRetry = { analyzeDescription() },
+                                            onSearch = { searchQuery = description; activeTab = 1 },
+                                            modifier = gutter.padding(top = 12.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (hasTagsNow) {
+                            mealFootprint?.let { footprint ->
+                                item(key = "meal_footprint") {
+                                    Box(gutter.padding(top = 12.dp)) { footprint(mealLabel, activeTagsNow.mapNotNull { it.loggedFood }) }
+                                }
+                            }
+                        }
+                    } else {
+                        item(key = "write") { WriteBox(gutter) }
+                        if (isAnalyzing) {
+                            item(key = "ana") {
+                                LoggerAnalysisPanel(
+                                    text = description,
+                                    readingIndex = readingIndex,
+                                    icons = loggerMentionRanges(description).take(4).map { range ->
+                                        loggerFoodIcon(description.substring(range.first, range.last + 1))
+                                    },
                                     modifier = gutter.padding(top = 12.dp),
                                 )
                             }
-                            mealFootprint?.let { footprint ->
-                                item(key = "meal_footprint") {
-                                    Box(gutter) { footprint(mealLabel, activeTagsNow.mapNotNull { it.loggedFood }) }
+                        } else {
+                            analysisNotice?.let {
+                                item(key = "notice") {
+                                    val text = loggerNoticeText(
+                                        if (tags.any { !it.origin.isPinned }) LoggerNoticeKind.PARTIAL else LoggerNoticeKind.NOTHING,
+                                        tags.filterNot { it.origin.isPinned }.map(::tagDisplayName),
+                                    )
+                                    LoggerAnalysisNotice(
+                                        title = text.title,
+                                        message = text.message,
+                                        onRetry = { analyzeDescription() },
+                                        onSearch = { searchQuery = description; activeTab = 1 },
+                                        modifier = gutter.padding(top = 12.dp),
+                                    )
                                 }
                             }
-                            itemsIndexed(tags, key = { _, tag -> "food_" + tag.id }) { index, tag ->
-                                Box(gutter.padding(top = 8.dp)) { FoodCardFor(tag, index, compact = false) }
+                            if (!hasTagsNow && description.isBlank()) {
+                                if (repeatCards.isNotEmpty()) {
+                                    item(key = "repeat_label") { LoggerPageGroup("Repetir", modifier = gutter) }
+                                    item(key = "repeat") {
+                                        LazyRow(
+                                            contentPadding = PaddingValues(horizontal = 16.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        ) {
+                                            items(repeatCards, key = { it.key }) { card ->
+                                                LoggerRepeatCardView(card.title, card.subtitle) { addLoggedFoods(card.foods, card.title) }
+                                            }
+                                        }
+                                    }
+                                }
+                                val favoriteTemplates = mealTemplates.filter { "template:${it.id}" in favoriteIds }
+                                val favoriteCount = favoriteFoods.size + favoriteTemplates.size
+                                if (favoriteCount > 0) {
+                                    item(key = "fav_label") {
+                                        LoggerPageGroup(
+                                            "Favoritos",
+                                            modifier = gutter,
+                                            action = if (favoriteCount > 2) {
+                                                {
+                                                    LoggerAct(
+                                                        text = if (showAllFavorites) "Ver menos" else "Ver todos",
+                                                        onClick = { showAllFavorites = !showAllFavorites },
+                                                        color = LoggerColors.faint,
+                                                    )
+                                                }
+                                            } else null,
+                                        )
+                                    }
+                                    item(key = "favorites") {
+                                        LoggerTightModule(gutter) {
+                                            val rows: List<LoggerFavoriteEntry> = favoriteFoods.map { food ->
+                                                LoggerFavoriteEntry(
+                                                    name = food.name.trim().replaceFirstChar { it.uppercase() },
+                                                    caption = "${loggerSearchPortion(food, food.name).kcal} kcal",
+                                                    onOpen = {
+                                                        if (food.recipe != null) { recipeToOpen = food; editRecipe = false; showRecipes = true }
+                                                        else detailFood = food
+                                                    },
+                                                    onAdd = { addSearchFood(food) },
+                                                )
+                                            } + favoriteTemplates.map { template ->
+                                                LoggerFavoriteEntry(
+                                                    name = template.name,
+                                                    caption = "${kotlin.math.round(template.foods.sumOf { it.calories }).toInt()} kcal",
+                                                    onOpen = { applyTemplate(template) },
+                                                    onAdd = { applyTemplate(template) },
+                                                )
+                                            }
+                                            rows.take(if (showAllFavorites) rows.size else 2).forEachIndexed { index, row ->
+                                                LoggerFavoriteRow(row.name, row.caption, onOpen = row.onOpen, onAdd = row.onAdd, divider = index > 0)
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            item(key = "add_more") {
-                                LoggerAddFoodAction(onClick = { activeTab = 1 }, modifier = gutter.padding(top = 12.dp))
+                            if (hasTagsNow) {
+                                if (pendingCount > 0) {
+                                    item(key = "pending") { LoggerPendingLine(pendingCount, gutter.padding(top = 12.dp)) }
+                                }
+                                item(key = "sum") {
+                                    LoggerSummaryCard(
+                                        kcal = kcalNow,
+                                        protein = tagTotals.protein,
+                                        carbs = tagTotals.carbs,
+                                        fats = tagTotals.fats,
+                                        targetKcal = dailyKcalTarget,
+                                        modifier = gutter.padding(top = 12.dp),
+                                    )
+                                }
+                                mealFootprint?.let { footprint ->
+                                    item(key = "meal_footprint") {
+                                        Box(gutter) { footprint(mealLabel, activeTagsNow.mapNotNull { it.loggedFood }) }
+                                    }
+                                }
+                                itemsIndexed(tags, key = { _, tag -> "food_" + tag.id }) { index, tag ->
+                                    Box(gutter.padding(top = 8.dp)) { FoodCardFor(tag, index, compact = false) }
+                                }
+                                item(key = "add_more") {
+                                    LoggerAddFoodAction(onClick = { activeTab = 1 }, modifier = gutter.padding(top = 12.dp))
+                                }
                             }
                         }
                     }
                 }
 
                 if (activeTab == 1) {
+                    if (isEditing) {
+                        item(key = "edit_back_to_meal") {
+                            LoggerAct(
+                                text = "Volver a la comida",
+                                onClick = { activeTab = 0 },
+                                leadingIcon = com.example.kpkn.ui.components.icons.KpknLineIcons.ChevronLeft,
+                                color = LoggerColors.faint,
+                                modifier = gutter,
+                            )
+                        }
+                    }
                     item(key = "search_field") {
                         LoggerSearchField(
                             query = searchQuery,
@@ -2126,6 +2261,7 @@ fun FoodLoggerDrawer(
                                     onDescribe = {
                                         val text = searchQuery.trim()
                                         description = text
+                                        if (isEditing) showEditDescribe = true
                                         activeTab = 0
                                         analyzeDescription(text)
                                     },
@@ -2221,10 +2357,12 @@ fun FoodLoggerDrawer(
                     .toMap()
             } else emptyMap()
             val chosen = prepChoice[tag.id]?.takeIf { it.foodId == currentFoodId }
+            val explicitMethodPrep = tag.cookingMethod?.let { FoodPreparations.of(it) }
             val currentPrep = chosen?.preparation
                 ?: logged.preparation?.let { runCatching { FoodPreparation.valueOf(it) }.getOrNull() }
+                ?: explicitMethodPrep?.takeIf { it != FoodPreparation.COOKED }
                 ?: stateRecords.entries.firstOrNull { it.value == currentFoodId }?.key
-                ?: tag.cookingMethod?.let { FoodPreparations.of(it) }
+                ?: explicitMethodPrep
             // «Crudo» se queda si el alimento estaba en crudo al abrir la hoja, aunque su grupo no se coma crudo (arroz pesado en crudo).
             val openedRaw = remember(tag.id) { currentPrep == FoodPreparation.RAW }
             val preparations = if (currentPrep == null && stateRecords.isEmpty()) emptyList() else {
@@ -2328,6 +2466,7 @@ fun FoodLoggerDrawer(
                     tags = tags.map { if (it.id == tag.id) NutritionInterpretationBridge.refresh(it.copy(isExcluded = !it.isExcluded)) else it }
                 },
                 onMacroChange = { macro, value ->
+                    prepApplied.remove(tag.id)
                     when (macro) {
                         LoggerMacro.CALORIES -> updateTagCalories(tag.id, value)
                         LoggerMacro.PROTEIN -> updateTagProtein(tag.id, value)

@@ -257,7 +257,7 @@ class ReviewCarouselTest {
                 WizardDock(
                     enabled = true,
                     label = "Activar y entrar a KPKN",
-                    textLabel = "Activar y entrar a KPKN",
+                    note = "Activar y entrar a KPKN",
                     onClick = { clicks++ },
                 )
             }

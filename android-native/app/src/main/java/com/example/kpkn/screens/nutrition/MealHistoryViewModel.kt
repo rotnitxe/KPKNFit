@@ -15,6 +15,7 @@ import com.example.kpkn.domain.nutrition.DayGoalsResult
 import com.example.kpkn.domain.nutrition.MealSlots
 import com.example.kpkn.domain.nutrition.computeDailyTotals
 import com.example.kpkn.domain.nutrition.resolveDayGoalsByDate
+import com.example.kpkn.domain.nutrition.resolveLoggedDayGoalsFallback
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -107,13 +108,25 @@ internal fun buildMealHistoryPage(
                 days = datesByMonth.getValue(month).sortedDescending().map { date ->
                     val dayLogs = logsByKey.getValue(date.toString())
                         .sortedBy { MealSlots.mealOrder.indexOf(it.mealType) }
+                    val totals = computeDailyTotals(dayLogs)
+                    val resolvedGoal = goals[date]
+                    val effectiveGoal = if (resolvedGoal != null) {
+                        resolveLoggedDayGoalsFallback(
+                            date = date,
+                            resolved = resolvedGoal,
+                            hasLoggedIntake = totals.calories > 0.0,
+                            settings = settings,
+                            activePlan = activePlan,
+                            snapshots = snapshots,
+                        )
+                    } else null
                     MealHistoryDay(
                         dateKey = date.toString(),
                         dateLabel = mealHistoryDayLabel(date, locale),
                         longDateLabel = mealHistoryLongDateLabel(date, locale),
                         logs = dayLogs,
-                        totals = computeDailyTotals(dayLogs),
-                        kcalGoal = (goals[date] as? DayGoalsResult.Present)?.goals?.calorieGoal?.takeIf { it > 0 },
+                        totals = totals,
+                        kcalGoal = (effectiveGoal as? DayGoalsResult.Present)?.goals?.calorieGoal?.takeIf { it > 0 },
                         isToday = date == today,
                     )
                 },

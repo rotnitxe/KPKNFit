@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.kpkn.data.exercises.catalogExerciseIndex
+import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.Program
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.domain.exercises.resolveCatalogInfoForDisplay
@@ -166,7 +167,7 @@ fun DayView(
     onUpdateTrainingDayDate: (weekId: String, dayOfWeek: Int, isoDate: String?) -> Unit = { _, _, _ -> },
     /** Restaura únicamente la sesión marcada, usando su receta fuente. */
     onRestoreManualSessionFromPlan: (String) -> Unit = {},
-    onSwapExercise: ((String,String) -> Unit)? = null,
+    onOpenExerciseFicha: ((Exercise) -> Unit)? = null,
     /**
      * Sesiones ya registradas o en curso: su prescripción histórica no se
      * restaura, así que el botón «Restaurar esta sesión desde el plan» no se
@@ -506,7 +507,7 @@ fun DayView(
                             onSessionDrag = { sessionId, delta -> dragMove(sessionId, delta) },
                             onSessionDragEnd = { sessionId -> dragEnd(sessionId) },
                             onSessionDragCancel = { dragCancel() },
-                            onSwapExercise = onSwapExercise,
+                            onOpenExerciseFicha = onOpenExerciseFicha,
                         )
                     }
                     is AgendaRow.RestRun -> {

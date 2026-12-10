@@ -47,20 +47,18 @@ private data class FieldPatch<T>(val valid: Boolean, val value: T?)
 
 private fun <T> patchExact(current: T?, before: T?, after: T?, source: Boolean): FieldPatch<T> = when {
     before == after -> FieldPatch(true, current)
-    source && current != before && current != after -> FieldPatch(false, null)
+    source -> FieldPatch(true, after)
     else -> FieldPatch(true, after)
 }
 
 private fun patchInt(current: Int?, before: Int?, after: Int?, source: Boolean): FieldPatch<Int> = when {
     before == after -> FieldPatch(true, current)
-    source && current != before && current != after -> FieldPatch(false, null)
     source || current == null || before == null || after == null -> FieldPatch(true, after)
     else -> FieldPatch(true, current + (after - before))
 }
 
 private fun patchDouble(current: Double?, before: Double?, after: Double?, source: Boolean): FieldPatch<Double> = when {
     before == after -> FieldPatch(true, current)
-    source && current != before && current != after -> FieldPatch(false, null)
     source || current == null || before == null || after == null -> FieldPatch(true, after)
     else -> FieldPatch(true, current + (after - before))
 }
@@ -94,6 +92,7 @@ internal fun PrescriptionSetDelta.applyTo(current: ExerciseSet, source: Boolean)
     val unitMode = exact(existing.unitModeV2, before.unitModeV2, after.unitModeV2)
     val progression = exact(existing.timeProgressionStrategyV3, before.timeProgressionStrategyV3, after.timeProgressionStrategyV3)
     val topSet = exact(existing.isTopSet, before.isTopSet, after.isTopSet)
+    val failure = exact(existing.isFailure, before.isFailure, after.isFailure)
     val loadBasis = exact(existing.loadBasis, before.loadBasis, after.loadBasis)
     val convention = exact(existing.loadQuantityConvention, before.loadQuantityConvention, after.loadQuantityConvention)
     val left = exact(existing.leftTarget, before.leftTarget, after.leftTarget)
@@ -108,7 +107,7 @@ internal fun PrescriptionSetDelta.applyTo(current: ExerciseSet, source: Boolean)
     val exactFields = listOf(
         technique.valid, purpose.valid, amrap.valid, calibration.valid, drop.valid, pause.valid,
         drops.valid, pauses.valid, performance.valid, loadMode.valid, unitMode.valid, progression.valid,
-        topSet.valid, loadBasis.valid, convention.valid, left.valid, right.valid, manualSides.valid,
+        topSet.valid, failure.valid, loadBasis.valid, convention.valid, left.valid, right.valid, manualSides.valid,
         rest.valid, plannedTechniques.valid,
     )
     if (exactFields.any { !it }) return null
@@ -136,6 +135,7 @@ internal fun PrescriptionSetDelta.applyTo(current: ExerciseSet, source: Boolean)
         unitModeV2 = unitMode.value,
         timeProgressionStrategyV3 = progression.value ?: current.timeProgressionStrategyV3,
         isTopSet = topSet.value ?: current.isTopSet,
+        isFailure = failure.value ?: current.isFailure,
         loadBasis = loadBasis.value,
         loadQuantityConvention = convention.value ?: current.loadQuantityConvention,
         leftTarget = left.value,
@@ -169,6 +169,7 @@ internal fun SetPrescriptionSnapshot.applyTo(current: ExerciseSet): ExerciseSet 
     plannedTargetV2 = plannedTargetV2,
     timeProgressionStrategyV3 = timeProgressionStrategyV3,
     isTopSet = isTopSet,
+    isFailure = isFailure,
     loadBasis = loadBasis,
     loadQuantityConvention = loadQuantityConvention,
     leftTarget = leftTarget,
@@ -177,3 +178,39 @@ internal fun SetPrescriptionSnapshot.applyTo(current: ExerciseSet): ExerciseSet 
     restAfterSeconds = restAfterSeconds,
     plannedIntensityTechniques = plannedIntensityTechniques,
 )
+
+internal fun applyExerciseLevelPrescriptionSnapshot(
+    current: Exercise,
+    before: ExerciseLevelPrescriptionSnapshot?,
+    after: ExerciseLevelPrescriptionSnapshot?,
+    source: Boolean,
+): Exercise {
+    if (before == null || after == null) return current
+    fun <T> mergeField(existing: T, oldVal: T, newVal: T): T =
+        if (oldVal != newVal && (source || existing == oldVal)) newVal else existing
+
+    return current.copy(
+        restTime = mergeField(current.restTime, before.restTime, after.restTime),
+        trainingMode = mergeField(current.trainingMode, before.trainingMode, after.trainingMode),
+        isUnilateral = mergeField(current.isUnilateral, before.isUnilateral, after.isUnilateral),
+        unilateralMode = mergeField(current.unilateralMode, before.unilateralMode, after.unilateralMode),
+        unilateralSideOrder = mergeField(current.unilateralSideOrder, before.unilateralSideOrder, after.unilateralSideOrder),
+        unilateralIntensityMode = mergeField(current.unilateralIntensityMode, before.unilateralIntensityMode, after.unilateralIntensityMode),
+        restBetweenSidesSeconds = mergeField(current.restBetweenSidesSeconds, before.restBetweenSidesSeconds, after.restBetweenSidesSeconds),
+        targetDurationMinutes = mergeField(current.targetDurationMinutes, before.targetDurationMinutes, after.targetDurationMinutes),
+        trackRom = mergeField(current.trackRom, before.trackRom, after.trackRom),
+        plannedRom = mergeField(current.plannedRom, before.plannedRom, after.plannedRom),
+        targetSessionGoal = mergeField(current.targetSessionGoal, before.targetSessionGoal, after.targetSessionGoal),
+        isStarTarget = mergeField(current.isStarTarget, before.isStarTarget, after.isStarTarget),
+        workoutTagId = mergeField(current.workoutTagId, before.workoutTagId, after.workoutTagId),
+        smartLoadBasis = mergeField(current.smartLoadBasis, before.smartLoadBasis, after.smartLoadBasis),
+        reference1RM = mergeField(current.reference1RM, before.reference1RM, after.reference1RM),
+        referenceTrainingMax = mergeField(current.referenceTrainingMax, before.referenceTrainingMax, after.referenceTrainingMax),
+        warmupSets = mergeField(current.warmupSets, before.warmupSets, after.warmupSets),
+        mobilitySeries = mergeField(current.mobilitySeries, before.mobilitySeries, after.mobilitySeries),
+        mobilityConfig = mergeField(current.mobilityConfig, before.mobilityConfig, after.mobilityConfig),
+        name = if (before.name != null && after.name != null) mergeField(current.name, before.name, after.name) else current.name,
+        catalogDefinitionId = mergeField(current.catalogDefinitionId, before.catalogDefinitionId, after.catalogDefinitionId),
+        cardioDetails = mergeField(current.cardioDetails, before.cardioDetails, after.cardioDetails),
+    )
+}

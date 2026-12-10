@@ -370,6 +370,7 @@ data class OngoingWorkoutState(
     val mediaSetBindings: Map<String, WorkoutSetExecutionRef> = emptyMap(),
     val legacyMediaInvalidatedExerciseIds: Set<String> = emptySet(),
     val variantProgress: Map<WeekVariant, com.example.kpkn.screens.workout.WorkoutVariantProgress> = emptyMap(),
+    val pendingStructuralChanges: List<com.example.kpkn.screens.workout.PendingStructuralChange> = emptyList(),
 )
 
 fun OngoingWorkoutState.sameOngoingIdentity(programId: String, sessionId: String): Boolean =

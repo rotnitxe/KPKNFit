@@ -811,14 +811,14 @@ class ProgramRepository private constructor(
             val currentProgram = getProgramById(programId) ?: return@edit null
             val currentSession = findStoredSession(currentProgram, weekId, macroIndex, mesoIndex, sessionId)
                 ?: return@edit null
-            val previousVariant = currentSession.variantSession(variant) ?: return@edit null
+            val previousVariant = currentSession.variantSession(variant) ?: currentSession
             val candidate = transform(currentProgram) ?: return@edit null
             if (candidate.id != programId) return@edit null
             val candidateSession = findStoredSession(candidate, weekId, macroIndex, mesoIndex, sessionId)
                 ?: return@edit null
             if (candidateSession.id != currentSession.id) return@edit null
             val candidateVariant = candidateSession.variantSession(variant) ?: return@edit null
-            if (candidateVariant == previousVariant) return@edit null
+            if (candidate == currentProgram && candidateVariant == previousVariant) return@edit null
 
             val normalized = normalizeProgramWithCompetitions(candidate)
             val persistedSession = findStoredSession(normalized, weekId, macroIndex, mesoIndex, sessionId)
@@ -2768,6 +2768,9 @@ class ProgramRepository private constructor(
                 }
                 persistActiveProgramStateNow(_activeProgramState.value)
                 persistSettingsIfDirty()
+                PersistenceWriteCoordinator.mutex.withLock {
+                    drainTagAndProfileWritesLocked()
+                }
             }
         }
     }
@@ -3039,6 +3042,37 @@ class ProgramRepository private constructor(
         scope.launch { db.workoutV2Dao().upsertGlobalPerformance(state.toEntity()) }
     }
 
+    private val tagProfileWriteLock = Any()
+    private val pendingContextProfileWrites = LinkedHashMap<String, WorkoutContextProfile?>()
+    private val pendingWorkoutTagWrites = LinkedHashMap<String, WorkoutTag?>()
+
+    private suspend fun drainTagAndProfileWritesLocked() {
+        val profiles = synchronized(tagProfileWriteLock) {
+            if (pendingContextProfileWrites.isEmpty()) emptyList()
+            else pendingContextProfileWrites.entries.map { it.key to it.value }.also { pendingContextProfileWrites.clear() }
+        }
+        val tags = synchronized(tagProfileWriteLock) {
+            if (pendingWorkoutTagWrites.isEmpty()) emptyList()
+            else pendingWorkoutTagWrites.entries.map { it.key to it.value }.also { pendingWorkoutTagWrites.clear() }
+        }
+        profiles.forEach { (id, profile) ->
+            if (profile == null) db.workoutV2Dao().deleteContextProfile(id)
+            else db.workoutV2Dao().upsertContextProfile(profile.toEntity())
+        }
+        tags.forEach { (id, tag) ->
+            if (tag == null) db.workoutV2Dao().deleteWorkoutTag(id)
+            else db.workoutV2Dao().upsertWorkoutTag(tag.toEntity())
+        }
+    }
+
+    private fun scheduleTagAndProfileFlush() {
+        scope.launch {
+            PersistenceWriteCoordinator.mutex.withLock {
+                drainTagAndProfileWritesLocked()
+            }
+        }
+    }
+
     fun getContextProfilesForExercise(exerciseKey: String): List<WorkoutContextProfile> =
         _contextProfiles.value.values
             .filter { it.exerciseKey == exerciseKey }
@@ -3046,12 +3080,14 @@ class ProgramRepository private constructor(
 
     fun upsertContextProfile(profile: WorkoutContextProfile) {
         _contextProfiles.update { it + (profile.id to profile) }
-        scope.launch { db.workoutV2Dao().upsertContextProfile(profile.toEntity()) }
+        synchronized(tagProfileWriteLock) { pendingContextProfileWrites[profile.id] = profile }
+        scheduleTagAndProfileFlush()
     }
 
     fun deleteContextProfile(profileId: String) {
         _contextProfiles.update { it - profileId }
-        scope.launch { db.workoutV2Dao().deleteContextProfile(profileId) }
+        synchronized(tagProfileWriteLock) { pendingContextProfileWrites[profileId] = null }
+        scheduleTagAndProfileFlush()
     }
 
     fun getWorkoutTagsForExercise(exerciseKey: String): List<WorkoutTag> =
@@ -3062,12 +3098,14 @@ class ProgramRepository private constructor(
     fun upsertWorkoutTag(tag: WorkoutTag) {
         val normalized = com.example.kpkn.domain.workout.WorkoutTagResolver.withNormalized(tag)
         _workoutTags.update { it + (normalized.id to normalized) }
-        scope.launch { db.workoutV2Dao().upsertWorkoutTag(normalized.toEntity()) }
+        synchronized(tagProfileWriteLock) { pendingWorkoutTagWrites[normalized.id] = normalized }
+        scheduleTagAndProfileFlush()
     }
 
     fun deleteWorkoutTag(tagId: String) {
         _workoutTags.update { it - tagId }
-        scope.launch { db.workoutV2Dao().deleteWorkoutTag(tagId) }
+        synchronized(tagProfileWriteLock) { pendingWorkoutTagWrites[tagId] = null }
+        scheduleTagAndProfileFlush()
     }
 
     fun getReplacementDecisions(programId: String): List<ExerciseReplacementDecisionV2> =
@@ -3172,7 +3210,8 @@ class ProgramRepository private constructor(
                         .getOrNull()
                 }
                 val programs = migrationLoad.programs.map { program ->
-                    val repaired = ProgramPersistNormalizer.repairNativeRunWeekCursor(program.normalizedIdentityFields())
+                    val withLineage = program.normalizedIdentityFields()
+                    val repaired = ProgramPersistNormalizer.repairNativeRunWeekCursor(withLineage)
                     if (activeProgram?.programId == repaired.id) {
                         ProgramProgressEngine.reconcileOnOpen(repaired)
                     } else {

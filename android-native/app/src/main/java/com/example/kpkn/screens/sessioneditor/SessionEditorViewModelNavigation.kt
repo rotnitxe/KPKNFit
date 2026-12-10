@@ -52,7 +52,7 @@ fun SessionEditorViewModel.setMainSessionForDay(sessionId: String) {
         val state = currentUiState
         val day = state.dayOfWeek ?: return@launch
         if (state.hasUnsavedChanges && !persistRecoverableSession(state)) {
-            updateUi { it.copy(snackbarMessage = "No se pudo guardar el borrador; la sesión principal no cambió.") }
+            updateUi { it.copy(snackbarMessage = "No se pudieron guardar tus cambios. Vuelve a intentarlo.") }
             return@launch
         }
         val saved = try {
@@ -90,7 +90,7 @@ fun SessionEditorViewModel.setMainSessionForDay(sessionId: String) {
         commitPendingExerciseRemoval()
         val leavingState = currentUiState
         if (leavingState.hasUnsavedChanges && !persistRecoverableSession(leavingState)) {
-            updateUi { it.copy(snackbarMessage = "La principal cambió, pero no se pudo guardar el borrador; tus cambios siguen en pantalla.") }
+            updateUi { it.copy(snackbarMessage = "La sesión principal se actualizó, pero quedaron cambios sin guardar.") }
             return@launch
         }
         if (navigationSourceChanged(leavingState)) return@launch
@@ -116,7 +116,7 @@ fun SessionEditorViewModel.requestSessionSwitch(
                 val ok = !pending.hasUnsavedChanges ||
                     withContext(Dispatchers.IO) { persistRecoverableSession(pending) }
                 if (!ok) {
-                    updateUi { it.copy(snackbarMessage = "Error al guardar el borrador de la sesión actual") }
+                    updateUi { it.copy(snackbarMessage = "No se pudieron guardar tus cambios. Vuelve a intentarlo.") }
                     return@launch
                 }
                 if (navigationSourceChanged(pending)) return@launch
@@ -152,7 +152,7 @@ fun SessionEditorViewModel.createSessionForDay(dayOfWeek: Int): SessionEditorSav
             val ok = !pending.hasUnsavedChanges ||
                 withContext(Dispatchers.IO) { persistRecoverableSession(pending) }
             if (!ok) {
-                updateUi { it.copy(snackbarMessage = "Error al guardar el borrador de la sesión actual") }
+                updateUi { it.copy(snackbarMessage = "No se pudieron guardar tus cambios. Vuelve a intentarlo.") }
                 return@launch
             }
             if (navigationSourceChanged(pending)) return@launch
@@ -180,7 +180,7 @@ private fun SessionEditorViewModel.completeCreateSessionForDay(dayOfWeek: Int): 
         if (importedSessionCreationJob?.isActive == true) return SessionEditorSaveResult(false, "Ya estamos guardando una sesión.")
         importedSessionCreationJob = viewModelScope.launch {
             if (!upsertEditorSession(state.weekId, state.macroIndex, state.mesoIndex, newSession)) {
-                updateUi { it.copy(snackbarMessage = "No pudimos guardar la sesión en el borrador.") }
+                updateUi { it.copy(snackbarMessage = "No se pudo guardar la nueva sesión. Vuelve a intentarlo.") }
             } else if (!navigationSourceChanged(state, allowSheetChange = true)) {
                 finishCreateSessionForDay(state, newSession, dayOfWeek)
             }
@@ -247,7 +247,7 @@ private fun SessionEditorViewModel.finishCreateSessionForDay(
 fun SessionEditorViewModel.discardAndSwitchPendingSession() {
     viewModelScope.launch {
         if (!discardAndSwitchPendingSessionAndAwait()) {
-            updateUi { it.copy(snackbarMessage = "No se pudo descartar el borrador. Vuelve a intentarlo.") }
+            updateUi { it.copy(snackbarMessage = "No se pudieron descartar tus cambios. Vuelve a intentarlo.") }
         }
     }
 }
@@ -301,7 +301,7 @@ fun SessionEditorViewModel.selectRoadmapOption(option: SessionRoadmapOption) {
             if (importedSessionCreationJob?.isActive == true) return
             importedSessionCreationJob = viewModelScope.launch {
                 if (!upsertEditorSession(option.weekId, option.macroIndex, option.mesoIndex, newSession)) {
-                    updateUi { it.copy(snackbarMessage = "No pudimos guardar la sesión en el borrador.") }
+                    updateUi { it.copy(snackbarMessage = "No se pudo guardar la nueva sesión. Vuelve a intentarlo.") }
                 } else if (!navigationSourceChanged(source, allowSheetChange = true)) {
                     requestSessionSwitch(newSession.id, option.weekId, option.macroIndex, option.mesoIndex)
                 }
@@ -434,6 +434,7 @@ private data class SessionEditorDurableSaveAttempt(
     val failureMessage: String? = null,
     val uiAcknowledged: Boolean = false,
     val editorPreferencesSaved: Boolean = true,
+    val supersededByNewerEdit: Boolean = false,
 )
 
 /**
@@ -465,7 +466,7 @@ suspend fun SessionEditorViewModel.saveSession(
             }
             return SessionEditorSaveResult(true, "No hay cambios que guardar.")
         }
-        return saveEditorRulePreferencesOnly(state, skipRefresh)
+        return saveEditorRulePreferencesOnly(state, skipRefresh, autoSave)
     }
     val editorPreferencesWriteRevision = nextEditorRulePreferencesWriteRevision(rawDraft.id)
     // SE10: el cardio guardado con id viejo se cura antes de normalizar y antes del cortafuegos.
@@ -530,14 +531,14 @@ suspend fun SessionEditorViewModel.saveSession(
         staged.copy(sourceSession = reconciledSource)
     }
     if (pendingTransfer != null && transferForSave == null) {
-        val message = "La variante de origen de la transferencia ya no existe. Conservamos el borrador; vuelve a elegir el origen."
+        val message = "La sesión de origen ya no está disponible. Vuelve a elegir qué copiar."
         updateUi { it.copy(snackbarMessage = message) }
         return SessionEditorSaveResult(false, message)
     }
     if (transferForSave?.selectedExerciseIds?.isNotEmpty() == true &&
         transferForSave.sourceSession.allExercises().none { it.id in transferForSave.selectedExerciseIds }
     ) {
-        val message = "Los ejercicios seleccionados ya no están en la variante de origen. Conservamos el borrador; revisa la transferencia."
+        val message = "Los ejercicios elegidos ya no están en esta sesión. Revisa la copia."
         updateUi { it.copy(snackbarMessage = message) }
         return SessionEditorSaveResult(false, message)
     }
@@ -629,7 +630,7 @@ suspend fun SessionEditorViewModel.saveSession(
                     val message = if (recovery.status == DraftWriteStatus.WRITTEN || recovery.status == DraftWriteStatus.STALE) {
                         "No se pudo guardar la sesión. Tus cambios siguen en el editor; reintenta el guardado."
                     } else {
-                        "No se pudo guardar la sesión ni confirmar el borrador local. Tus cambios siguen en pantalla; reintenta."
+                        "No se pudo guardar la sesión. Tus cambios siguen en pantalla; vuelve a intentarlo."
                     }
                     withContext(Dispatchers.Main.immediate + NonCancellable) {
                         if (isSameEditorSaveIdentity(state, draft.id, capturedSwitchGeneration)) {
@@ -659,6 +660,17 @@ suspend fun SessionEditorViewModel.saveSession(
                 } catch (failure: Throwable) {
                     DraftWriteOutcome(DraftWriteStatus.FAILED, failure)
                 }
+                val supersededByNewerEdit = committedSnapshotOutcome.status == DraftWriteStatus.STALE
+                if (autoSave && supersededByNewerEdit) {
+                    return@withContext SessionEditorDurableSaveAttempt(
+                        committed = true,
+                        transferOutcome = transferOutcome,
+                        cleanupWarning = null,
+                        uiAcknowledged = false,
+                        editorPreferencesSaved = false,
+                        supersededByNewerEdit = true,
+                    )
+                }
                 val editorPreferencesSaved = committedSnapshotOutcome.status == DraftWriteStatus.WRITTEN && (try {
                     persistEditorRulePreferences(
                         sessionId = draft.id,
@@ -673,14 +685,13 @@ suspend fun SessionEditorViewModel.saveSession(
 
                 var cleanupWarning: String? = null
                 if (!editorPreferencesSaved) {
-                    cleanupWarning = if (
-                        committedSnapshotOutcome.status == DraftWriteStatus.WRITTEN ||
-                        committedSnapshotOutcome.status == DraftWriteStatus.STALE
-                    ) {
-                        "La sesión y la transferencia quedaron guardadas; las preferencias del editor siguen pendientes. Reintenta para guardarlas."
-                    } else {
-                        "La sesión quedó guardada, pero no se pudieron guardar las preferencias ni actualizar el borrador local. El reintento de transferencia conserva su recibo idempotente."
+                    runCatching {
+                        android.util.Log.w(
+                            "SessionEditor",
+                            "Session committed; rule preferences remain pending (draftStatus=${committedSnapshotOutcome.status})",
+                        )
                     }
+                    cleanupWarning = "La sesión se guardó, pero algunos ajustes quedaron pendientes. Vuelve a intentarlo."
                 } else {
                     val clearOutcome = try {
                         clearPersistedDraftAtGeneration(saveKey, saveGeneration)
@@ -697,10 +708,12 @@ suspend fun SessionEditorViewModel.saveSession(
                         } catch (failure: Throwable) {
                             DraftWriteOutcome(DraftWriteStatus.FAILED, failure)
                         }
-                        cleanupWarning = if (rewrite.status == DraftWriteStatus.WRITTEN) {
-                            "La sesión quedó guardada; no se borró el borrador anterior y se actualizó su recuperación."
-                        } else {
-                            "La sesión quedó guardada; el borrador anterior no se pudo limpiar. El reintento de transferencia es idempotente."
+                        runCatching {
+                            android.util.Log.w(
+                                "SessionEditor",
+                                "Session committed cleanly; background draft cleanup failed (rewriteStatus=${rewrite.status})",
+                                clearOutcome.failure,
+                            )
                         }
                     }
                 }
@@ -779,8 +792,9 @@ suspend fun SessionEditorViewModel.saveSession(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
-                    cleanupWarning = listOfNotNull(cleanupWarning, "La sesión se guardó, pero no se pudo actualizar el editor: ${error.message ?: "error interno"}.")
-                        .joinToString(" ")
+                    runCatching {
+                        android.util.Log.w("SessionEditor", "No se pudo refrescar el estado del editor tras guardar", error)
+                    }
                 }
                 SessionEditorDurableSaveAttempt(
                     committed = true,
@@ -788,6 +802,7 @@ suspend fun SessionEditorViewModel.saveSession(
                     cleanupWarning = cleanupWarning,
                     uiAcknowledged = uiAcknowledged,
                     editorPreferencesSaved = editorPreferencesSaved,
+                    supersededByNewerEdit = supersededByNewerEdit,
                 )
             } finally {
                 if (activeDurableSaveKey == saveKey) activeDurableSaveKey = null
@@ -800,10 +815,13 @@ suspend fun SessionEditorViewModel.saveSession(
     if (!attempt.committed) {
         return SessionEditorSaveResult(false, attempt.failureMessage ?: "No pudimos guardar la sesión en la semana indicada.")
     }
+    if (attempt.supersededByNewerEdit && autoSave) {
+        return SessionEditorSaveResult(true, "")
+    }
     if (!attempt.editorPreferencesSaved) {
         return SessionEditorSaveResult(
             false,
-            "El contenido quedó guardado en Room, pero las preferencias del editor siguen pendientes. Reintenta el guardado antes de salir.",
+            "La sesión se guardó, pero algunos ajustes quedaron pendientes. Vuelve a guardar antes de salir.",
         )
     }
     if (!skipRefresh && attempt.uiAcknowledged && attempt.editorPreferencesSaved) {
@@ -827,6 +845,7 @@ suspend fun SessionEditorViewModel.saveSession(
 private suspend fun SessionEditorViewModel.saveEditorRulePreferencesOnly(
     state: SessionEditorUiState,
     skipRefresh: Boolean,
+    autoSave: Boolean = false,
 ): SessionEditorSaveResult {
     val session = state.session ?: return SessionEditorSaveResult(false, "No hay una sesión activa para guardar.")
     val saveKey = draftStorageKey(state.weekId, state.macroIndex, state.mesoIndex, session.id)
@@ -850,6 +869,9 @@ private suspend fun SessionEditorViewModel.saveEditorRulePreferencesOnly(
                 throw cancelled
             } catch (failure: Throwable) {
                 DraftWriteOutcome(DraftWriteStatus.FAILED, failure)
+            }
+            if (autoSave && recoverable.status == DraftWriteStatus.STALE) {
+                return@withContext true to recoverable
             }
             val preferencesSaved = if (recoverable.status == DraftWriteStatus.WRITTEN) {
                 try {
@@ -875,12 +897,18 @@ private suspend fun SessionEditorViewModel.saveEditorRulePreferencesOnly(
                 true to cleared
             }
         }
+        if (autoSave && saved && draftOutcome.status == DraftWriteStatus.STALE) {
+            return SessionEditorSaveResult(true, "")
+        }
         if (!saved) {
-            val message = if (draftOutcome.status == DraftWriteStatus.WRITTEN || draftOutcome.status == DraftWriteStatus.STALE) {
-                "No se pudieron guardar las preferencias del editor. Tus cambios siguen en el borrador; reintenta."
-            } else {
-                "No se pudieron guardar las preferencias ni confirmar el borrador local. Tus cambios siguen en pantalla; reintenta."
+            runCatching {
+                android.util.Log.w(
+                    "SessionEditor",
+                    "Rule-preferences-only save failed (draftStatus=${draftOutcome.status})",
+                    draftOutcome.failure,
+                )
             }
+            val message = "No se pudieron guardar los ajustes de la sesión. Vuelve a intentarlo."
             withContext(Dispatchers.Main.immediate + NonCancellable) {
                 if (isSameEditorSaveIdentity(state, session.id, capturedSwitchGeneration)) {
                     updateUi { it.copy(snackbarMessage = message) }
@@ -889,10 +917,14 @@ private suspend fun SessionEditorViewModel.saveEditorRulePreferencesOnly(
             return SessionEditorSaveResult(false, message)
         }
 
-        val cleanupWarning = if (draftOutcome.status == DraftWriteStatus.FAILED) {
-            "Las preferencias quedaron guardadas; el borrador anterior no se pudo limpiar."
-        } else {
-            null
+        if (draftOutcome.status == DraftWriteStatus.FAILED) {
+            runCatching {
+                android.util.Log.w(
+                    "SessionEditor",
+                    "Preferences saved cleanly; background draft cleanup failed",
+                    draftOutcome.failure,
+                )
+            }
         }
         var uiAcknowledged = false
         withContext(Dispatchers.Main.immediate + NonCancellable) {
@@ -908,7 +940,6 @@ private suspend fun SessionEditorViewModel.saveEditorRulePreferencesOnly(
                         pendingWeekId = null,
                         pendingMacroIndex = null,
                         pendingMesoIndex = null,
-                        snackbarMessage = cleanupWarning ?: it.snackbarMessage,
                     )
                 }
                 uiAcknowledged = true
@@ -917,10 +948,7 @@ private suspend fun SessionEditorViewModel.saveEditorRulePreferencesOnly(
         if (!skipRefresh && uiAcknowledged && pendingSessionSwitchId != null) {
             switchToSession(pendingSessionSwitchId, pendingWeekId, pendingMacroIndex, pendingMesoIndex)
         }
-        return SessionEditorSaveResult(
-            true,
-            cleanupWarning?.let { "Preferencias guardadas · $it" } ?: "Preferencias del editor guardadas.",
-        )
+        return SessionEditorSaveResult(true, "Cambios guardados.")
     } finally {
         if (activeDurableSaveKey == saveKey) activeDurableSaveKey = null
     }

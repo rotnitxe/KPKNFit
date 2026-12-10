@@ -140,6 +140,7 @@ internal fun InlineSetRowTechniqueChips(
                                     // marker is deliberately persisted in the existing params
                                     // blob so manual STACKED_ON_SET techniques keep their flow.
                                     "betweenMarked" to "true",
+                                    "inlineEditor" to "true",
                                 ),
                             )
                             current.copy(
@@ -183,6 +184,7 @@ internal fun InlineSetRowTechniqueChips(
                                     "pauseSeconds" to RestPausePlanDefaults.PauseSeconds.toString(),
                                     "reps" to RestPausePlanDefaults.Reps.toString(),
                                     "betweenMarked" to "true",
+                                    "inlineEditor" to "true",
                                 ),
                             )
                             current.copy(
@@ -245,6 +247,7 @@ internal fun InlineSetRowTechniqueChips(
                                                 "weightPcts" to DropSetPlanDefaults.weightPctsFor(n),
                                                 "count" to n.toString(),
                                                 "betweenMarked" to "true",
+                                                "inlineEditor" to "true",
                                             ),
                                         )
                                         current.copy(
@@ -299,6 +302,7 @@ internal fun InlineSetRowTechniqueChips(
                                                 "pauseSeconds" to (if(set.isMyoReps()) rpTechnique.params["pauseSeconds"] ?: "15" else RestPausePlanDefaults.PauseSeconds.toString()),
                                                 "reps" to (if(set.isMyoReps()) rpTechnique.params["reps"] ?: "4" else RestPausePlanDefaults.Reps.toString()),
                                                 "betweenMarked" to "true",
+                                                "inlineEditor" to "true",
                                             ),
                                         )
                                         current.copy(
@@ -491,6 +495,7 @@ internal fun ExerciseSet.withDropSetToggled(): ExerciseSet {
             "count" to drops.toString(),
             // Las técnicas creadas en el editor sustituyen volumen; la marca vive en el mismo bloque de parámetros.
             "betweenMarked" to "true",
+            "inlineEditor" to "true",
         ),
     )
     return copy(
@@ -519,6 +524,7 @@ internal fun ExerciseSet.withRestPauseToggled(): ExerciseSet {
             "pauseSeconds" to RestPausePlanDefaults.PauseSeconds.toString(),
             "reps" to RestPausePlanDefaults.Reps.toString(),
             "betweenMarked" to "true",
+            "inlineEditor" to "true",
         ),
     )
     return copy(
@@ -579,6 +585,7 @@ private fun TechniqueBlock(set: ExerciseSet, onUpdate: ((ExerciseSet) -> Exercis
                                 "weightPcts" to DropSetPlanDefaults.weightPctsFor(n),
                                 "count" to n.toString(),
                                 "betweenMarked" to "true",
+                                "inlineEditor" to "true",
                             ),
                         )
                         current.copy(plannedIntensityTechniques = current.plannedIntensityTechniques.map { if (it.id == drop.id) updated else it })
@@ -598,6 +605,7 @@ private fun TechniqueBlock(set: ExerciseSet, onUpdate: ((ExerciseSet) -> Exercis
                                 "pauseSeconds" to (if (myo) restPause.params["pauseSeconds"] ?: "15" else RestPausePlanDefaults.PauseSeconds.toString()),
                                 "reps" to (if (myo) restPause.params["reps"] ?: "4" else RestPausePlanDefaults.Reps.toString()),
                                 "betweenMarked" to "true",
+                                "inlineEditor" to "true",
                             ),
                         )
                         current.copy(plannedIntensityTechniques = current.plannedIntensityTechniques.map { if (it.id == restPause.id) updated else it })

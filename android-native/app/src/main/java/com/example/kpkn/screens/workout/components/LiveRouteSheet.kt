@@ -113,6 +113,7 @@ internal fun LiveRouteSheetContent(
     activeStepKey: String? = null,
     onSelectStep: (String) -> Unit = {},
     ultraFastApplied: Boolean = false,
+    onOpenRest: (() -> Unit)? = null,
 ) {
     val groups = remember(exercises, supersetGroups) { liveRouteGroups(exercises, supersetGroups) }
     val paceWork = remember(exercises, completedSets, omittedSetKeys) { sessionPaceWork(exercises, completedSets, omittedSetKeys) }
@@ -127,6 +128,13 @@ internal fun LiveRouteSheetContent(
                 .padding(bottom = 10.dp)
                 .clip(RoundedCornerShape(14.dp))
                 .background(Ruta.Blue.copy(alpha = 0.14f))
+                .then(
+                    if (onOpenRest != null) {
+                        Modifier.clickable(role = Role.Button, onClick = onOpenRest)
+                    } else {
+                        Modifier
+                    },
+                )
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .testTag("live-route-rest-banner"),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -480,8 +488,10 @@ private fun RouteGroupRows(
                         activeStepKey == WorkoutStepRules.workingStepKey(exercise.id, index, "right")
                     )
                 val isCurrent = matchesStepKey || (activeStepKey == null && currentSetNumber == index + 1)
+                val chipAnim = remember(index) { LiveRoadmapMotion.chip(index) }
                 Row(
-                    Modifier.kpknAnimate(LiveRoadmapMotion.chip(index)).height(36.dp).widthIn(min = 52.dp).clip(RoundedCornerShape(18.dp))
+                    Modifier.kpknAnimate(chipAnim, restartKey = "${exercise.id}_$index")
+                        .height(36.dp).widthIn(min = 52.dp).clip(RoundedCornerShape(18.dp))
                         .background(if (isCurrent) Ruta.Ink else Ruta.Chip)
                         .clickable(role = Role.Button) { onSelectSet(exercise.id, index) }
                         .semantics { contentDescription = "Serie ${index + 1}" + if (doneSet) ", registrada" else "" }

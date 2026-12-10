@@ -40,7 +40,7 @@ data class ProgramEditorUiState(
     val description: String = "",
     val mode: ProgramMode = ProgramMode.HYPERTROPHY,
     val programEndMode: ProgramEndMode = ProgramEndMode.REPEATING,
-    val coverImage: String = "gradient://ember",
+    val coverImage: String = "kpkn-lines://PERFIL/CARBON",
     val isSaving: Boolean = false,
     val isSaved: Boolean = false,
     /** Fijado SOLO tras persistencia confirmada: navegación y nada antes. */
@@ -102,7 +102,7 @@ class ProgramEditorViewModel(
                         description = "",
                         mode = ProgramMode.HYPERTROPHY,
                         programEndMode = ProgramEndMode.REPEATING,
-                        coverImage = "gradient://ember",
+                        coverImage = "kpkn-lines://PERFIL/CARBON",
                     )
                 }
                 return@launch
@@ -122,7 +122,7 @@ class ProgramEditorViewModel(
                         // Legacy records stay unresolved until their durable terminal signals
                         // are checked; merely opening/saving metadata must not erase them.
                         programEndMode = existing.resolveProgramEndMode(),
-                        coverImage = existing.coverImage ?: "gradient://ember",
+                        coverImage = existing.coverImage ?: "kpkn-lines://PERFIL/CARBON",
                     )
                 }
             }

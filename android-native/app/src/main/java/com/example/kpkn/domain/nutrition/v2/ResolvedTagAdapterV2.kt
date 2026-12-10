@@ -3,6 +3,7 @@ package com.example.kpkn.domain.nutrition.v2
 import com.example.kpkn.data.models.AmountIntent
 import com.example.kpkn.data.models.AnalysisSource
 import com.example.kpkn.data.models.CarbBreakdown
+import com.example.kpkn.data.models.CookingMethod
 import com.example.kpkn.data.models.FatBreakdown
 import com.example.kpkn.data.models.FatSubtype
 import com.example.kpkn.data.models.FoodItem
@@ -10,13 +11,17 @@ import com.example.kpkn.data.models.LoggedFood
 import com.example.kpkn.data.models.Micronutrient
 import com.example.kpkn.domain.nutrition.ClarificationRequest
 import com.example.kpkn.domain.nutrition.FoodInterpretationV2Engine
+import com.example.kpkn.domain.nutrition.FoodPreparation
+import com.example.kpkn.domain.nutrition.FoodPreparations
 import com.example.kpkn.domain.nutrition.FoodResolutionStatus
 import com.example.kpkn.domain.nutrition.FoodState
 import com.example.kpkn.domain.nutrition.NutritionSourceKind
+import com.example.kpkn.domain.nutrition.OilAmount
 import com.example.kpkn.domain.nutrition.PortionOption
 import com.example.kpkn.domain.nutrition.ResolvedTag
 import com.example.kpkn.domain.nutrition.VariantChoice
 import com.example.kpkn.domain.nutrition.nutrients.CatalogRecordLink
+import com.example.kpkn.domain.nutrition.oilAbsorptionCategory
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -68,7 +73,26 @@ object ResolvedTagAdapterV2 {
         val name = preparedName(baseName, mention.form, concept)
         val foodState = foodStateOf(mention.state)
         val food = buildFood(recordId, name, concept?.category, per100g, foodState, catalog.generation)
-        val logged = buildLoggedFood(food, grams, recordId, per100g, catalog.generation)
+        val baseLogged = buildLoggedFood(food, grams, recordId, per100g, catalog.generation)
+        val sauteed = mention.state == FoodStateV2.SAUTEED
+        val sauteOilAmount = if (sauteed) FoodPreparations.defaultOil(FoodPreparation.SAUTEED) else null
+        val sauteOilGrams = if (sauteed) {
+            FoodPreparations.oilDeltaGrams(
+                FoodPreparation.SAUTEED,
+                sauteOilAmount,
+                oilAbsorptionCategory(name),
+                grams,
+            )
+        } else 0.0
+        val logged = if (sauteed) {
+            FoodPreparations.withOil(baseLogged, sauteOilGrams).copy(
+                preparation = FoodPreparation.SAUTEED.name,
+                preparationOilLevel = sauteOilAmount?.level,
+                cookingMethod = CookingMethod.SALTEADO,
+            )
+        } else {
+            baseLogged
+        }
 
         val plan = clarificationPlan(mention, concept, name, food, grams, catalog)
         val requests = plan.requests
@@ -89,16 +113,18 @@ object ResolvedTagAdapterV2 {
             baseAmountGrams = grams,
             foodItem = food,
             loggedFood = logged,
-            baseLoggedFood = logged,
+            baseLoggedFood = baseLogged,
             isResolved = true,
             isFuzzyMatch = mention.draft.fuzzy,
             analysisSource = AnalysisSource.DATABASE,
             statusText = statusText,
             isExcluded = mention.excluded,
             amountIntent = amountIntentOf(mention.quantityKind),
+            cookingMethod = if (sauteed) CookingMethod.SALTEADO else null,
             needsCookingClarification = false,
-            oilApplied = true,
-            appliedOilGrams = 0.0,
+            oilLevel = if (sauteed) (sauteOilAmount?.level ?: "sin aceite") else "sin aceite",
+            oilApplied = if (sauteed) sauteOilGrams > 0.0 else true,
+            appliedOilGrams = sauteOilGrams,
             reviewCandidates = plan.reviewCandidates,
             foodState = foodState,
             resolutionStatus = status,
@@ -140,7 +166,8 @@ object ResolvedTagAdapterV2 {
         catalog: ConceptCatalogV2,
     ): List<VariantChoice> {
         if (mention.excluded || concept == null) return emptyList()
-        val currentState = mention.state ?: concept.variants.firstOrNull { it.recordId == food.id }?.state
+        val rawState = mention.state ?: concept.variants.firstOrNull { it.recordId == food.id }?.state
+        val currentState = if (rawState == FoodStateV2.SAUTEED) FoodStateV2.COOKED else rawState
         fun choicesFor(byState: Boolean): List<VariantChoice> {
             val dimension = if (byState) REQUEST_STATE else REQUEST_FORM
             val currentKey: Any = (if (byState) currentState else mention.form) ?: return emptyList()
@@ -383,7 +410,7 @@ object ResolvedTagAdapterV2 {
     internal fun foodStateOf(state: FoodStateV2?): FoodState = when (state) {
         null -> FoodState.UNKNOWN
         FoodStateV2.RAW -> FoodState.RAW
-        FoodStateV2.COOKED, FoodStateV2.FRIED, FoodStateV2.GRILLED, FoodStateV2.BAKED, FoodStateV2.STEAMED -> FoodState.COOKED
+        FoodStateV2.COOKED, FoodStateV2.SAUTEED, FoodStateV2.FRIED, FoodStateV2.GRILLED, FoodStateV2.BAKED, FoodStateV2.STEAMED -> FoodState.COOKED
     }
 
     private fun amountIntentOf(kind: QuantityKindV2): AmountIntent = when (kind) {
@@ -406,6 +433,7 @@ object ResolvedTagAdapterV2 {
         null -> "sin especificar"
         FoodStateV2.RAW -> "crudo"
         FoodStateV2.COOKED -> "cocido"
+        FoodStateV2.SAUTEED -> "salteado"
         FoodStateV2.FRIED -> "frito"
         FoodStateV2.GRILLED -> "a la plancha"
         FoodStateV2.BAKED -> "al horno"

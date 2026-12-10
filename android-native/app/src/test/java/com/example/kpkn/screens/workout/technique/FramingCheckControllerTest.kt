@@ -16,6 +16,10 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeout
+import com.example.kpkn.domain.biomechanics.testing.SynthCamera
+import com.example.kpkn.domain.biomechanics.vision.SampledPath
+import com.example.kpkn.domain.biomechanics.vision.SceneOptions
+import com.example.kpkn.domain.biomechanics.vision.SyntheticPlateFrames
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -185,6 +189,59 @@ class FramingCheckControllerTest {
         } finally {
             release.countDown()
             bitmap.recycle()
+            controller.close()
+        }
+    }
+
+    @Test
+    fun previewSnapshotPublishesLandmarksAndClearOnStopAndDetectsPlateNearRealWrists() = runTest {
+        val testScope = TestScope(testScheduler)
+        val poseWithWrists = createGoodPose().let { base ->
+            val lm = base.image.toMutableList()
+            lm[PoseLandmark.LEFT_WRIST.mp] = LandmarkSample(0.45f, 0.42f, 0f, 0.95f, 0.99f)
+            lm[PoseLandmark.RIGHT_WRIST.mp] = LandmarkSample(0.55f, 0.42f, 0f, 0.95f, 0.99f)
+            DetectedPose(lm, base.world)
+        }
+        val specPlate = FramingSpec(
+            preferredViews = setOf(ViewKind.SIDE),
+            needsPlate = true,
+            needsFeet = true,
+            needsFace = true,
+        )
+        val controller = FramingCheckController(
+            scope = testScope,
+            spec = specPlate,
+            gravityRollProvider = { 0f },
+            externalEstimator = FakePoseEstimator(listOf(poseWithWrists)),
+            plateDiameterMmProvider = { 450 },
+        )
+
+        val params = SyntheticPlateFrames.params(
+            7L,
+            SceneOptions(width = 360, height = 640, radiusPx = 65.0, contrast = 60.0, noiseSigma = 1.5, rackBars = false, distractor = false),
+        )
+        val scene = SyntheticPlateFrames.scene(
+            params,
+            SampledPath(doubleArrayOf(0.0, 1.0), doubleArrayOf(162.0, 162.0), doubleArrayOf(268.8, 268.8)),
+        )
+        val luma = scene.frame(0.0, 0).data
+        val bmp = Bitmap.createBitmap(360, 640, Bitmap.Config.ARGB_8888)
+        val argb = IntArray(360 * 640) { i ->
+            val v = luma[i].toInt() and 0xFF
+            (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        bmp.setPixels(argb, 0, 360, 0, 0, 360, 640)
+
+        try {
+            controller.processBitmap(bmp)
+            val snap = controller.previewSnapshot.value
+            assertTrue("previewSnapshot debe publicar landmarks", snap.landmarks.isNotEmpty())
+            assertTrue("previewSnapshot debe detectar candidato de disco", snap.plateCandidate != null)
+            controller.stop()
+            assertTrue("stop debe limpiar previewSnapshot", controller.previewSnapshot.value.landmarks.isEmpty())
+            assertNull("stop debe limpiar plateCandidate", controller.previewSnapshot.value.plateCandidate)
+        } finally {
+            bmp.recycle()
             controller.close()
         }
     }

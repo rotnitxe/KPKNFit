@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.data.models.SessionRequirement
 import com.example.kpkn.domain.text.SpanishPlurals
@@ -139,7 +140,7 @@ internal fun ProgramDayModule(
     onSessionDragEnd: (String) -> Unit,
     onSessionDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
-    onSwapExercise: ((String, String) -> Unit)? = null,
+    onOpenExerciseFicha: ((Exercise) -> Unit)? = null,
 ) {
     val reduced = wizardReducedMotion()
     val sessions = day.sessions
@@ -188,7 +189,7 @@ internal fun ProgramDayModule(
                         onEdit = { onEditSession(ui.session.id) },
                         onMore = { anchor -> onMoreSession(ui.session.id, anchor) },
                         onRestore = if (ui.customized && ui.restorable) ({ onRestoreSession(ui.session.id) }) else null,
-                        onSwapExercise = onSwapExercise?.let { action -> { exerciseId: String -> action(ui.session.id, exerciseId) } },
+                        onOpenExerciseFicha = onOpenExerciseFicha,
                         onBounds = { rect -> onSessionBounds(ui.session.id, rect) },
                         onDragStart = { onSessionDragStart(ui.session.id) },
                         onDrag = { delta -> onSessionDrag(ui.session.id, delta) },
@@ -223,7 +224,7 @@ private fun ProgramSessionCard(
     onEdit: () -> Unit,
     onMore: (Rect) -> Unit,
     onRestore: (() -> Unit)?,
-    onSwapExercise: ((String) -> Unit)?,
+    onOpenExerciseFicha: ((Exercise) -> Unit)?,
     onBounds: (Rect) -> Unit,
     onDragStart: () -> Unit,
     onDrag: (Offset) -> Unit,
@@ -343,7 +344,7 @@ private fun ProgramSessionCard(
                 onEdit = onEdit,
                 onRestore = onRestore,
                 startAnchor = anchorFirst,
-                onSwapExercise = onSwapExercise,
+                onOpenExerciseFicha = onOpenExerciseFicha,
                 modifier = Modifier.padding(top = 8.dp),
             )
         }

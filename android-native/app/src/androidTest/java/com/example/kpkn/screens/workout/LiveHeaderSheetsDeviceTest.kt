@@ -243,7 +243,7 @@ class LiveHeaderSheetsDeviceTest {
         rule.runOnIdle { assertEquals(45 to true, goal) }
     }
 
-    @Test fun liveSetConfigAppliesEditedPrescriptionToPendingSetsWithoutChangingRecordedWork() {
+    @Test fun seriesOptionsRoutesToEditSeriesWithoutDuplicateConfigSheet() {
         val exercise = Exercise(
             id = "live-config-press",
             name = "Press banca",
@@ -253,33 +253,29 @@ class LiveHeaderSheetsDeviceTest {
                 ExerciseSet(id = "set-2", targetReps = 8, targetRIR = 2, weight = 40.0),
             ),
         )
-        var saved: Map<Int, ExerciseSet>? = null
+        var editOpened = false
         var dismissed = false
         content {
-            LiveSetConfigSheet(
+            SeriesOptionsSheet(
                 exercise = exercise,
-                setIndex = 0,
-                pendingIndices = setOf(0, 1),
-                onSave = { saved = it },
-                onOpenTechnique = {},
-                onOpenAllSeries = {},
+                target = SeriesTypeTarget(exerciseId = exercise.id, fromSetIdx = 0, toSetIdx = 0),
+                completedSets = emptyMap(),
+                omittedSetKeys = emptySet(),
                 onDismiss = { dismissed = true },
+                onApply = { _, _ -> },
+                onEdit = { editOpened = true },
+                onAddSet = {},
+                onSkipSet = {},
+                onDeleteSet = {},
             )
         }
 
-        rule.onNodeWithTag("live-set-config-max", useUnmergedTree = true)
-            .performScrollTo().performTextReplacement("10")
-        tap("Pendientes del ejercicio")
-        tap("Guardar objetivos")
+        rule.onNodeWithText("Configurar serie", useUnmergedTree = true).assertDoesNotExist()
+        tap("Editar series")
 
         rule.runOnIdle {
-            assertTrue("la hoja termina al guardar", dismissed)
-            assertEquals(setOf(0, 1), saved?.keys)
-            assertEquals("set-1", saved?.get(0)?.id)
-            assertEquals("set-2", saved?.get(1)?.id)
-            assertEquals(10, saved?.get(0)?.targetReps)
-            assertEquals(10, saved?.get(1)?.targetReps)
-            assertEquals("el trabajo ya registrado no cambia al editar objetivos", 6, saved?.get(0)?.completedReps)
+            assertTrue("Editar series debe abrir el editor unificado", editOpened)
+            assertTrue("la hoja de opciones debe cerrarse al abrir Editar series", dismissed)
         }
     }
 

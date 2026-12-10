@@ -124,7 +124,7 @@ class LiveOptionsLargeFontTest {
     fun theSeriesOptionsKeepEveryWordWholeAtOneHundredAndThirtyPercent() {
         showSeriesOptions(1.3f)
 
-        listOf("Configurar serie", "Añadir serie", "Omitir serie", "Quitar serie pendiente", "Normal", "Drop-set", "Rest-pause", "Solo S2",
+        listOf("Editar series", "Añadir serie", "Omitir serie", "Quitar serie pendiente", "Normal", "Drop-set", "Rest-pause", "Solo S2",
             "Cancelar", "Aplicar técnica").forEach { assertWhole(it) }
         assertWhole("Desde S2 hasta el final")
         listOf("Drop-set", "Rest-pause", "Desde S2 hasta el final").forEach { assertInsideScreen(it) }

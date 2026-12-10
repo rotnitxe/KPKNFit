@@ -8,8 +8,19 @@ package com.example.kpkn.domain.biomechanics.bar
  * Legacy tracks without selection provenance abstain until the user selects a seed.
  */
 object PlatePublicationPolicy {
+    /** Strict physical calibration gate: calibrated m/s and cm require explicit user confirmation and uninterrupted track. */
     fun canUsePlate(bar: BarTrack): Boolean = bar.seed?.userConfirmed == true &&
         bar.trackingContinuity == PlateTrackingContinuity.UNINTERRUPTED && bar.continuityBreakUs == null
+
+    /**
+     * Relative tracking gate: allows auto-verified consensus seeds and tapped objects to drive rep counting,
+     * phases, and relative trajectory (%ROM) from the first FULL pass without inventing absolute m/s.
+     */
+    fun canUseForRelativeTracking(bar: BarTrack): Boolean =
+        bar.samples.isNotEmpty() &&
+            bar.trackingContinuity == PlateTrackingContinuity.UNINTERRUPTED &&
+            bar.continuityBreakUs == null &&
+            (bar.seed?.userConfirmed == true || bar.seed?.autoVerified == true)
 
     /** Diameter changes do not change the selected pixel object. A moved/resized seed requires tracking again. */
     fun matchesSelection(original: PlateSeed?, requested: PlateSeed): Boolean =

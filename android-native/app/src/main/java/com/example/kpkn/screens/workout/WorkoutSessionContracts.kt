@@ -11,6 +11,7 @@ import com.example.kpkn.data.exercises.resolveCatalogExerciseInfo
 import com.example.kpkn.data.models.CompletedSet
 import com.example.kpkn.domain.workout.WorkoutTagResolver
 import com.example.kpkn.domain.workout.completionKeysForSet
+import com.example.kpkn.domain.workout.displayRomLabel
 import com.example.kpkn.domain.workout.expectedSidesForSetIndex
 import com.example.kpkn.domain.workout.isStackedIntensityTechnique
 import kotlinx.serialization.Serializable
@@ -199,6 +200,7 @@ data class WorkoutRestModalState(
     val elapsedRealtimeDeadlineMs: Long? = null,
     val deadlineBootCount: Int? = null,
     val skipExerciseIdOnFinish: String? = null,
+    val suggestedReason: String? = null,
 )
 
 internal fun workoutSetKey(exerciseId: String, setIdx: Int, side: String? = null): String = when (side) {
@@ -347,6 +349,100 @@ internal fun parseCompletedSetKey(key: String): ParsedCompletedSetKey? {
     )
 }
 
+internal data class IntraSessionPreviousSet(
+    val set: CompletedSet,
+    val label: String,
+    val isSameSetSibling: Boolean,
+    val setIndex: Int,
+)
+
+private fun normalizeCompletedSide(raw: String?): String? = when (raw?.trim()?.lowercase()) {
+    "l", "left" -> "left"
+    "r", "right" -> "right"
+    else -> null
+}
+
+internal fun resolveThisSessionPreviousSet(
+    completedSets: Map<String, CompletedSet>,
+    exerciseId: String,
+    activeSetIndex: Int,
+    cardSide: String?,
+    activeTagToken: String?,
+    activeTagId: String? = null,
+    includeWarmups: Boolean = false,
+    requirePositiveWeight: Boolean = false,
+): IntraSessionPreviousSet? {
+    val normalizedCardSide = normalizeCompletedSide(cardSide)
+    data class Candidate(
+        val isSibling: Boolean,
+        val setIdx: Int,
+        val side: String?,
+        val set: CompletedSet,
+    )
+    val best = completedSets.entries
+        .mapNotNull { (key, set) ->
+            val parsed = parseCompletedSetKey(key) ?: return@mapNotNull null
+            if (parsed.exerciseId != exerciseId) return@mapNotNull null
+            val parsedSide = normalizeCompletedSide(parsed.side)
+            val isSameSetSibling = parsed.setIdx == activeSetIndex &&
+                normalizedCardSide != null && parsedSide != null && parsedSide != normalizedCardSide
+            val isEarlierSet = parsed.setIdx < activeSetIndex &&
+                (normalizedCardSide == null || parsedSide == null || parsedSide == normalizedCardSide)
+            if (!isSameSetSibling && !isEarlierSet) return@mapNotNull null
+            if (set.skipped || (!includeWarmups && set.isWarmup)) return@mapNotNull null
+            if (requirePositiveWeight) {
+                if (set.weight <= 0.0) return@mapNotNull null
+            } else if (set.weight <= 0.0 && set.reps <= 0) {
+                return@mapNotNull null
+            }
+            if (!activeTagToken.isNullOrBlank() || !activeTagId.isNullOrBlank()) {
+                val id = set.tagId.orEmpty()
+                val name = set.tagName.orEmpty()
+                val matches = id == activeTagId ||
+                    id.equals(activeTagToken, ignoreCase = true) ||
+                    name.equals(activeTagToken, ignoreCase = true)
+                if (!matches) return@mapNotNull null
+            }
+            Candidate(isSibling = isSameSetSibling, setIdx = parsed.setIdx, side = parsedSide, set = set)
+        }
+        .maxWithOrNull(compareBy<Candidate> { it.isSibling }.thenBy { it.setIdx })
+        ?: return null
+    val label = if (best.isSibling) {
+        if (best.side == "left") "Esta sesión · Izq" else "Esta sesión · Der"
+    } else {
+        "Esta sesión · S${best.setIdx + 1}"
+    }
+    return IntraSessionPreviousSet(
+        set = best.set,
+        label = label,
+        isSameSetSibling = best.isSibling,
+        setIndex = best.setIdx,
+    )
+}
+
+internal fun formatPreviousSetReference(
+    prefix: String,
+    previous: CompletedSet,
+    includeKgUnit: Boolean = false,
+): String = buildString {
+    append(prefix)
+    append(" · ")
+    val displayWeight = com.example.kpkn.domain.workout.CompletedSetLoadSemantics.externalLoadKg(previous)
+        ?: previous.weight
+    if (displayWeight > 0.0) {
+        append(displayWeight.toLiveNumberString())
+        if (includeKgUnit) append(" kg")
+        append(" × ")
+        append(previous.reps)
+    } else {
+        append(previous.reps)
+        append(" reps")
+    }
+    previous.rir?.let { append(" · RIR $it") }
+        ?: previous.rpe?.let { append(" · RPE ${it.toLiveNumberString()}") }
+    previous.displayRomLabel()?.let { append(" · ROM ").append(it) }
+}
+
 internal fun <T> remapIndexKeyedMap(
     previous: Session,
     next: Session,
@@ -389,9 +485,12 @@ private fun remapIndexKeyedKey(
     prevById: Map<String, Exercise>,
     nextById: Map<String, Exercise>,
 ): String? {
-    val parsed = parseCompletedSetKey(key)
+    val tagMarkerIndex = key.indexOf("#tag#")
+    val basePart = if (tagMarkerIndex >= 0) key.substring(0, tagMarkerIndex) else key
+    val tagSuffix = if (tagMarkerIndex >= 0) key.substring(tagMarkerIndex) else ""
+    val parsed = parseCompletedSetKey(basePart)
     if (parsed == null) {
-        val owner = prevById.keys.firstOrNull { id -> key == id || key.startsWith("${id}_") }
+        val owner = prevById.keys.firstOrNull { id -> basePart == id || basePart.startsWith("${id}_") }
         return if (owner != null && owner !in nextById) null else key
     }
     val prevExercise = prevById[parsed.exerciseId] ?: return key
@@ -399,7 +498,7 @@ private fun remapIndexKeyedKey(
     val setId = prevExercise.sets.getOrNull(parsed.setIdx)?.id ?: return null
     val newIdx = nextExercise.sets.indexOfFirst { it.id == setId }
     if (newIdx < 0) return null
-    return workoutSetKey(parsed.exerciseId, newIdx, parsed.side)
+    return workoutSetKey(parsed.exerciseId, newIdx, parsed.side) + tagSuffix
 }
 
 internal fun workoutSetContextKey(exerciseId: String, setIdx: Int, tagId: String?): String {
@@ -420,11 +519,15 @@ internal fun resolvePersistedLoadModeForSet(
     persistedLoadModeByExercise: Map<String, LoadModeV2>,
 ): LoadModeV2? {
     for (candidateIdx in setIdx downTo 0) {
+        if (!tagId.isNullOrBlank()) {
+            val taggedKey = workoutSetContextKey(exerciseId, candidateIdx, tagId)
+            persistedLoadModeBySet[taggedKey]?.let { return it }
+        }
         val baseKey = "${exerciseId}_${candidateIdx}"
         persistedLoadModeBySet[baseKey]?.let { return it }
         persistedLoadModeBySet["${baseKey}_L"]?.let { return it }
         persistedLoadModeBySet["${baseKey}_R"]?.let { return it }
-        
+
         val key = workoutSetContextKey(exerciseId, candidateIdx, tagId)
         persistedLoadModeBySet[key]?.let { return it }
     }

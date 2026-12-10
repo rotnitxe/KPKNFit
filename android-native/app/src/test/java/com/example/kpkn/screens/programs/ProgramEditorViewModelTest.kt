@@ -468,7 +468,7 @@ class ProgramEditorViewModelTest {
         assertEquals("Snapshot", vm.uiState.value.name)
         assertEquals("Original", vm.uiState.value.description)
         assertEquals(ProgramMode.HYPERTROPHY, vm.uiState.value.mode)
-        assertEquals("gradient://ember", vm.uiState.value.coverImage)
+        assertEquals("kpkn-lines://PERFIL/CARBON", vm.uiState.value.coverImage)
 
         gate.complete(Unit)
         runUntilIdle(vm)
@@ -478,7 +478,7 @@ class ProgramEditorViewModelTest {
         assertEquals("Snapshot", saved?.name)
         assertEquals("Original", saved?.description)
         assertEquals(ProgramMode.HYPERTROPHY, saved?.mode)
-        assertEquals("gradient://ember", saved?.coverImage)
+        assertEquals("kpkn-lines://PERFIL/CARBON", saved?.coverImage)
     }
 
     @Test

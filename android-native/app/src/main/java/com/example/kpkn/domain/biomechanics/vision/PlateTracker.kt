@@ -72,6 +72,9 @@ data class PlateTrackerConfig(
     val reacquireRoiRadii: Double = 2.5,
     /** Un salto de tiempo mayor que esto (s) se trata como este. */
     val maxGapS: Double = 2.0,
+    /** Rechazo de saltos de identidad tras pérdida/readquisición: velocidad física máxima implícita (m/s) y delta de radio. */
+    val maxJumpMps: Double = 3.5,
+    val maxRadiusJumpRatio: Double = 0.15,
     val vision: PlateVisionConfig = PlateVisionConfig(),
 )
 
@@ -116,6 +119,9 @@ class PlateTracker(
 
     private val sigmaA: Double
     private val seedVelocitySigma: Double
+    private val pxPerMeter: Double
+    private var lastAcceptedCx: Double = seed.cx.toDouble()
+    private var lastAcceptedCy: Double = seed.cy.toDouble()
 
     private var rHat: Double = seed.r.toDouble()
     private var ratioHat = 1.0
@@ -137,7 +143,7 @@ class PlateTracker(
 
     init {
         val diameterM = (config.plateDiameterMm ?: config.defaultPlateDiameterMm) / 1000.0
-        val pxPerMeter = seed.r / (diameterM / 2.0)
+        pxPerMeter = seed.r / (diameterM / 2.0)
         sigmaA = config.accelSigmaMps2 * pxPerMeter
         seedVelocitySigma = config.seedVelocitySigmaMps * pxPerMeter
         radii.push(seed.r.toDouble())
@@ -170,10 +176,13 @@ class PlateTracker(
             if (cfg.nccEnabled && ncc.hasTemplate) {
                 val reach = min(cfg.roiRadii * r + cfg.roiSigmas * kf.positionSigma, cfg.roiMaxRadii * r)
                 if (ncc.match(frame, kf.x, kf.y, cfg.nccSearchScale * reach, r) &&
-                    ncc.peak >= cfg.nccMinPeak && ncc.second < cfg.nccSecondPeakRatio * ncc.peak
+                    ncc.peak >= cfg.nccMinPeak && ncc.second < cfg.nccSecondPeakRatio * ncc.peak &&
+                    passesJumpGate(tUs, ncc.centerX, ncc.centerY)
                 ) {
                     kf.update(ncc.centerX, ncc.centerY, measurementSigma(ncc.peak) * cfg.nccSigmaFactor)
                     lastMeasUs = tUs
+                    lastAcceptedCx = ncc.centerX
+                    lastAcceptedCy = ncc.centerY
                     // La muestra lleva la medida de la NCC, sin filtrar: si el filtro venía descentrado, no la arrastra.
                     return sample(tUs, ncc.centerX, ncc.centerY, r, ratioOut(), ncc.peak.toFloat(), BarSampleSource.NCC)
                 }
@@ -257,21 +266,19 @@ class PlateTracker(
         val rMin = cfg.reacquireRadiusMinRatio * r
         val rMax = cfg.reacquireRadiusMaxRatio * r
         val n = detectNear(frame, centreX, centreY, half, rMin, rMax, ratio)
-        return pick(n, false, rMin, rMax, max(cfg.acceptQuality, cfg.reacquireMinQuality), centreX, centreY, if (wristOk) half else 0.0)
+        return pick(n, false, rMin, rMax, max(cfg.acceptQuality, cfg.reacquireMinQuality), centreX, centreY, if (wristOk) half else 0.0, tUsValid = false)
     }
 
-    /**
-     * El mejor de los [n] candidatos: calidad ≥ [minQuality], radio dentro del rango y, con [gate], dentro de la compuerta de
-     * Mahalanobis; sin ella, a menos de [maxDistance] de ([nearX], [nearY]) si [maxDistance] > 0. Gana el de más calidad entre su
-     * penalización (1 + Mahalanobis², o 1 + distancia/r̂). −1 si ninguno sirve.
-     */
-    private fun pick(n: Int, gate: Boolean, rMin: Double, rMax: Double, minQuality: Double, nearX: Double, nearY: Double, maxDistance: Double): Int {
+    /** Compatibilidad para llamadas con compuerta o sin tiempo explícito. */
+    private fun pick(n: Int, gate: Boolean, rMin: Double, rMax: Double, minQuality: Double, nearX: Double, nearY: Double, maxDistance: Double, tUsValid: Boolean = true): Int {
         var best = -1
         var bestScore = -1.0
         for (i in 0 until n) {
             val c = cands[i]
             if (c.quality < minQuality) continue
             if (c.r < RADIUS_SLACK_LOW * rMin || c.r > RADIUS_SLACK_HIGH * rMax) continue
+            if (rHat > 0.0 && abs(c.r - rHat) > cfg.maxRadiusJumpRatio * rHat) continue
+            if (tUsValid && !passesJumpGate(lastTUs, c.cx, c.cy)) continue
             val penalty: Double
             if (gate) {
                 val m2 = kf.mahalanobis2(c.cx, c.cy, measurementSigma(c.quality))
@@ -293,16 +300,26 @@ class PlateTracker(
         return best
     }
 
+    private fun passesJumpGate(tUs: Long, cx: Double, cy: Double): Boolean {
+        val dtS = abs(tUs - lastMeasUs) / MICROS
+        if (!(dtS > 0.0) || !(pxPerMeter > 0.0)) return true
+        val maxStepPx = max(2.0 * rHat, cfg.maxJumpMps * pxPerMeter * dtS)
+        return hypot(cx - lastAcceptedCx, cy - lastAcceptedCy) <= maxStepPx
+    }
+
     /** Incorpora la medida del Hough [c] y arma la muestra HOUGH. */
     private fun accept(frame: LumaFrame, tUs: Long, c: HoughCandidate, reacquire: Boolean, wristOk: Boolean, wristX: Double, wristY: Double): BarSample {
         val sigma = measurementSigma(c.quality)
         if (reacquire) {
             kf.reset(c.cx, c.cy, 0.0, 0.0, sigma, seedVelocitySigma)
+            ncc.clear()
         } else {
             kf.update(c.cx, c.cy, sigma)
         }
         misses = 0
         lastMeasUs = tUs
+        lastAcceptedCx = c.cx
+        lastAcceptedCy = c.cy
         radii.push(c.r)
         rHat = radii.median()
         // Un a/b medido vale si cuadra con la hipótesis con la que se midió (si no, el contorno es probablemente uno mixto).

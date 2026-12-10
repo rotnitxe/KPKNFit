@@ -289,8 +289,8 @@ data class MetricsTuning(
     val metricLowPassHz: Double = 5.0,
     val metricLowPassSlowHz: Double = 4.0,
     val metricSlowFpsBelow: Double = 25.0,
-    /** Ventana (s) de la media móvil con la que se buscan los extremos de una repetición: el ruido no empuja el pico. */
-    val extremumWindowS: Double = 0.30,
+    /** Ventana (s) de la media móvil con la que se buscan los extremos de una repetición: evita recortar reps rápidas sobre la señal ya filtrada a 5 Hz. */
+    val extremumWindowS: Double = 0.12,
     /**
      * Margen (s) a cada lado de [salida, llegada] en el que se buscan los extremos (ROM, profundidad, tronco…). Cubre los
      * ±0,5 s con los que las fases de la sentadilla sin disco (señal de cadera, no lineal) sitúan la salida y la llegada.

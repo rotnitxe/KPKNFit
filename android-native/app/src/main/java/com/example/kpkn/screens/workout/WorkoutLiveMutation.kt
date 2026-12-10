@@ -57,11 +57,13 @@ internal fun mergeCommittedLiveMutation(base: WorkoutUiState, candidate: Workout
         lastSetOutcomeV2 = field(base.lastSetOutcomeV2, candidate.lastSetOutcomeV2, current.lastSetOutcomeV2),
         lastHomologatedResultV3 = field(base.lastHomologatedResultV3, candidate.lastHomologatedResultV3, current.lastHomologatedResultV3),
         imbalanceNotice = field(base.imbalanceNotice, candidate.imbalanceNotice, current.imbalanceNotice),
+        unilateralImbalance = field(base.unilateralImbalance, candidate.unilateralImbalance, current.unilateralImbalance),
         targetDurationMinutes = field(base.targetDurationMinutes, candidate.targetDurationMinutes, current.targetDurationMinutes),
         finishClosedPending = field(base.finishClosedPending, candidate.finishClosedPending, current.finishClosedPending),
         finishResumeSnapshot = field(base.finishResumeSnapshot, candidate.finishResumeSnapshot, current.finishResumeSnapshot),
         contextProfilesV3 = delta(base.contextProfilesV3, candidate.contextProfilesV3, current.contextProfilesV3),
         activeContextProfileByExerciseId = delta(base.activeContextProfileByExerciseId, candidate.activeContextProfileByExerciseId, current.activeContextProfileByExerciseId),
+        userCreatedTags = delta(base.userCreatedTags, candidate.userCreatedTags, current.userCreatedTags),
         exerciseTags = delta(base.exerciseTags, candidate.exerciseTags, current.exerciseTags),
         activeTagsByExercise = delta(base.activeTagsByExercise, candidate.activeTagsByExercise, current.activeTagsByExercise),
         activeSubTagsByExercise = delta(base.activeSubTagsByExercise, candidate.activeSubTagsByExercise, current.activeSubTagsByExercise),
@@ -72,5 +74,6 @@ internal fun mergeCommittedLiveMutation(base: WorkoutUiState, candidate: Workout
         globalPerformanceCache = candidate.globalPerformanceCache,
         mediaSetBindings = delta(base.mediaSetBindings, candidate.mediaSetBindings, current.mediaSetBindings),
         legacyMediaInvalidatedExerciseIds = current.legacyMediaInvalidatedExerciseIds + candidate.legacyMediaInvalidatedExerciseIds,
+        pendingStructuralChanges = field(base.pendingStructuralChanges, candidate.pendingStructuralChanges, current.pendingStructuralChanges),
     )
 }

@@ -85,11 +85,12 @@ class WorkoutLoadSuggestionCarryoverTest {
         assertEquals(72.5, set1!!.suggestedWeight, 0.0)
 
         state = state.copy(
-            completedSets = mapOf("incline_0" to CompletedSet("incline_0", weight = 72.5, reps = 5, rpe = 9.0)),
+            completedSets = mapOf("incline_0" to CompletedSet("incline_0", weight = 72.5, reps = 5, rpe = 10.0)),
         )
         val set2 = controller.getContextualLoadSuggestion(exercise, 1, null)
         assertNotNull(set2)
-        assertEquals(70.0, set2!!.suggestedWeight, 0.0)
+        assertEquals(65.0, set2!!.suggestedWeight, 0.0)
         assertTrue(set2.suggestedWeight < set1.suggestedWeight)
+        assertTrue(set2.isDownwardAdjustment)
     }
 }

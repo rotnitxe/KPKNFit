@@ -357,7 +357,7 @@ private fun TagFormFields(form: TagFormState, exerciseName: String) {
     if (exerciseName.isNotBlank()) LiveSheetSubtitle(exerciseName)
     LiveSheetLabeledField("Nombre", form.name, { form.name = it; form.error = null }, tag = "live-tag-new-name")
     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        LiveSheetLabeledField("Equipo / marca", form.brand, { form.brand = it }, Modifier.weight(1f), tag = "live-tag-brand")
+        LiveSheetLabeledField("Equipo / marca", form.brand, { form.brand = it; form.error = null }, Modifier.weight(1f), tag = "live-tag-brand")
         LiveSheetLabeledField("Carga base · kg", form.base, { form.base = it.filter { c -> c.isDigit() || c == '.' || c == ',' }; form.error = null },
             Modifier.weight(1f), keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal, tag = "live-tag-base")
     }
@@ -398,6 +398,7 @@ internal fun WorkoutTagManagerModal(
     exerciseName: String = "",
     /** «REFERENCIA DE ESTA ETIQUETA»: la última carga con esta etiqueta, o «Sin historial». */
     referenceLabel: String? = null,
+    onRenameWithSetup: ((String, String?) -> RenameTagResult)? = null,
 ) {
     val form = remember(tag.id) { TagFormState(tag.name, machineBrand, baseLoadKg, setupNotes) }
     var showResetConfirm by remember { mutableStateOf(false) }
@@ -408,8 +409,11 @@ internal fun WorkoutTagManagerModal(
             form.error = "Revisa el nombre y la carga base."
             return
         }
-        if (form.name.trim() != tag.name) {
-            when (onRename(form.name)) {
+        val nameChanged = form.name.trim() != tag.name
+        val brandChanged = form.brand.trim() != machineBrand.trim()
+        if (nameChanged || (brandChanged && onRenameWithSetup != null)) {
+            val result = onRenameWithSetup?.invoke(form.name, form.brand) ?: onRename(form.name)
+            when (result) {
                 RenameTagResult.Success -> Unit
                 is RenameTagResult.Duplicate -> { form.error = "Ya existe una etiqueta con ese nombre."; return }
                 RenameTagResult.InvalidName -> { form.error = "Revisa el nombre y la carga base."; return }
@@ -423,7 +427,7 @@ internal fun WorkoutTagManagerModal(
     // Prototipo 02 (`tag-setup`): «Contexto del ejercicio», el formulario, «REFERENCIA DE ESTA ETIQUETA», «Reiniciar referencia de
     // historial» en rojo y «Guardar etiqueta» en el pie. Quitar la etiqueta y sus subetiquetas siguen al final, como acciones de texto.
     LiveSheet(title = "Contexto del ejercicio", onDismiss = onDismiss, tag = "live-tag-setup-sheet", footer = { close ->
-        LiveSheetPrimary("Guardar etiqueta", { save(close) }, enabled = form.name.isNotBlank(), tag = "live-tag-setup-save")
+        LiveSheetPrimary("Guardar etiqueta", { save(close) }, enabled = form.canSave, tag = "live-tag-setup-save")
     }) {
         TagFormFields(form, exerciseName)
         Column(

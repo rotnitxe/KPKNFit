@@ -44,10 +44,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -451,35 +450,23 @@ internal fun ActivationPager(
                 Spacer(Modifier.height(8.dp))
             }
         }
-        // Los puntos van centrados en el hueco que deja «Siguiente»; no son un control (el deslizado y el botón mandan).
-        Row(
+        // Puntos centrados interactivos: permiten deslizar o tocar directamente la tarjeta deseada sin botones de texto sueltos.
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(vertical = 4.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            // Sin «onSelect» PagerDots ya dice su página («Página N de M», la actual): aquí no se duplica.
-            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                PagerDots(count = moments.size, current = pagerState.currentPage)
-            }
-            if (pagerState.currentPage < moments.lastIndex) {
-                TextButton(
-                    onClick = { scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) } },
-                    modifier = Modifier
-                        .heightIn(min = WizardSpacing.touchTarget)
-                        .testTag("setup-activation-next"),
-                ) {
-                    Text(text = "Siguiente", style = WizardTypography.controlLabel, color = WizardColors.text)
-                }
-            } else {
-                // Mismo hueco que «Siguiente», para que los puntos no se desplacen al llegar a la última página.
-                Spacer(Modifier.width(112.dp))
-            }
+            PagerDots(
+                count = moments.size,
+                current = pagerState.currentPage,
+                onSelect = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
+            )
         }
     }
 }
 
-/** El rótulo del momento en mayúsculas y, a la derecha, «Editar» con 48 dp de área de toque. */
+/** El rótulo del momento en mayúsculas y, a la derecha, la píldora «Editar» con 48 dp de área de toque. */
 @Composable
 private fun ActivationMomentHeader(label: String, block: SetupWizardBlock, onEdit: (() -> Unit)?) {
     Row(
@@ -497,13 +484,25 @@ private fun ActivationMomentHeader(label: String, block: SetupWizardBlock, onEdi
                 .semantics { heading() },
         )
         if (onEdit != null) {
-            TextButton(
-                onClick = onEdit,
+            Row(
                 modifier = Modifier
                     .heightIn(min = WizardSpacing.touchTarget)
+                    .clip(CircleShape)
+                    .background(WizardColors.glassFill, CircleShape)
+                    .border(1.dp, WizardColors.glassBorder, CircleShape)
+                    .clickable(role = Role.Button, onClick = onEdit)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .testTag("setup-activation-edit-${block.name}")
                     .semantics { contentDescription = "Editar $label" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                Icon(
+                    imageVector = Icons.Filled.Edit,
+                    contentDescription = null,
+                    tint = WizardColors.textMuted,
+                    modifier = Modifier.size(16.dp),
+                )
                 Text(text = "Editar", style = WizardTypography.controlLabel, color = WizardColors.text)
             }
         }
@@ -1054,51 +1053,24 @@ internal fun ActivationButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    Box(
-        modifier = modifier
-            // Con letra grande y en pantallas estrechas la etiqueta ocupa dos líneas: la píldora crece, nunca corta el texto.
-            .heightIn(min = WizardSpacing.ctaHeight)
-            .clip(CircleShape)
-            .then(
-                if (enabled) {
-                    Modifier.background(WizardColors.cta)
-                } else {
-                    Modifier
-                        .background(WizardColors.ctaDisabled)
-                        .border(1.dp, WizardColors.glassBorder, CircleShape)
-                },
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .testTag("setup-continue")
-            .semantics {
-                contentDescription = ACTIVATE_LABEL
-                if (busy) stateDescription = "Activando"
-            },
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (busy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = WizardColors.ctaContent,
-                strokeWidth = 2.5.dp,
-            )
-        } else {
-            Text(
-                text = ACTIVATE_LABEL,
-                style = WizardTypography.cta,
-                color = if (enabled) WizardColors.ctaContent else WizardColors.ctaDisabledContent,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                modifier = Modifier.padding(horizontal = 18.dp),
-            )
-        }
+        Text(
+            text = ACTIVATE_LABEL,
+            style = WizardTypography.note,
+            color = if (enabled) WizardColors.textMuted else WizardColors.textFaint,
+            textAlign = TextAlign.Center,
+        )
+        WizardCheckButton(
+            enabled = enabled,
+            busy = busy,
+            label = ACTIVATE_LABEL,
+            onClick = onClick,
+            testTag = "setup-continue",
+        )
     }
 }
 

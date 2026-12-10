@@ -76,7 +76,6 @@ import com.example.kpkn.domain.training.HomeSessionResolver.allWeekLocations
 import com.example.kpkn.screens.onboarding.design.WizardDarkSystemBars
 import com.example.kpkn.screens.onboarding.design.entreno.MarksMath
 import com.example.kpkn.screens.onboarding.design.entreno.plan.cover.coverIdentityForProgram
-import com.example.kpkn.screens.programdetail.design.ProgramDecisionsSheet
 import com.example.kpkn.screens.programdetail.design.WeeklyCheckinSheet
 import com.example.kpkn.screens.programdetail.design.ProgramPlanningVolumeTargetSheet
 import com.example.kpkn.screens.programdetail.design.PlanningRangeProposalsSheet
@@ -139,11 +138,9 @@ import com.example.kpkn.screens.programdetail.design.weekDateRange
 import com.example.kpkn.screens.programdetail.design.weekNavigatorSubtitle
 import com.example.kpkn.screens.programdetail.design.weekNavigatorTitle
 import com.example.kpkn.screens.programdetail.design.weekSheetSubtitle
-import com.example.kpkn.screens.programdetail.design.progress.ProgressLiftsModule
 import com.example.kpkn.screens.programdetail.design.progress.ProgressScope
 import com.example.kpkn.screens.programdetail.design.progress.ProgressScopeChips
 import com.example.kpkn.screens.programdetail.design.progress.ProgramRangesSheet
-import com.example.kpkn.screens.programdetail.design.progress.ProgramMonthlySummariesModule
 import com.example.kpkn.screens.monthsummary.MonthlySummaryScreen
 import com.example.kpkn.screens.monthsummary.summaryKey
 import com.example.kpkn.screens.monthsummary.summaryMonths
@@ -154,19 +151,19 @@ import com.example.kpkn.ui.components.KpknPortal
 import java.time.YearMonth
 import com.example.kpkn.screens.programdetail.design.progress.rangesOriginOf
 import com.example.kpkn.screens.programdetail.design.progress.ProgressSummaryModule
-import com.example.kpkn.screens.programdetail.design.progress.ProgressWorkModule
+import com.example.kpkn.screens.programdetail.design.progress.ProgramWeeklyEvolutionModule
+import com.example.kpkn.screens.programdetail.design.progress.ProgramKeyLiftsModule
+import com.example.kpkn.screens.programdetail.design.progress.ProgramDiscomfortBanner
+import com.example.kpkn.screens.programdetail.design.progress.ProgramProgressArchiveModule
 import com.example.kpkn.screens.programdetail.design.progress.buildProgramProgress
 import com.example.kpkn.screens.programdetail.design.progress.ProgramAllLiftsSheet
 import com.example.kpkn.screens.programdetail.design.progress.ProgramLiftDetailSheet
-import com.example.kpkn.screens.programdetail.design.progress.ProgressAdherenceModule
-import com.example.kpkn.screens.programdetail.design.progress.ProgressDecisionsModule
-import com.example.kpkn.screens.programdetail.design.progress.ProgressDiscomfortModule
-import com.example.kpkn.screens.programdetail.design.progress.ProgressEffortModule
-import com.example.kpkn.screens.programdetail.design.progress.ProgressTotalsModule
 import com.example.kpkn.screens.programdetail.design.progress.RangesOrigin
-import com.example.kpkn.screens.programdetail.design.progress.progressDecisionRows
 import com.example.kpkn.screens.programdetail.design.progress.progressWeeksOf
 import com.example.kpkn.screens.progress.LocalExerciseProgressOpener
+import com.example.kpkn.screens.progress.LocalProgramFourWeeksOpener
+import com.example.kpkn.screens.progress.design.charts.EffortDisplayScale
+import com.example.kpkn.screens.progress.design.charts.opposite
 import androidx.compose.ui.geometry.Rect
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -227,7 +224,7 @@ fun ProgramDetailScreen(
         if (openCatalogRequested) { viewModel.consumeOpenCatalogRequest(); onOpenCatalog() }
     }
     var showWeeklyCheckin by remember(pendingWeeklyCheckin) { mutableStateOf(false) }
-    var showDecisions by rememberSaveable { mutableStateOf(false) }
+    var fichaExercise by remember { mutableStateOf<com.example.kpkn.data.models.Exercise?>(null) }
     val uiState by viewModel.uiState.collectAsState()
     val isActive by viewModel.isActiveProgram.collectAsState()
     val isPaused by viewModel.isPausedProgram.collectAsState()
@@ -806,6 +803,7 @@ fun ProgramDetailScreen(
                         onOpenSplitPage = { showSplitPage = true },
                         onOpenHighEnergyDay = { showHighEnergyDaySheet = true },
                         onOpenCycleSheet = { showCycleSheet = true },
+                        onOpenExerciseFicha = { fichaExercise = it },
                         copiedWeekState = copiedWeekState,
                         exerciseTmSheetState = exerciseTmSheetState,
                     )
@@ -1079,8 +1077,21 @@ fun ProgramDetailScreen(
                 pendingBlockReview?.let { viewModel.keepBlockPlan(it) }
             })
     }
-    if (showDecisions) {
-        ProgramDecisionsSheet(decisions = progressReport?.decisions.orEmpty(), onDismiss = { showDecisions = false })
+    fichaExercise?.let { exercise ->
+        val openExerciseProgress = LocalExerciseProgressOpener.current
+        val exerciseKey = remember(exercise) {
+            exercise.catalogConfigurationId?.takeIf { it.isNotBlank() }
+                ?: exercise.exerciseDbId?.takeIf { it.isNotBlank() }
+                ?: exercise.name.trim().lowercase()
+        }
+        com.example.kpkn.screens.sessioneditor.components.SessionExerciseDetailSheet(
+            exercise = exercise,
+            onDismiss = { fichaExercise = null },
+            onShowHistory = {
+                fichaExercise = null
+                openExerciseProgress(exerciseKey)
+            },
+        )
     }
     if (showPending && pendingItems.isNotEmpty()) {
         ProgramPendingSheet(items = pendingItems, onDismiss = { showPending = false })
@@ -1261,18 +1272,10 @@ fun ProgramDetailScreen(
                 )
                 add(
                     ProgramMenuItem(
-                        icon = com.example.kpkn.screens.programdetail.design.MoreMenuSparkIcon,
-                        label = "Decisiones del sistema",
-                        detail = com.example.kpkn.screens.programdetail.design.decisionsMenuDetail(progressReport?.decisions.orEmpty().size),
-                        group = "Registro",
-                        onClick = { showDecisions = true },
-                    ),
-                )
-                add(
-                    ProgramMenuItem(
                         icon = KpknLineIcons.History,
                         label = "Versiones guardadas",
                         detail = "Restaura el plan a un punto anterior",
+                        group = "Registro",
                         onClick = { showVersions = true },
                     ),
                 )
@@ -1486,6 +1489,7 @@ private fun TrainingPanel(
     onOpenSplitPage: () -> Unit = {},
     onOpenHighEnergyDay: () -> Unit = {},
     onOpenCycleSheet: () -> Unit = {},
+    onOpenExerciseFicha: (com.example.kpkn.data.models.Exercise) -> Unit = {},
     copiedWeekState: MutableState<String?> = remember(program.id) { mutableStateOf(null) },
     exerciseTmSheetState: MutableState<Boolean> = remember(program.id) { mutableStateOf(false) },
 ) {
@@ -1813,14 +1817,7 @@ private fun TrainingPanel(
                         selectedWeek = selectedWeekMeta,
                         sessions = displayedSessions,
                         onEditSession = onEditSession,
-                        onSwapExercise = { sessionId,exerciseId ->
-                            viewModel.openExerciseSwap(
-                                sessionId, exerciseId,
-                                viewModel.executionReplacementTarget(sessionId, selectedWeekMeta),
-                            ) {
-                                com.example.kpkn.data.exercises.catalogv2.CatalogV2ProcessCache.getOrLoad(swapContext).catalog
-                            }
-                        },
+                        onOpenExerciseFicha = onOpenExerciseFicha,
                         onAddSession = { dayId -> addSessionOnDay(dayId) },
                         // «+ Sesión» en los descansos solo en la rutina (s-simple); en un programa por bloques se añade abajo o desde el día.
                         addSessionOnRest = isRoutine,
@@ -1986,7 +1983,6 @@ private fun TrainingPanel(
                 // sin tendencia todavía (g-empty), solo el resumen y la fuerza de la parte de progreso.
                 val progLogs by viewModel.programLogs.collectAsState()
                 val isActiveProg by viewModel.isActiveProgram.collectAsState()
-                val progressReport by viewModel.progressReport.collectAsStateWithLifecycle()
                 val hasCreatedSessions = remember(program) {
                     program.macrocycles
                         .flatMap { it.blocks }
@@ -2011,7 +2007,6 @@ private fun TrainingPanel(
                         today = today,
                     )
                 }
-                val decisionRows = remember(progressReport, today) { progressDecisionRows(progressReport?.decisions.orEmpty(), today) }
                 // El volumen cuenta las semanas del mismo alcance: el programa y el bloque, en promedio semanal; la semana, exacta.
                 val volumeWeeks = remember(program, progressScope, selectedBlockId, selectedWeekId) {
                     val ids = progressWeeksOf(program).filter { week ->
@@ -2036,23 +2031,30 @@ private fun TrainingPanel(
                 )
                 var openLiftKey by rememberSaveable(program.id) { mutableStateOf<String?>(null) }
                 var showAllLifts by rememberSaveable(program.id) { mutableStateOf(false) }
-                var showDecisionsSheet by rememberSaveable(program.id) { mutableStateOf(false) }
                 var showRangesSheet by rememberSaveable(program.id) { mutableStateOf(false) }
                 var showCalibrationSheet by rememberSaveable(program.id) { mutableStateOf(false) }
-                var expandExercises by rememberSaveable(program.id) { mutableStateOf(true) }
-                var expandMuscleVolume by rememberSaveable(program.id) { mutableStateOf(true) }
-                var expandMuscleIntensity by rememberSaveable(program.id) { mutableStateOf(true) }
-                var expandWorkAndTonnage by rememberSaveable(program.id) { mutableStateOf(!progressUi.early) }
-                var expandAdherence by rememberSaveable(program.id) { mutableStateOf(!progressUi.early) }
-                var expandEffortAndDiscomfort by rememberSaveable(program.id) { mutableStateOf(progressUi.discomforts != null || !progressUi.early) }
-                var expandDecisionsAndMonthly by rememberSaveable(program.id) { mutableStateOf(false) }
+                var effortScale by rememberSaveable(program.id) { mutableStateOf(EffortDisplayScale.RIR) }
                 val progressContext = LocalContext.current.applicationContext
                 val openExerciseProgress = LocalExerciseProgressOpener.current
-                val openFourWeeks = com.example.kpkn.screens.progress.LocalMuscleVolumePanelOpener.current
+                val openFourWeeks = LocalProgramFourWeeksOpener.current
                 val summaryMonthList = remember(progLogs, program.id) { summaryMonths(progLogs, program.id, java.time.LocalDate.now()) }
                 var openSummaryMonth by rememberSaveable(program.id) { mutableStateOf<String?>(null) }
                 var shareSummary by remember { mutableStateOf(false) }
                 val summaryContext = LocalContext.current
+                val intensityScopedLogs = remember(progLogs, volumeWeeks, progressScope) {
+                    if (progressScope == ProgressScope.PROGRAM) {
+                        progLogs
+                    } else {
+                        val allowedWeekIds = volumeWeeks.mapTo(HashSet()) { it.id }
+                        progLogs.filter { log ->
+                            log.weekId in allowedWeekIds ||
+                                allowedWeekIds.any { wid -> log.weekInstanceId?.endsWith("_$wid") == true }
+                        }
+                    }
+                }
+                val muscleIntensitySummary = remember(intensityScopedLogs) {
+                    com.example.kpkn.domain.training.insights.MuscleIntensityAccounting.computeForLogs(intensityScopedLogs)
+                }
                 Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
                     ProgressScopeChips(
                         selected = progressScope,
@@ -2062,272 +2064,87 @@ private fun TrainingPanel(
                         onSelect = { progressScope = it },
                     )
                     Spacer(Modifier.height(12.dp))
-                    ProgressSummaryModule(progressUi)
-                    Spacer(Modifier.height(10.dp))
-                    com.example.kpkn.screens.programdetail.design.progress.ProgramFourWeeksQuickLink(
-                        onClick = { openFourWeeks?.invoke(program.id) },
+
+                    // 1. Pulso del Programa (módulo plano sin cajas anidadas)
+                    ProgressSummaryModule(
+                        ui = progressUi,
+                        effortScale = effortScale,
+                        onToggleEffortScale = { effortScale = effortScale.opposite() },
                     )
                     Spacer(Modifier.height(12.dp))
 
-                    // 1. Progreso por ejercicio (siempre visible, desplegable)
-                    val exercisesSummaryLabel = when {
-                        progressUi.allLiftsCount > 0 && progressUi.programExercises.size > progressUi.allLiftsCount ->
-                            "${progressUi.allLiftsCount} con registro · ${progressUi.programExercises.size} en el plan"
-                        progressUi.allLiftsCount > 0 ->
-                            "${progressUi.allLiftsCount} ${if (progressUi.allLiftsCount == 1) "ejercicio" else "ejercicios"}"
-                        progressUi.programExercises.isNotEmpty() ->
-                            "${progressUi.programExercises.size} planificados"
-                        else -> "Ver progreso"
-                    }
-                    com.example.kpkn.screens.programdetail.design.progress.ProgramCollapsibleModule(
-                        title = "Progreso por ejercicio · e1RM",
-                        summary = exercisesSummaryLabel,
-                        expanded = expandExercises,
-                        onToggle = { expandExercises = !expandExercises },
-                    ) {
-                        com.example.kpkn.screens.programdetail.design.progress.ProgramExercisesProgressBody(
-                            loggedRows = progressUi.lifts,
-                            allExercises = progressUi.programExercises,
-                            early = progressUi.early,
-                            onOpenLiftSheet = { openLiftKey = it.key },
-                            onSeeAllLiftsSheet = { showAllLifts = true },
-                            onOpenDedicatedProgress = { key -> openExerciseProgress(key) },
+                    // 2. Evolución semanal (Series | Tonelaje | Esfuerzo RIR/RPE)
+                    if (progressUi.weeklyEvolution.isNotEmpty() && progressScope != ProgressScope.WEEK) {
+                        ProgramWeeklyEvolutionModule(
+                            ui = progressUi,
+                            effortScale = effortScale,
+                            onEffortScaleChange = { effortScale = it },
                         )
+                        Spacer(Modifier.height(12.dp))
+                    } else if (progressUi.weekNote != null) {
+                        com.example.kpkn.screens.programdetail.design.structure.StructureModule {
+                            Text(
+                                text = progressUi.weekNote,
+                                style = com.example.kpkn.screens.programdetail.design.structure.StructureCaptionStyle,
+                                color = com.example.kpkn.screens.programdetail.design.structure.StructureMuted,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
                     }
+
+                    // 3. Fuerza · Ejercicios clave
+                    ProgramKeyLiftsModule(
+                        loggedRows = progressUi.lifts,
+                        totalExercisesCount = progressUi.allLiftsCount,
+                        early = progressUi.early,
+                        onOpenLiftSheet = { openLiftKey = it.key },
+                        onOpenHub = { openExerciseProgress(null) },
+                    )
                     Spacer(Modifier.height(12.dp))
 
-                    // 2. Series por músculo (desplegable)
-                    val volumeSummaryLabel = "${progressUi.kpis.setsDone}/${progressUi.kpis.setsPlanned} series"
-                    com.example.kpkn.screens.programdetail.design.progress.ProgramCollapsibleModule(
-                        title = "Volumen y series por músculo",
-                        summary = volumeSummaryLabel,
-                        expanded = expandMuscleVolume,
-                        onToggle = { expandMuscleVolume = !expandMuscleVolume },
-                    ) {
-                        VolumeView(
-                            program = program,
-                            weeks = volumeWeeks,
-                            averageByWeek = progressScope != ProgressScope.WEEK,
-                            isProgramActive = isActiveProg,
-                            hasCreatedSessions = hasCreatedSessions,
-                            onActivateProgram = { viewModel.activateOrResume() },
-                            onGoCreateSession = {
-                                val firstBlock = program.macrocycles.firstOrNull()?.blocks?.firstOrNull()
-                                val firstWeek = firstBlock?.mesocycles?.firstOrNull()?.weeks?.firstOrNull()
-                                if (firstBlock != null && firstWeek != null) {
-                                    viewModel.selectBlock(firstBlock.id)
-                                    viewModel.selectWeek(firstWeek.id)
-                                    viewModel.setStructureSubTab(StructureSubTab.SEMANA)
-                                } else {
-                                    viewModel.setStructureSubTab(StructureSubTab.MACROCICLO)
-                                }
-                            },
-                            programLogs = progLogs,
-                            rangesOrigin = rangesOrigin,
-                            onOpenRanges = { showRangesSheet = true },
-                        )
-                    }
-                    Spacer(Modifier.height(12.dp))
-
-                    // 2b. Intensidad media ponderada por músculo y factores limitantes
-                    val intensityScopedLogs = remember(progLogs, volumeWeeks, progressScope) {
-                        if (progressScope == ProgressScope.PROGRAM) {
-                            progLogs
-                        } else {
-                            val allowedWeekIds = volumeWeeks.mapTo(HashSet()) { it.id }
-                            progLogs.filter { log ->
-                                log.weekId in allowedWeekIds ||
-                                    allowedWeekIds.any { wid -> log.weekInstanceId?.endsWith("_$wid") == true }
-                            }
-                        }
-                    }
-                    val muscleIntensitySummary = remember(intensityScopedLogs) {
-                        com.example.kpkn.domain.training.insights.MuscleIntensityAccounting.computeForLogs(intensityScopedLogs)
-                    }
-                    val intensitySummaryText = when {
-                        muscleIntensitySummary.top3Muscles.isNotEmpty() -> {
-                            val top = muscleIntensitySummary.top3Muscles.first()
-                            "Top: ${top.muscleName} · RPE ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(top.weightedRpeMean)}"
-                        }
-                        muscleIntensitySummary.limitingFactorTallies.isNotEmpty() ->
-                            "${muscleIntensitySummary.limitingFactorTallies.size} limitantes"
-                        else -> "RIR global · sin registros"
-                    }
-                    com.example.kpkn.screens.programdetail.design.progress.ProgramCollapsibleModule(
-                        title = "Intensidad por músculo y limitantes",
-                        summary = intensitySummaryText,
-                        expanded = expandMuscleIntensity,
-                        onToggle = { expandMuscleIntensity = !expandMuscleIntensity },
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (muscleIntensitySummary.top3Muscles.isNotEmpty()) {
-                                Text(
-                                    "TOP 3 MAYOR INTENSIDAD MEDIA",
-                                    style = com.example.kpkn.ui.design.KpknType.eyebrow,
-                                    color = WizardColors.textMuted,
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    muscleIntensitySummary.top3Muscles.forEachIndexed { idx, row ->
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                "#${idx + 1} ${row.muscleName}",
-                                                style = com.example.kpkn.ui.design.KpknType.caption,
-                                                color = WizardColors.textMuted,
-                                                maxLines = 1,
-                                            )
-                                            Text(
-                                                "RPE ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRpeMean)}",
-                                                style = com.example.kpkn.ui.design.KpknType.bodyStrong,
-                                                color = WizardColors.text,
-                                            )
-                                            Text(
-                                                "RIR ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRirMean)}" +
-                                                    if (row.failureSetCount > 0) " · Fallo ×${row.failureSetCount}" else "",
-                                                style = com.example.kpkn.ui.design.KpknType.caption,
-                                                color = WizardColors.textMuted,
-                                            )
-                                        }
-                                    }
-                                }
+                    // 4. Anatomía y Estímulo (Volumen | Intensidad + Mapa corporal)
+                    VolumeView(
+                        program = program,
+                        weeks = volumeWeeks,
+                        averageByWeek = progressScope != ProgressScope.WEEK,
+                        isProgramActive = isActiveProg,
+                        hasCreatedSessions = hasCreatedSessions,
+                        onActivateProgram = { viewModel.activateOrResume() },
+                        onGoCreateSession = {
+                            val firstBlock = program.macrocycles.firstOrNull()?.blocks?.firstOrNull()
+                            val firstWeek = firstBlock?.mesocycles?.firstOrNull()?.weeks?.firstOrNull()
+                            if (firstBlock != null && firstWeek != null) {
+                                viewModel.selectBlock(firstBlock.id)
+                                viewModel.selectWeek(firstWeek.id)
+                                viewModel.setStructureSubTab(StructureSubTab.SEMANA)
                             } else {
-                                Text(
-                                    "Registra RIR, RPE o Fallo en tus series para ver la intensidad ponderada por músculo.",
-                                    style = com.example.kpkn.ui.design.KpknType.caption,
-                                    color = WizardColors.textMuted,
-                                )
+                                viewModel.setStructureSubTab(StructureSubTab.MACROCICLO)
                             }
-                            if (muscleIntensitySummary.limitingFactorTallies.isNotEmpty()) {
-                                Text(
-                                    "CUELLOS DE BOTELLA RECURRENTES",
-                                    style = com.example.kpkn.ui.design.KpknType.eyebrow,
-                                    color = WizardColors.textMuted,
-                                )
-                                @OptIn(ExperimentalLayoutApi::class)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    muscleIntensitySummary.limitingFactorTallies.take(6).forEach { tally ->
-                                        val note = if (tally.linkedMuscleNames.isNotEmpty()) " → ${tally.linkedMuscleNames.joinToString(", ")}" else ""
-                                        com.example.kpkn.ui.design.KpknChip(
-                                            text = "${tally.label} (×${tally.count})$note",
-                                            selected = tally.autoLinkedCoreCount > 0,
-                                            onClick = {},
-                                        )
-                                    }
-                                }
-                            }
-                            openFourWeeks?.let { opener ->
-                                com.example.kpkn.ui.design.KpknChip(
-                                    text = "Ver mapa de calor completo",
-                                    selected = false,
-                                    onClick = { opener(program.id) },
-                                )
-                            }
-                        }
-                    }
+                        },
+                        programLogs = progLogs,
+                        rangesOrigin = rangesOrigin,
+                        onOpenRanges = { showRangesSheet = true },
+                        intensitySummary = muscleIntensitySummary,
+                        effortScale = effortScale,
+                        onEffortScaleChange = { effortScale = it },
+                    )
                     Spacer(Modifier.height(12.dp))
 
-                    // 3. Trabajo y tonelaje semanal (desplegable)
-                    if (progressUi.weeks.isNotEmpty() || progressUi.totals.sessions > 0) {
-                        val tonnageSummary = "${com.example.kpkn.screens.onboarding.design.formatDecimalEs(progressUi.kpis.tonnageKg / 1000.0, 1)} t · ${progressUi.kpis.setsDone}/${progressUi.kpis.setsPlanned} series"
-                        com.example.kpkn.screens.programdetail.design.progress.ProgramCollapsibleModule(
-                            title = "Trabajo y tonelaje semanal",
-                            summary = tonnageSummary,
-                            expanded = expandWorkAndTonnage,
-                            onToggle = { expandWorkAndTonnage = !expandWorkAndTonnage },
-                        ) {
-                            if (progressUi.weeks.isNotEmpty()) {
-                                ProgressWorkModule(
-                                    weeks = progressUi.weeks,
-                                    setsDone = progressUi.kpis.setsDone,
-                                    setsPlanned = progressUi.kpis.setsPlanned,
-                                    note = progressUi.weekNote,
-                                )
-                            }
-                            if (progressUi.weeks.isNotEmpty() && progressUi.totals.sessions > 0) {
-                                Spacer(Modifier.height(12.dp))
-                            }
-                            if (progressUi.totals.sessions > 0) {
-                                ProgressTotalsModule(progressUi.totals)
-                            }
-                        }
+                    // 5. Señal condicional de molestias
+                    progressUi.discomforts?.let { discomforts ->
+                        ProgramDiscomfortBanner(discomforts = discomforts)
                         Spacer(Modifier.height(12.dp))
                     }
 
-                    // 4. Cumplimiento y consistencia (desplegable)
-                    progressUi.adherence?.let { adherence ->
-                        val adherenceSummary = progressUi.kpis.compliancePct?.let { "$it %" }
-                            ?: "${progressUi.kpis.sessionsDone}/${progressUi.kpis.sessionsPlanned} sesiones"
-                        com.example.kpkn.screens.programdetail.design.progress.ProgramCollapsibleModule(
-                            title = "Cumplimiento y consistencia",
-                            summary = adherenceSummary,
-                            expanded = expandAdherence,
-                            onToggle = { expandAdherence = !expandAdherence },
-                        ) {
-                            ProgressAdherenceModule(adherence)
-                        }
-                        Spacer(Modifier.height(12.dp))
-                    }
-
-                    // 5. Esfuerzo (RIR/RPE) y molestias (desplegable)
-                    if (progressUi.effort != null || progressUi.discomforts != null) {
-                        val effortSummary = buildList {
-                            if (progressUi.effort != null) add("RIR semanal")
-                            if (progressUi.discomforts != null) add("Molestias registradas")
-                        }.joinToString(" · ")
-                        com.example.kpkn.screens.programdetail.design.progress.ProgramCollapsibleModule(
-                            title = "Esfuerzo y molestias",
-                            summary = effortSummary,
-                            expanded = expandEffortAndDiscomfort,
-                            onToggle = { expandEffortAndDiscomfort = !expandEffortAndDiscomfort },
-                        ) {
-                            progressUi.effort?.let {
-                                ProgressEffortModule(it)
-                            }
-                            if (progressUi.effort != null && progressUi.discomforts != null) {
-                                Spacer(Modifier.height(12.dp))
-                            }
-                            progressUi.discomforts?.let {
-                                ProgressDiscomfortModule(it)
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                    }
-
-                    // 6. Decisiones del programa y resúmenes mensuales (desplegable)
-                    if (decisionRows.isNotEmpty() || summaryMonthList.isNotEmpty()) {
-                        val historySummary = buildList {
-                            if (decisionRows.isNotEmpty()) add("${decisionRows.size} decisiones")
-                            if (summaryMonthList.isNotEmpty()) add("${summaryMonthList.size} meses")
-                        }.joinToString(" · ")
-                        com.example.kpkn.screens.programdetail.design.progress.ProgramCollapsibleModule(
-                            title = "Decisiones y resúmenes mensuales",
-                            summary = historySummary,
-                            expanded = expandDecisionsAndMonthly,
-                            onToggle = { expandDecisionsAndMonthly = !expandDecisionsAndMonthly },
-                        ) {
-                            if (decisionRows.isNotEmpty()) {
-                                ProgressDecisionsModule(rows = decisionRows, onSeeAll = { showDecisionsSheet = true })
-                            }
-                            if (decisionRows.isNotEmpty() && summaryMonthList.isNotEmpty()) {
-                                Spacer(Modifier.height(12.dp))
-                            }
-                            if (summaryMonthList.isNotEmpty()) {
-                                ProgramMonthlySummariesModule(
-                                    months = summaryMonthList,
-                                    onOpen = { month ->
-                                        monthlySummaryStore(summaryContext).markSeen(summaryKey(program.id, month))
-                                        openSummaryMonth = month.toString()
-                                    },
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                    }
+                    // 6. Archivo del programa (4 semanas, Resúmenes mensuales)
+                    ProgramProgressArchiveModule(
+                        onOpenFourWeeks = openFourWeeks?.let { open -> { open(program.id) } },
+                        months = summaryMonthList,
+                        onOpenMonth = { month ->
+                            monthlySummaryStore(summaryContext).markSeen(summaryKey(program.id, month))
+                            openSummaryMonth = month.toString()
+                        },
+                    )
 
                     openSummaryMonth?.let { monthText ->
                         val month = remember(monthText) { YearMonth.parse(monthText) }
@@ -2381,9 +2198,6 @@ private fun TrainingPanel(
                         },
                         onDismiss = { showAllLifts = false },
                     )
-                }
-                if (showDecisionsSheet) {
-                    ProgramDecisionsSheet(decisions = progressReport?.decisions.orEmpty(), onDismiss = { showDecisionsSheet = false })
                 }
                 // Rangos: la fila del volumen abre su hoja; «Revisar mis respuestas» abre la hoja de las mismas preguntas del asistente.
                 if (showRangesSheet) {

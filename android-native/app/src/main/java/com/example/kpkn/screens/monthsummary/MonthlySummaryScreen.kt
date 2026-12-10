@@ -305,11 +305,12 @@ private fun TapZone(modifier: Modifier, label: String, onTap: () -> Unit) {
 /** Arte de la portada de las diapositivas que lo llevan; null si no lo llevan. */
 private fun coverOf(kind: MonthSlideKind): LineCoverSpec? = when (kind) {
     MonthSlideKind.COVER -> LineCoverSpec(LineCoverStyle.RELIEVE, LineCoverBackground.CARBON, seed = 5)
+    MonthSlideKind.CONSISTENCY -> LineCoverSpec(LineCoverStyle.ECO, LineCoverBackground.CARBON, seed = 6)
     MonthSlideKind.WORK -> LineCoverSpec(LineCoverStyle.ONDAS, LineCoverBackground.CARBON, seed = 2)
     MonthSlideKind.STRENGTH -> LineCoverSpec(LineCoverStyle.PERFIL, LineCoverBackground.GRAFITO, seed = 3)
     MonthSlideKind.BEST_MARK -> LineCoverSpec(LineCoverStyle.ORBITAS, LineCoverBackground.NOCHE, seed = 4)
     MonthSlideKind.EFFORT -> LineCoverSpec(LineCoverStyle.CAMPO, LineCoverBackground.GRAFITO, seed = 7)
-    MonthSlideKind.CONSISTENCY, MonthSlideKind.MUSCLES, MonthSlideKind.SHARE -> null
+    MonthSlideKind.MUSCLES, MonthSlideKind.SHARE -> null
 }
 
 /**
@@ -363,7 +364,7 @@ private fun SlideFace(
                 }
             }
             SlideExtra(
-                kind = slide.kind,
+                slide = slide,
                 report = report,
                 programName = programName,
                 reduced = reduced,
@@ -382,23 +383,104 @@ private fun SlideFace(
 /** Lo propio de cada tipo de diapositiva, entre la cifra o el titular y el cuerpo. */
 @Composable
 private fun SlideExtra(
-    kind: MonthSlideKind,
+    slide: MonthSlide,
     report: MonthlyReport,
     programName: String?,
     reduced: Boolean,
     onShare: () -> Unit,
     onOpenProgress: (() -> Unit)?,
 ) {
-    when (kind) {
+    when (slide.kind) {
         MonthSlideKind.CONSISTENCY -> MonthCalendar(report = report, reduced = reduced)
         MonthSlideKind.STRENGTH -> Entering(delayMillis = EXTRA_DELAY_MILLIS, reduced = reduced) {
             LiftRows(gains = report.gains, reduced = reduced)
         }
         MonthSlideKind.MUSCLES -> MuscleRadial(muscles = report.muscles, reduced = reduced)
+        MonthSlideKind.EFFORT -> slide.effortRpeMean?.let { rpeMean ->
+            Entering(delayMillis = EXTRA_DELAY_MILLIS, reduced = reduced) {
+                EffortRpeGauge(rpeMean = rpeMean, plannedRpe = slide.effortPlannedRpe)
+            }
+        }
         MonthSlideKind.SHARE -> Entering(delayMillis = EXTRA_DELAY_MILLIS, reduced = reduced) {
             SharePanel(report = report, programName = programName, onShare = onShare, onOpenProgress = onOpenProgress)
         }
         else -> Unit
+    }
+}
+
+@Composable
+private fun EffortRpeGauge(
+    rpeMean: Double,
+    plannedRpe: Double?,
+) {
+    val fraction = ((rpeMean - 1.0) / 9.0).toFloat().coerceIn(0f, 1f)
+    val plannedFraction = plannedRpe?.let { ((it - 1.0) / 9.0).toFloat().coerceIn(0f, 1f) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .semantics { contentDescription = "Escala de esfuerzo RPE de 1 a 10" },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(18.dp),
+        ) {
+            val trackY = size.height / 2f
+            val trackH = 4.dp.toPx()
+            val radius = trackH / 2f
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.12f),
+                topLeft = Offset(0f, trackY - radius),
+                size = Size(size.width, trackH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+            )
+            val fillWidth = (size.width * fraction).coerceAtLeast(trackH)
+            drawRoundRect(
+                color = SymbolPalette.musculo,
+                topLeft = Offset(0f, trackY - radius),
+                size = Size(fillWidth, trackH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius),
+            )
+            listOf(6, 7, 8, 9, 10).forEach { tick ->
+                val tickX = size.width * ((tick - 1f) / 9f)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.28f),
+                    start = Offset(tickX, trackY - 5.dp.toPx()),
+                    end = Offset(tickX, trackY + 5.dp.toPx()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+            plannedFraction?.let { pf ->
+                val px = size.width * pf
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.65f),
+                    radius = 5.dp.toPx(),
+                    center = Offset(px, trackY),
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+            }
+            val markerX = size.width * fraction
+            drawCircle(
+                color = Color.Black,
+                radius = 6.5.dp.toPx(),
+                center = Offset(markerX, trackY),
+            )
+            drawCircle(
+                color = SymbolPalette.musculo,
+                radius = 4.5.dp.toPx(),
+                center = Offset(markerX, trackY),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("RPE 1", style = KpknType.caption, color = WizardColors.textMuted)
+            Text("6 · 7 · 8 · 9", style = KpknType.caption, color = WizardColors.textMuted)
+            Text("10", style = KpknType.caption, color = WizardColors.textMuted)
+        }
     }
 }
 

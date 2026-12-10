@@ -85,4 +85,32 @@ class PlateIdentityPolicyTest {
         assertTrue(PlatePublicationPolicy.canUsePlate(roundTrip))
     }
 
+    @Test fun autoVerifiedConsensusTracksRelativelyInFullWhileKeepingAbsoluteMetricsLockedUntilConfirmed() {
+        val truth = SyntheticLifter.generate(SynthConfig(SynthMovement.BENCH, noise = SynthNoise.NONE,
+            script = listOf(SynthSegment.Idle(2.0)) + List(3) { SynthSegment.Rep(1.5, 0.5, 1.5, 0.5) } + SynthSegment.Idle(2.0)))
+        val prepared = TrackPreparation.prepare(truth.track)
+        val profile = RepTestSupport.profile(AnalysisProfileId.BENCH, plate = true)
+        val base = RepTestSupport.plateFromWrist(truth, PoseLandmark.LEFT_WRIST)
+        val autoVerified = base.copy(
+            plateDiameterMm = null,
+            seed = checkNotNull(base.seed).copy(userConfirmed = false, autoVerified = true),
+        )
+        assertTrue(PlatePublicationPolicy.canUseForRelativeTracking(autoVerified))
+        assertFalse(PlatePublicationPolicy.canUsePlate(autoVerified))
+
+        val built = CountSeriesBuilder.build(prepared, autoVerified, profile) as CountSeriesResult.Ok
+        assertEquals(CountSeriesBuilder.SOURCE_PLATE, built.series.source)
+
+        val roundTrip = checkNotNull(BarTrackCodec.decode(BarTrackCodec.encode(autoVerified)))
+        assertTrue(checkNotNull(roundTrip.seed).autoVerified)
+        assertFalse(checkNotNull(roundTrip.seed).userConfirmed)
+        assertTrue(PlatePublicationPolicy.canUseForRelativeTracking(roundTrip))
+        assertFalse(PlatePublicationPolicy.canUsePlate(roundTrip))
+
+        val report = TechniqueAnalysisEngine.analyze(TechniqueAnalysisInput(truth.track, roundTrip, profile, null, null, emptySet()))
+        assertEquals(3, report.repCount)
+        assertTrue(report.velocityUnit != com.example.kpkn.domain.biomechanics.metrics.VelocityUnit.MPS)
+        assertEquals(null, report.romVerticalMeanCm)
+    }
+
 }

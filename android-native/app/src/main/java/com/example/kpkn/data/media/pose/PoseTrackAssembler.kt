@@ -35,6 +35,7 @@ class PoseTrackAssembler(
     private val gravityRollDeg: Float? = null,
     private val gravityPitchDeg: Float? = null,
     private val fallbackFps: Float? = null,
+    private val initialAthleteAnchor: Vec2? = null,
 ) {
     init {
         require(frameWidth > 0 && frameHeight > 0) { "Fotograma de ${frameWidth}x$frameHeight" }
@@ -76,23 +77,24 @@ class PoseTrackAssembler(
         }
         if (frames.isEmpty()) firstTUs = tUs
         lastTUs = tUs
-        if (poses.size >= 2) multiFrames++
         if (poses.isEmpty()) {
             frames.add(PoseFrameV2.of(tUs, 0, null, null))
             return
         }
         val candidates = ArrayList<Map<PoseLandmark, LandmarkSample>>(poses.size)
         for (pose in poses) candidates.add(imageMap(pose))
-        // Hasta que pasa el primer segundo no hay atleta fijado: manda la caja más grande.
+        // Hasta que pasa el primer segundo (sin toque explícito del usuario) manda el criterio inicial o la caja más grande.
         val previous = if (tUs - firstTUs >= LOCK_IN_US) previousCenter else null
-        val index = AthleteSelector.select(candidates, frameWidth, frameHeight, previous)
+        val index = AthleteSelector.select(candidates, frameWidth, frameHeight, previous, initialAthleteAnchor)
         val chosen = if (index >= 0) candidates[index] else null
+        val significantMulti = poses.size >= 2 && (chosen == null || AthleteSelector.hasSignificantSecondPerson(candidates, frameWidth, frameHeight, index))
+        if (significantMulti) multiFrames++
         if (chosen == null || chosen.isEmpty()) {
-            frames.add(PoseFrameV2.of(tUs, poses.size, null, null))
+            frames.add(PoseFrameV2.of(tUs, if (significantMulti) poses.size else 1, null, null))
             return
         }
         AthleteSelector.torsoCenter(chosen, frameWidth, frameHeight)?.let { previousCenter = it }
-        frames.add(PoseFrameV2.of(tUs, poses.size, chosen, worldMap(poses[index])))
+        frames.add(PoseFrameV2.of(tUs, if (significantMulti) poses.size else 1, chosen, worldMap(poses[index])))
         posedFrames++
     }
 

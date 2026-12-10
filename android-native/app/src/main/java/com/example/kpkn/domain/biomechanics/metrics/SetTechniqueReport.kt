@@ -20,6 +20,9 @@ enum class VelocityUnit { MPS, BODY_HEIGHTS_PER_S, DEG_PER_S }
 /** De dónde sale la escala en metros: del disco de diámetro conocido, o de ninguna parte. */
 enum class ScaleSource { PLATE, NONE }
 
+/** Procedencia del ángulo de ROM medido: proyección 2D en vista válida o 3D «world» aproximado en oblicuo. */
+enum class RomSource { IMAGE_2D, WORLD_3D_APPROX }
+
 /**
  * Qué se pudo medir en el vídeo (§3.5). La interfaz solo pinta las líneas cuyo dato está aquí: sin dato, no se pinta.
  * SYMMETRY y VELOCITY_MPS, PEAK_VELOCITY (en m/s) y PATH_ABSOLUTE los marca VT3b cuando hay disco calibrado.
@@ -88,6 +91,9 @@ data class RepReport(
     // Añadidos por M4, con valor por defecto (los informes viejos no los traen).
     val zone: PartialZone? = null,
     val amplitude: Double? = null,
+    // Añadidos para ROM vertical de barra (VT-v2).
+    val romVerticalCm: Double? = null,
+    val romVerticalPct: Double? = null,
 )
 
 /**
@@ -194,4 +200,7 @@ data class SetTechniqueReport(
     val fullAmplitude: Double? = null,
     val rangeReference: RangeReferenceUse? = null,
     val partialConfidence: CountConfidence? = null,
+    // Añadidos para procedencia 3D del ROM y ROM vertical medio de barra (VT-v2).
+    val romSource: RomSource? = null,
+    val romVerticalMeanCm: Double? = null,
 )

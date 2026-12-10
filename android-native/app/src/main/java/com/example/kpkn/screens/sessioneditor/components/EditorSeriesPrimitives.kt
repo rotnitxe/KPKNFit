@@ -942,7 +942,7 @@ internal fun EdAnchoredMenu(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(1f)
+                .zIndex(450f)
                 .onGloballyPositioned { origin = it.positionInWindow() },
         ) {
             Box(
@@ -983,11 +983,15 @@ internal fun EdAnchoredMenu(
                     val below = relBottom + gap
                     // Lienzo: `flip = a.b + est > H − 100` (la barra de abajo ocupa 100 px), con el alto estimado de cada menú.
                     val flip = relBottom + estimatedHeight.roundToPx() > constraints.maxHeight - bar
-                    val y = if (!flip) below.roundToInt()
-                    else (relTop - gap - menu.height).roundToInt().coerceAtLeast(edge)
+                    val rawY = if (!flip) below.roundToInt() else (relTop - gap - menu.height).roundToInt()
+                    val y = rawY.coerceIn(edge, max(edge, constraints.maxHeight - edge - menu.height))
                     val originX = (anchor.center.x - start.x - x).coerceIn(20.dp.toPx(), (menu.width - 20.dp.toPx()).coerceAtLeast(20.dp.toPx()))
                     layout(constraints.maxWidth, constraints.maxHeight) {
                         menu.placeWithLayer(IntOffset(x, y)) {
+                            // Hardware Z-order strictly above KpknFloating.SheetElevation (28.dp) without extra native shadow paint.
+                            shadowElevation = 32.dp.toPx()
+                            ambientShadowColor = Color.Transparent
+                            spotShadowColor = Color.Transparent
                             // `.ed-pop`: transform-origin `--ox` `--oy` (arriba si abre debajo, abajo si abre encima) y `--dy` ∓6 dp
                             (if (flip) EdAnimations.PopInUp else EdAnimations.PopInDown).poseAt(popClock.value, popPose, reduced)
                             alpha = popPose.alpha

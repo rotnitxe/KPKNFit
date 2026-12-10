@@ -263,6 +263,7 @@ class WorkoutPersistenceController(
                     mediaSetBindings = state.mediaSetBindings,
                     legacyMediaInvalidatedExerciseIds = state.legacyMediaInvalidatedExerciseIds,
                     variantProgress = state.variantProgress,
+                    pendingStructuralChanges = state.pendingStructuralChanges,
                 )
             }
         }

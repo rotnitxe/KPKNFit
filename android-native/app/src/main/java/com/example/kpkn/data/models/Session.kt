@@ -637,6 +637,21 @@ data class UnilateralTarget(
     val intensityModeOverride: UnilateralIntensityMode? = null,
 )
 
+/** Returns the valid planned range for this unilateral side, falling back to fixed [UnilateralTarget.targetReps]. */
+fun UnilateralTarget.effectiveRepRange(): RepRange? = targetRepsRange
+    ?: targetReps?.takeIf { it > 0 }?.let { RepRange(it, it) }
+
+/** Returns the effective planned range for [side] (`"left"`/`"L"`, `"right"`/`"R"`, or bilateral root). */
+fun ExerciseSet.effectiveRepRangeForSide(side: String?): RepRange? = when (side?.lowercase()) {
+    "left", "l" -> leftTarget?.effectiveRepRange() ?: effectiveRepRange()
+    "right", "r" -> rightTarget?.effectiveRepRange() ?: effectiveRepRange()
+    else -> effectiveRepRange()
+}
+
+/** Returns the effective target rep anchor (range max or fixed reps) for [side]. */
+fun ExerciseSet.effectiveTargetRepsForSide(side: String?): Int? =
+    effectiveRepRangeForSide(side)?.max
+
 @Serializable
 enum class SetPurpose {
     NONE, AMRAP, CALIBRATOR;

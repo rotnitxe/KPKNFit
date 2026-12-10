@@ -22,8 +22,12 @@ import com.example.kpkn.screens.stories.renderWorkoutStoryBitmap
 import com.example.kpkn.screens.stories.workoutStoryFrom
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import com.example.kpkn.data.models.Program
+import com.example.kpkn.data.models.WorkoutLog
 import com.example.kpkn.data.programs.ProgramCoverRepository
 import com.example.kpkn.data.programs.programCoverEntryIdOf
+import com.example.kpkn.domain.time.TrainingDates
+import com.example.kpkn.domain.training.insights.RpeConversion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -79,6 +83,51 @@ internal data class WorkoutStoryData(
                 }
                 ?: lifts.firstOrNull()
             )?.exerciseId
+}
+
+/**
+ * Construye [WorkoutStoryData] directamente desde un [WorkoutLog] guardado para poder
+ * volver a generar o compartir la historia desde Inicio sin entrar a la sesión en vivo.
+ */
+internal fun buildWorkoutStoryDataFromLog(
+    log: WorkoutLog,
+    program: Program?,
+    history: List<WorkoutLog>,
+): WorkoutStoryData {
+    val logEpochMs = TrainingDates.logDateMs(log).takeIf { it > 0L }
+    val today = logEpochMs?.let {
+        java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    } ?: runCatching { LocalDate.parse(log.date.take(10)) }.getOrElse { LocalDate.now() }
+    val filteredHistory = history.filter { it.id != log.id }
+    val lifts = buildFinishLiftProgress(log.completedExercises, filteredHistory, today)
+    val finishRecords = buildFinishRecords(log.completedExercises, filteredHistory)
+    val presentation = FinishPresentationContext(
+        program = program,
+        history = filteredHistory,
+        today = today,
+        weekNumber = log.weekId?.filter { it.isDigit() }?.toIntOrNull(),
+        milestones = log.sessionMilestones,
+        records = finishRecords.count { !it.isInitialReference },
+        sessionId = log.sessionId,
+        programId = log.programId.takeIf { it.isNotBlank() },
+        sessionStartMs = logEpochMs,
+        currentExercises = log.completedExercises,
+    )
+    val volume = if (log.totalVolume > 0.0) log.totalVolume else sessionTonnage(log.completedExercises)
+    val sets = logicalSetCountFromCompleted(log.completedExercises)
+    val sessionRpe = log.sessionEffortRpe ?: RpeConversion.recordedEffort(log.completedExercises).value
+    return WorkoutStoryData(
+        sessionName = log.sessionName.ifBlank { "Entreno" },
+        presentation = presentation,
+        durationMinutes = log.durationMinutes,
+        volume = volume,
+        sets = sets,
+        averageRir = finishAverageRir(log.completedExercises),
+        intensity = "Sin registro",
+        lifts = lifts,
+        sessionRpe = sessionRpe,
+        finishRecords = finishRecords,
+    )
 }
 
 /**

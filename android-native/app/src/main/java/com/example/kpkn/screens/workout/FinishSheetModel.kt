@@ -60,10 +60,10 @@ private enum class FinishRecordMetric(val label: String, val unit: String, val l
 private data class FinishRecordKey(
     val exercise: String,
     val metric: FinishRecordMetric,
-    val mode: LoadModeV2?,
+    val mode: LoadModeV2,
     val unitMode: UnitModeV2?,
-    val context: List<String>,
-    val reps: Int? = null,
+    val tagKey: String,
+    val sideKey: String,
 )
 
 private data class FinishRecordObservation(
@@ -72,6 +72,9 @@ private data class FinishRecordObservation(
     val exerciseName: String,
     val value: Double,
     val reps: Int,
+    val hadEffort: Boolean = false,
+    val rawValue: Double = value,
+    val eligibleForPr: Boolean = true,
 )
 
 private fun finishRecordExerciseKey(exercise: CompletedExercise): String = listOf(
@@ -81,16 +84,29 @@ private fun finishRecordExerciseKey(exercise: CompletedExercise): String = listO
     exercise.performanceProfileId.orEmpty(),
 ).joinToString("|")
 
-private fun finishRecordContext(set: CompletedSet): List<String> = listOf(
-    set.contextKey.orEmpty(),
-    set.recordedPayloadV3?.contextProfileId.orEmpty(),
-    set.homologatedResultV3?.contextKey.orEmpty(),
-    set.setOutcomeV2?.contextKey.orEmpty(),
-    set.setupProfileId.orEmpty(),
-    set.machineBrand.orEmpty(),
-    set.tagId.orEmpty(),
-    set.subTagIds.sorted().joinToString(","),
-    (set.side ?: set.recordedPayloadV3?.side).orEmpty(),
+private fun finishRecordTagKey(set: CompletedSet): String =
+    (set.tagId?.takeIf { it.isNotBlank() } ?: "").trim().lowercase()
+
+private fun finishRecordSideKey(set: CompletedSet): String =
+    ((set.side ?: set.recordedPayloadV3?.side)?.takeIf { it.isNotBlank() } ?: "").trim().lowercase()
+
+private fun finishSetHasRecordedEffort(set: CompletedSet): Boolean =
+    set.isFailure || set.rir != null || set.rpe != null ||
+        set.actualIntensityValue != null ||
+        set.recordedPayloadV3?.actualIntensityValue != null
+
+private fun finishSetRawEstimatedOneRm(set: CompletedSet): Double = StrengthModel.estimate1RM(
+    set.copy(
+        rir = null,
+        rpe = null,
+        actualIntensityMode = null,
+        actualIntensityValue = null,
+        isFailure = false,
+        recordedPayloadV3 = set.recordedPayloadV3?.copy(
+            actualIntensityMode = null,
+            actualIntensityValue = null,
+        ),
+    ),
 )
 
 private fun finishRecordUnit(set: CompletedSet): UnitModeV2 =
@@ -107,15 +123,22 @@ private fun recordObservations(exercise: CompletedExercise, set: CompletedSet): 
     if (set.skipped || set.isWarmup || set.isFailedSet || set.recordedPayloadV3?.skipped == true ||
         set.recordedPayloadV3?.failedSet == true || set.homologatedResultV3?.failedSet == true || set.setOutcomeV2?.failedSet == true
     ) return emptyList()
-    val mode = CompletedSetLoadSemantics.mode(set)
+    val mode = CompletedSetLoadSemantics.mode(set) ?: LoadModeV2.LOAD
     val unit = finishRecordUnit(set)
     val exerciseKey = finishRecordExerciseKey(exercise)
-    val context = finishRecordContext(set)
-    val base = { metric: FinishRecordMetric, reps: Int? ->
-        FinishRecordKey(exerciseKey, metric, mode, unit, context, reps)
+    val tagKey = finishRecordTagKey(set)
+    val sideKey = finishRecordSideKey(set)
+    val base = { metric: FinishRecordMetric ->
+        FinishRecordKey(exerciseKey, metric, mode, unit, tagKey, sideKey)
     }
-    fun observation(metric: FinishRecordMetric, value: Double, reps: Int = set.reps, repsKey: Int? = null) =
-        FinishRecordObservation(base(metric, repsKey), exercise.exerciseId, exercise.exerciseName, value, reps)
+    fun observation(
+        metric: FinishRecordMetric,
+        value: Double,
+        reps: Int = set.reps,
+        hadEffort: Boolean = false,
+        rawValue: Double = value,
+        eligibleForPr: Boolean = true,
+    ) = FinishRecordObservation(base(metric), exercise.exerciseId, exercise.exerciseName, value, reps, hadEffort, rawValue, eligibleForPr)
 
     if (exercise.cardioDetails != null) return buildList {
         set.distanceKm?.takeIf { it.isFinite() && it > 0.0 }?.let { add(observation(FinishRecordMetric.CARDIO_DISTANCE, it)) }
@@ -132,49 +155,96 @@ private fun recordObservations(exercise: CompletedExercise, set: CompletedSet): 
         }
         LoadModeV2.LASTRE -> {
             val load = CompletedSetLoadSemantics.externalLoadKg(set)
-            if (set.reps > 0 && load != null) listOf(observation(FinishRecordMetric.LASTRE, load, repsKey = set.reps)) else emptyList()
+            if (set.reps > 0 && load != null) listOf(observation(FinishRecordMetric.LASTRE, load)) else emptyList()
         }
         LoadModeV2.ASSISTED -> {
             val load = CompletedSetLoadSemantics.assistanceKg(set)
-            if (set.reps > 0 && load != null) listOf(observation(FinishRecordMetric.ASSISTANCE, load, repsKey = set.reps)) else emptyList()
+            if (set.reps > 0 && load != null) listOf(observation(FinishRecordMetric.ASSISTANCE, load)) else emptyList()
         }
-        LoadModeV2.LOAD, null -> {
+        LoadModeV2.LOAD -> {
             val load = CompletedSetLoadSemantics.externalLoadKg(set)
             val e1rm = StrengthModel.estimate1RM(set)
-            if (set.reps > 0 && load != null && load > 0.0 && e1rm.isFinite() && e1rm > 0.0)
-                listOf(observation(FinishRecordMetric.E1RM, e1rm))
-            else emptyList()
+            if (set.reps > 0 && load != null && load > 0.0 && e1rm.isFinite() && e1rm > 0.0) {
+                val raw = finishSetRawEstimatedOneRm(set).takeIf { it.isFinite() && it > 0.0 } ?: e1rm
+                val actualRir = finishActualRir(set)
+                val eligible = set.reps in 1..15 && (actualRir == null || actualRir <= 3.0)
+                listOf(
+                    observation(
+                        metric = FinishRecordMetric.E1RM,
+                        value = e1rm,
+                        hadEffort = finishSetHasRecordedEffort(set),
+                        rawValue = raw,
+                        eligibleForPr = eligible,
+                    ),
+                )
+            } else emptyList()
         }
     }
 }
 
-/** Builds current marks from the corrected sets and compares them with the best exact historical match. */
+/** Builds current marks from the corrected sets and compares them with the best comparable historical match. */
 internal fun buildFinishRecords(
     completedExercises: List<CompletedExercise>,
     history: List<WorkoutLog>,
 ): List<FinishRecord> {
     val current = completedExercises.flatMap { exercise -> exercise.sets.flatMap { recordObservations(exercise, it) } }
+        .filter { it.eligibleForPr }
         .groupBy { it.key }
         .mapNotNull { (_, rows) ->
-            val first = rows.first()
-            val metric = first.key.metric
-            val best = if (metric.lowerIsBetter) rows.minByOrNull { it.value } else rows.maxByOrNull { it.value }
-            best
+            val metric = rows.first().key.metric
+            when (metric) {
+                FinishRecordMetric.ASSISTANCE -> rows.minWithOrNull(compareBy<FinishRecordObservation> { it.value }.thenByDescending { it.reps })
+                FinishRecordMetric.LASTRE -> rows.maxWithOrNull(compareBy<FinishRecordObservation> { it.value }.thenBy { it.reps })
+                else -> rows.maxByOrNull { it.value }
+            }
         }
     if (current.isEmpty()) return emptyList()
-    val previous = history.flatMap { log ->
+    val previousRowsByKey = history.flatMap { log ->
         log.completedExercises.flatMap { exercise -> exercise.sets.flatMap { recordObservations(exercise, it) } }
     }.groupBy { it.key }
 
     return current.mapNotNull { now ->
         val metric = now.key.metric
-        val beforeRows = previous[now.key].orEmpty()
-        val before = if (beforeRows.isEmpty()) null else if (metric.lowerIsBetter) {
-            beforeRows.minByOrNull { it.value }
-        } else {
-            beforeRows.maxByOrNull { it.value }
+        val beforeRows = previousRowsByKey[now.key].orEmpty()
+        val before = when {
+            beforeRows.isEmpty() -> null
+            metric == FinishRecordMetric.ASSISTANCE ->
+                beforeRows.minWithOrNull(compareBy<FinishRecordObservation> { it.value }.thenByDescending { it.reps })
+            metric == FinishRecordMetric.LASTRE ->
+                beforeRows.maxWithOrNull(compareBy<FinishRecordObservation> { it.value }.thenBy { it.reps })
+            else -> beforeRows.maxByOrNull { it.value }
         }
-        val improved = before == null || if (metric.lowerIsBetter) now.value < before.value - 1e-6 else now.value > before.value + 1e-6
+        val minDelta = when (metric) {
+            FinishRecordMetric.E1RM,
+            FinishRecordMetric.LASTRE,
+            FinishRecordMetric.ASSISTANCE,
+            -> 0.5
+            FinishRecordMetric.BODYWEIGHT_REPS,
+            FinishRecordMetric.BODYWEIGHT_TIME,
+            FinishRecordMetric.CARDIO_TIME,
+            -> 1.0
+            FinishRecordMetric.CARDIO_DISTANCE -> 0.01
+        }
+        val (nowComparable, beforeComparable) = if (
+            metric == FinishRecordMetric.E1RM &&
+            before != null &&
+            !before.hadEffort &&
+            now.hadEffort
+        ) {
+            now.rawValue to before.rawValue
+        } else {
+            now.value to (before?.value ?: 0.0)
+        }
+        val improved = when {
+            before == null -> true
+            metric == FinishRecordMetric.LASTRE ->
+                nowComparable > beforeComparable + minDelta ||
+                    (abs(nowComparable - beforeComparable) <= 0.05 && now.reps > before.reps)
+            metric == FinishRecordMetric.ASSISTANCE ->
+                nowComparable < beforeComparable - minDelta ||
+                    (abs(nowComparable - beforeComparable) <= 0.05 && now.reps > before.reps)
+            else -> nowComparable > beforeComparable + minDelta
+        }
         if (!improved) return@mapNotNull null
         fun label(value: Double, reps: Int): String = when (metric) {
             FinishRecordMetric.E1RM -> "${finishGrouped(value, 1)} kg e1RM"
@@ -185,17 +255,17 @@ internal fun buildFinishRecords(
             FinishRecordMetric.CARDIO_DISTANCE -> "${finishGrouped(value, 2)} km"
             FinishRecordMetric.CARDIO_TIME -> "${finishGrouped(value, 0)} s"
         }
-        val difference = before?.let { kotlin.math.abs(now.value - it.value) }
+        val difference = before?.let { kotlin.math.abs(nowComparable - beforeComparable) }
         FinishRecord(
             exerciseId = now.exerciseId,
             exerciseName = now.exerciseName,
             metric = metric.label,
-            value = now.value,
-            previousValue = before?.value,
+            value = nowComparable,
+            previousValue = before?.let { beforeComparable },
             improvement = difference,
             unit = metric.unit,
-            currentLabel = label(now.value, now.reps),
-            previousLabel = before?.let { label(it.value, it.reps) },
+            currentLabel = label(nowComparable, now.reps),
+            previousLabel = before?.let { label(beforeComparable, it.reps) },
             isInitialReference = before == null,
         )
     }.sortedWith(compareByDescending<FinishRecord> { !it.isInitialReference }.thenByDescending { it.improvement ?: 0.0 }.thenBy { it.exerciseName })
@@ -342,7 +412,7 @@ internal fun buildFinishModel(
         .sortedByDescending { it.deltaKg }
         .take(2)
     val recordList = finishRecords ?: buildFinishRecords(completedExercises, presentation.history)
-    val record = recordList.firstOrNull()
+    val record = recordList.firstOrNull { !it.isInitialReference }
     val cardioBlocks = completedExercises.mapNotNull { exercise ->
         val sets = exercise.sets.filter { !it.skipped }
         if (exercise.cardioDetails == null || sets.isEmpty()) null else exercise to sets

@@ -40,6 +40,10 @@ data class WorkoutMediaCaptureJournalEntry(
     val lens: String? = null,
     val deviceModel: String? = null,
     val recordedAtMs: Long? = null,
+    val tapTargetKind: String? = null,
+    val tapTargetX: Float? = null,
+    val tapTargetY: Float? = null,
+    val tapTargetRadiusNorm: Float? = null,
 )
 
 data class WorkoutMediaCaptureRecoveryResult(

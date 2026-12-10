@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.example.kpkn.domain.workout.displayRomLabel
 import com.example.kpkn.domain.workout.restPauseDescription
 import com.example.kpkn.data.models.CompletedSet
 import com.example.kpkn.screens.onboarding.design.WizardColors
@@ -188,8 +189,8 @@ private fun HistorySetRow(set: CompletedSet) {
                 if (set.rir != null) append(" · RIR ${set.rir}")
                 if ((set.partialReps ?: 0) > 0) append(" · +${set.partialReps} parciales")
                 if ((set.assistedReps ?: 0) > 0) append(" · ${set.assistedReps} con ayuda")
-                // Pulido v1 (15): el ROM que se registró en la serie («4 reps · ROM 80 %»).
-                set.rom?.let { append(" · ").append(com.example.kpkn.screens.workout.components.liveSetRomLabel(it)) }
+                // Pulido v1 (15): el ROM que se registró en la serie («4 reps · ROM 80 %» o formato elegido).
+                set.displayRomLabel()?.let { append(" · ROM ").append(it) }
             },
             style = KpknType.body.copy(fontFeatureSettings = "'tnum' 1"),
             color = WizardColors.text,

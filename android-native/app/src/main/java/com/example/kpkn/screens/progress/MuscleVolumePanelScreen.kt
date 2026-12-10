@@ -3,8 +3,10 @@ package com.example.kpkn.screens.progress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -13,6 +15,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -26,6 +33,10 @@ import com.example.kpkn.screens.progress.design.MuscleVolumeControls
 import com.example.kpkn.screens.progress.design.MuscleVolumeEmpty
 import com.example.kpkn.screens.progress.design.MuscleVolumeListModule
 import com.example.kpkn.screens.progress.design.MuscleVolumeUnassignedNote
+import com.example.kpkn.screens.progress.design.charts.EffortDisplayScale
+import com.example.kpkn.screens.progress.design.charts.EffortScaleMiniToggle
+import com.example.kpkn.screens.progress.design.charts.formatPrimary
+import com.example.kpkn.screens.progress.design.charts.formatSecondary
 import com.example.kpkn.ui.design.KpknSegmentedControl
 import com.example.kpkn.ui.design.KpknSegmentedSize
 import com.example.kpkn.ui.design.KpknSkeletonModule
@@ -72,9 +83,14 @@ fun MuscleVolumePanelRoute(
     programId: String?,
     onBack: () -> Unit,
 ) {
-    val viewModel: MuscleVolumePanelViewModel = viewModel(key = "muscle-volume-panel/${programId.orEmpty()}") {
+    val (requestedView, requestedMetric) = remember(programId) { MuscleVolumePanelLaunchOptions.consume() }
+    val viewModel: MuscleVolumePanelViewModel = viewModel(
+        key = "muscle-volume-panel/${programId.orEmpty()}/${requestedView?.name.orEmpty()}/${requestedMetric?.name.orEmpty()}",
+    ) {
         MuscleVolumePanelViewModel(
             programId = programId,
+            initialView = requestedView ?: MuscleVolumeView.LIST,
+            initialMetricMode = requestedMetric ?: MusclePanelMetricMode.VOLUME,
         )
     }
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -198,7 +214,20 @@ private fun MuscleIntensityPanelContent(
         MuscleVolumeEmpty(days = state.request.window.days)
         return
     }
+    var effortScale by rememberSaveable { mutableStateOf(EffortDisplayScale.RIR) }
     Column(modifier = modifier.testTag("muscle-intensity-panel"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Escala principal (${effortScale.label})",
+                style = KpknType.caption,
+                color = WizardColors.textMuted,
+            )
+            EffortScaleMiniToggle(scale = effortScale, onSelect = { effortScale = it })
+        }
         if (summary.top3Muscles.isNotEmpty()) {
             com.example.kpkn.ui.design.KpknModule {
                 com.example.kpkn.ui.design.KpknModuleHeader("Top 3 intensidad media")
@@ -215,12 +244,12 @@ private fun MuscleIntensityPanelContent(
                         ) {
                             Text("#${idx + 1} ${row.muscleName}", style = KpknType.caption, color = WizardColors.textMuted, maxLines = 1)
                             Text(
-                                "RPE ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRpeMean)}",
+                                effortScale.formatPrimary(row.weightedRirMean),
                                 style = KpknType.bodyStrong,
                                 color = WizardColors.text,
                             )
                             Text(
-                                "RIR ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRirMean)}" +
+                                effortScale.formatSecondary(row.weightedRirMean) +
                                     if (row.failureSetCount > 0) " · Fallo ×${row.failureSetCount}" else "",
                                 style = KpknType.caption,
                                 color = WizardColors.textMuted,
@@ -268,7 +297,7 @@ private fun MuscleIntensityPanelContent(
                     val row = summary.muscles.firstOrNull { it.muscleName == selectedName }
                     Text(
                         text = if (row != null) {
-                            "$selectedName · RPE ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRpeMean)} · RIR ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRirMean)} (${row.ratedSetCount} series, ${row.failureSetCount} al fallo)"
+                            "$selectedName · ${effortScale.formatPrimary(row.weightedRirMean)} · ${effortScale.formatSecondary(row.weightedRirMean)} (${row.ratedSetCount} series, ${row.failureSetCount} al fallo)"
                         } else {
                             "$selectedName · Sin series con RIR/RPE en esta ventana."
                         },
@@ -289,7 +318,7 @@ private fun MuscleIntensityPanelContent(
                         androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(row.muscleName, style = KpknType.bodyStrong, color = WizardColors.text, modifier = Modifier.weight(1f))
                             Text(
-                                "RPE ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRpeMean)} · RIR ${com.example.kpkn.screens.progress.design.MuscleIntensityHeatmapModel.formatDecimal1(row.weightedRirMean)}" +
+                                "${effortScale.formatPrimary(row.weightedRirMean)} · ${effortScale.formatSecondary(row.weightedRirMean)}" +
                                     if (row.failureSetCount > 0) " · Fallo ×${row.failureSetCount}" else "",
                                 style = KpknType.caption,
                                 color = WizardColors.textMuted,

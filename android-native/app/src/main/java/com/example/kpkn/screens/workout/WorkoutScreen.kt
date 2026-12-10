@@ -534,22 +534,35 @@ fun WorkoutScreen(
     val activeTagDisplay = activeTag?.let { tag ->
         workoutTagDisplayTitle(tag, currentExercise?.let { viewModel.activeContextProfile(it.id)?.machineBrand })
     }
+    val activeTagId = currentExercise?.id?.let { uiState.activeTagsByExercise[it]?.firstOrNull() }
     val ghostSet = remember(
         currentExercise?.id,
         currentExercise?.exerciseDbId,
         currentExercise?.exerciseId,
         uiState.currentSetIdx,
         activeTag,
+        activeTagId,
+        uiState.userCreatedTags,
+        uiState.completedSets,
     ) {
         currentExercise?.let {
-            viewModel.getGhostForSet(it.id, uiState.currentSetIdx, it.exerciseDbId ?: it.exerciseId, activeTag)
+            viewModel.getGhostForSet(
+                exerciseId = it.id,
+                setIdx = uiState.currentSetIdx,
+                exerciseDbId = it.exerciseDbId ?: it.exerciseId,
+                activeTag = activeTag,
+                activeTagId = activeTagId,
+            )
         }
     }
     val weightSuggestion = remember(
         currentExercise?.id,
         uiState.currentSetIdx,
         activeTag,
+        activeTagId,
+        uiState.userCreatedTags,
         uiState.loadSuggestions,
+        uiState.manualLoadOverrides,
         uiState.completedSets,
         uiState.currentAutoRegulation,
         uiState.sleepQuality,
@@ -566,7 +579,7 @@ fun WorkoutScreen(
     val recordFabHolder = remember { RecordFabHolder() }
     val liveSetStepperHolder = remember { LiveSetStepperHolder() }
     val isUnilateralDock = currentExercise?.isEffectivelyUnilateral() == true
-    var selectedUnilateralSideOverride by remember(currentExercise?.id, uiState.currentSetIdx) {
+    var selectedUnilateralSideOverride by remember(currentExercise?.id, uiState.currentSetIdx, uiState.activeStepKey) {
         mutableStateOf<String?>(null)
     }
     val activeDockSide = remember(
@@ -574,6 +587,7 @@ fun WorkoutScreen(
         currentExercise?.unilateralSideOrder,
         uiState.completedSets,
         uiState.currentSetIdx,
+        uiState.activeStepKey,
         isUnilateralDock,
         selectedUnilateralSideOverride,
     ) {
@@ -581,8 +595,14 @@ fun WorkoutScreen(
             null
         } else {
             val expectedSides = currentExercise.expectedSidesForSet(uiState.currentSetIdx)
+            val stepSide = when {
+                uiState.activeStepKey == WorkoutStepRules.workingStepKey(currentExercise.id, uiState.currentSetIdx, "left") -> "left"
+                uiState.activeStepKey == WorkoutStepRules.workingStepKey(currentExercise.id, uiState.currentSetIdx, "right") -> "right"
+                else -> null
+            }
             selectedUnilateralSideOverride
                 ?.takeIf { it in expectedSides }
+                ?: stepSide?.takeIf { it in expectedSides }
                 ?: expectedSides.firstOrNull { side ->
                     !uiState.completedSets.containsKey("${currentExercise.id}_${uiState.currentSetIdx}_${side.take(1).uppercase()}")
                 }
@@ -849,6 +869,8 @@ fun WorkoutScreen(
         currentExercise?.goal1RM,
         currentExercise?.calculated1RM,
         uiState.exerciseTags[currentExercise?.id],
+        uiState.activeTagsByExercise[currentExercise?.id],
+        uiState.loadSuggestions,
         uiState.completedSets,
     ) {
         val ex = currentExercise ?: return@remember null
@@ -862,6 +884,7 @@ fun WorkoutScreen(
             setIdx = 0,
             exerciseDbId = ex.exerciseDbId ?: ex.exerciseId,
             activeTag = uiState.exerciseTags[ex.id],
+            activeTagId = uiState.activeTagsByExercise[ex.id]?.firstOrNull(),
         )?.weight?.takeIf { it > 0.0 }
         val consolidated = ex.consolidatedWeight?.weightKg
         val firstSet = ex.sets.firstOrNull { it.weight != null && (it.weight ?: 0.0) > 0.0 }?.weight
@@ -1012,10 +1035,20 @@ fun WorkoutScreen(
                 }
             },
             onExpandEdit = {
-                currentExercise?.id?.let { structureSheets.editSheetExerciseId = it }
+                currentExercise?.id?.let {
+                    structureSheets.editSheetInitialSetIndex = null
+                    structureSheets.editSheetExerciseId = it
+                }
             },
-            // «Editar» de las opciones de una serie: el ejercicio en el que se pulsó (en una superserie puede no ser el de turno).
-            onEditExercise = { exerciseId -> structureSheets.editSheetExerciseId = exerciseId },
+            // «Editar series» de las opciones de una serie: abre «Editar series» enfocado en ese ejercicio y serie.
+            onEditExercise = { exerciseId ->
+                structureSheets.editSheetInitialSetIndex = null
+                structureSheets.editSheetExerciseId = exerciseId
+            },
+            onEditExerciseAtSet = { exerciseId, setIndex ->
+                structureSheets.editSheetInitialSetIndex = setIndex
+                structureSheets.editSheetExerciseId = exerciseId
+            },
             onOpenExerciseOptions = { exerciseId ->
                 structureSheets.exerciseContextForceMemberActions = false
                 structureSheets.exerciseContextExerciseId = exerciseId
@@ -1190,6 +1223,7 @@ fun WorkoutScreen(
         onOpenVoice = { showVoiceConversation = true },
         onOpenStory = { storyFromHeader = true },
         ultraFastApplied = uiState.ultraFastApplied,
+        onOpenRest = { if (uiState.isRestTimerRunning && uiState.isRestMinimized) viewModel.toggleRestMinimized() },
         sessionAccentColor = sessionAccentColor,
         currentView = liveSessionView,
         onSelectView = {
@@ -1534,31 +1568,43 @@ fun WorkoutScreen(
             onSummaryReady = viewModel::announceWorkoutSessionSummary,
             pendingSeriesNotice = buildPendingSeriesNotice(viewModel.pendingSeriesSteps(uiState)),
             onContinuePending = viewModel::continuePendingSeriesFromFinish,
+            pendingProgramChangesCount = uiState.pendingStructuralChanges.size,
+            onSavePendingProgramChanges = { viewModel.commitPendingProgramChangesPermanent() },
+            onDiscardPendingProgramChanges = viewModel::discardPendingProgramChangesToSessionOnly,
             onShareAfterSave = { story,options -> recordedFinishStory=story to options; viewModel.pendingFinishStoryShare = recordedFinishStory },
             onCancelShareAfterSave = { recordedFinishStory = null; viewModel.pendingFinishStoryShare = null },
             onNotes = viewModel::setSessionNotes,
             onAlbum = { viewModel.mediaCapture.openAlbumSheet() },
+            sessionSaved = uiState.finishSessionSaved,
+            onFinishDone = viewModel::completePostSaveFinish,
             onConfirm = { notes, effort ->
                 val shareIntent = recordedFinishStory
                 var shareConsumed = false
-                viewModel.finishWorkout(notes = notes, fatigueLevel = 0,
+                viewModel.finishWorkout(
+                    notes = notes,
+                    fatigueLevel = 0,
                     closingFeedback = SessionClosingFeedback(
                         discomforts = emptyList(), sessionEffortRpe = effort,
                         finishOperationId = uiState.finishResumeSnapshot?.finishOperationId,
                         completionInstantIso = uiState.finishResumeSnapshot?.completionInstantIso,
-                    ), onComplete = {
+                    ),
+                    deferCompletionForStory = true,
+                    onComplete = {
                         if (!shareConsumed) {
                             shareConsumed = true
                             recordedFinishStory = null
                             viewModel.pendingFinishStoryShare = null
-                            shareIntent?.let { (story,options) -> WorkoutShareService.shareAfterFinish(context.applicationContext,story,options) }
+                            shareIntent?.let { (story, options) ->
+                                WorkoutShareService.shareAfterFinish(context.applicationContext, story, options)
+                            }
                         }
-                    })
+                    },
+                )
             },
             onDismiss = {
                 recordedFinishStory = null
                 viewModel.pendingFinishStoryShare = null
-                viewModel.hideFinish()
+                if (uiState.finishSessionSaved) viewModel.completePostSaveFinish() else viewModel.hideFinish()
             },
             onDiscardEmpty = {
                 recordedFinishStory = null

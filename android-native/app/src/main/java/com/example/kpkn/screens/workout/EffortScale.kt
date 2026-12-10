@@ -1,5 +1,7 @@
 package com.example.kpkn.screens.workout
 
+import com.example.kpkn.data.models.ExerciseSet
+import com.example.kpkn.data.models.IntensityMetric
 import com.example.kpkn.data.models.IntensityMode
 import java.util.Locale
 import kotlin.math.abs
@@ -18,18 +20,40 @@ internal data class EffortScale(
 
 private const val EPS = 0.001
 
+internal fun sanitizeEffortMode(
+    mode: IntensityMode?,
+    fallback: IntensityMode = IntensityMode.RIR,
+): IntensityMode = mode?.takeIf { it == IntensityMode.RIR || it == IntensityMode.RPE } ?: fallback
+
+internal fun resolvePreferredEffortMode(
+    set: ExerciseSet?,
+    exerciseOverride: IntensityMode?,
+    settingsMetric: IntensityMetric,
+): IntensityMode {
+    exerciseOverride?.takeIf { it == IntensityMode.RIR || it == IntensityMode.RPE }?.let { return it }
+    val explicit = when {
+        set?.intensityMode == IntensityMode.RIR || set?.intensityMode == IntensityMode.RPE -> set.intensityMode
+        set?.targetRIR != null || set?.leftTarget?.targetRIR != null || set?.rightTarget?.targetRIR != null -> IntensityMode.RIR
+        set?.targetRPE != null || set?.leftTarget?.targetRPE != null || set?.rightTarget?.targetRPE != null -> IntensityMode.RPE
+        else -> null
+    }
+    return explicit ?: if (settingsMetric == IntensityMetric.RPE) IntensityMode.RPE else IntensityMode.RIR
+}
+
 /** Construye la escala con la lista exacta que daba el carrusel para [plannedIntensityMode] y [reportedIntensityMode]. */
 internal fun buildEffortScale(
     plannedIntensityMode: IntensityMode?,
     reportedIntensityMode: IntensityMode?,
     targetRir: Int?,
     targetRpe: Double?,
+    preferredFallback: IntensityMode? = null,
 ): EffortScale {
     val items = buildIntensityCarouselItems(
         plannedIntensityMode = plannedIntensityMode,
         reportedIntensityMode = reportedIntensityMode,
         targetRir = targetRir,
         targetRpe = targetRpe,
+        preferredFallback = preferredFallback,
     )
     return EffortScale(items, effortPlanIndex(items, plannedIntensityMode, targetRir, targetRpe))
 }

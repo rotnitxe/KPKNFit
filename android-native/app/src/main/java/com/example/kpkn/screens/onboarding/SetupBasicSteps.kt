@@ -976,7 +976,6 @@ private fun SetupCatalogStep(
             onOptionClick = { value -> vm.setStepChoice(step, value) },
         )
     }
-    if (definition.allowSkip) SetupFormSkipAction(onSkip = { vm.skipStep(step) })
 }
 
 // ─── Unidades de altura ──────────────────────────────────────────────────────

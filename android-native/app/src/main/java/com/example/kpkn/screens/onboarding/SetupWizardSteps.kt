@@ -58,8 +58,14 @@ internal fun SetupStepContent(
     step: SetupStepId,
     state: SetupWizardState,
     vm: SetupWizardViewModel,
+    onWeighInEditorOpenChange: (Boolean) -> Unit = {},
 ) {
-    SetupStepBody(step = step, state = state, vm = vm)
+    SetupStepBody(
+        step = step,
+        state = state,
+        vm = vm,
+        onWeighInEditorOpenChange = onWeighInEditorOpenChange,
+    )
 }
 
 /** Título y subtítulo de la sección de una página. Las páginas fusionadas tienen su propio texto. */
@@ -303,12 +309,18 @@ private fun SetupStepBody(
     step: SetupStepId,
     state: SetupWizardState,
     vm: SetupWizardViewModel,
+    onWeighInEditorOpenChange: (Boolean) -> Unit,
 ) {
     when (SetupStepGraph.blockOf(step)) {
         SetupWizardBlock.BASICS -> SetupBasicsStepContent(step = step, state = state, vm = vm)
         SetupWizardBlock.TRAINING -> SetupTrainingStepContent(step = step, state = state, vm = vm)
-        SetupWizardBlock.NUTRITION -> SetupNutritionStepContent(step = step, state = state, vm = vm)
-        
+        SetupWizardBlock.NUTRITION -> SetupNutritionStepContent(
+            step = step,
+            state = state,
+            vm = vm,
+            onWeighInEditorOpenChange = onWeighInEditorOpenChange,
+        )
+
         SetupWizardBlock.REVIEW -> SetupReviewStep(step = step, state = state, vm = vm)
     }
 }

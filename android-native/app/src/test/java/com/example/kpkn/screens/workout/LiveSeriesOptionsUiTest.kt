@@ -128,7 +128,7 @@ class LiveSeriesOptionsUiTest {
         val calls = SeriesCalls()
         showSeries(calls)
 
-        click("Configurar serie")
+        click("Editar series")
         click("Añadir serie")
         click("Omitir serie")
         click("Quitar serie pendiente")
@@ -147,7 +147,7 @@ class LiveSeriesOptionsUiTest {
 
         rule.onNodeWithText("Omitir serie").assertIsNotEnabled()
         rule.onNodeWithText("Quitar serie pendiente").assertIsNotEnabled()
-        rule.onNodeWithText("Configurar serie").assertIsEnabled()
+        rule.onNodeWithText("Editar series").assertIsEnabled()
         rule.onNodeWithText("Añadir serie").assertIsEnabled()
         // La cabecera enseña lo que de verdad se hizo.
         rule.onNodeWithText("40 kg × 8").assertExists()

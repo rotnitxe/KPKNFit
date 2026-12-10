@@ -52,7 +52,7 @@ object BarTrackCodec {
             w = t.frameWidth,
             h = t.frameHeight,
             plateDiameterMm = t.plateDiameterMm,
-            seed = t.seed?.let { SeedDto(it.tUs, it.cx, it.cy, it.r, it.userConfirmed) },
+            seed = t.seed?.let { SeedDto(it.tUs, it.cx, it.cy, it.r, it.userConfirmed, it.autoVerified) },
             t = time, cx = cx, cy = cy, r = r, ax = ax, q = q, src = src,
             trackingContinuity = t.trackingContinuity.name,
             continuityBreakUs = t.continuityBreakUs,
@@ -105,7 +105,7 @@ object BarTrackCodec {
             frameWidth = dto.w,
             frameHeight = dto.h,
             plateDiameterMm = dto.plateDiameterMm,
-            seed = dto.seed?.let { PlateSeed(it.t, it.cx, it.cy, it.r, it.userConfirmed) },
+            seed = dto.seed?.let { PlateSeed(it.t, it.cx, it.cy, it.r, it.userConfirmed, it.autoVerified) },
             samples = samples,
             version = dto.v,
             trackingContinuity = continuity,
@@ -142,7 +142,14 @@ object BarTrackCodec {
     }
 
     @Serializable
-    private class SeedDto(val t: Long, val cx: Float, val cy: Float, val r: Float, val userConfirmed: Boolean)
+    private class SeedDto(
+        val t: Long,
+        val cx: Float,
+        val cy: Float,
+        val r: Float,
+        val userConfirmed: Boolean,
+        val autoVerified: Boolean = false,
+    )
 
     /** Columnas del sidecar; los nombres de campo son los del formato (§3.8). */
     @Serializable

@@ -65,13 +65,13 @@ internal val LocalEdListDragging = compositionLocalOf { false }
 
 /** Tiempos del gesto de levantar una fila por el asa: se mantiene 210 ms y, si el dedo se aleja 14 dp antes, no es un arrastre (`scenes-ed.js`, ed-J38). */
 internal object EdDragTiming {
-    const val HoldMillis = 210L
+    const val HoldMillis = 180L
     val CancelDistance = 14.dp
 }
 
 /**
- * Arrastre por el asa (ed-J38): al mantener pulsado 210 ms empieza ([onDragStart] con la posición dentro del asa), después cada movimiento
- * llega a [onDrag] y al soltar, [onDragEnd]. Si el dedo se levanta o se aleja más de 14 dp antes de los 210 ms, no se hace nada y el gesto
+ * Arrastre por el asa (ed-J38): al mantener pulsado 180 ms empieza ([onDragStart] con la posición dentro del asa), después cada movimiento
+ * llega a [onDrag] y al soltar, [onDragEnd]. Si el dedo se levanta o se aleja más de 14 dp antes de los 180 ms, no se hace nada y el gesto
  * sigue siendo del scroll de la lista.
  */
 internal fun Modifier.edGripDrag(
@@ -98,23 +98,25 @@ internal fun Modifier.edGripDrag(
         }
         if (released) return@awaitEachGesture
         onDragStart(down.position)
-        while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id }
-            if (change == null) {
-                onDragCancel()
-                return@awaitEachGesture
+        var finished = false
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                if (change.changedToUpIgnoreConsumed()) {
+                    change.consume()
+                    finished = true
+                    onDragEnd()
+                    break
+                }
+                val delta = change.positionChange()
+                if (delta != Offset.Zero) {
+                    change.consume()
+                    onDrag(delta)
+                }
             }
-            if (change.changedToUpIgnoreConsumed()) {
-                change.consume()
-                onDragEnd()
-                return@awaitEachGesture
-            }
-            val delta = change.positionChange()
-            if (delta != Offset.Zero) {
-                change.consume()
-                onDrag(delta)
-            }
+        } finally {
+            if (!finished) onDragCancel()
         }
     }
 }

@@ -130,4 +130,28 @@ class MonthStoryTest {
             assertEquals(template.label, 0xFF0A0A0A.toInt(), bitmap.getPixel(540, 1900))
         }
     }
+
+    @Test
+    fun todosLosMesesLargosEnEspanolEncajanEnUnaLineaSinRecorte() {
+        val months = listOf(
+            "enero", "febrero", "marzo", "abril", "mayo", "junio",
+            "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+        )
+        val measurer = androidx.compose.ui.text.TextMeasurer(
+            defaultFontFamilyResolver = androidx.compose.ui.text.font.createFontFamilyResolver(RuntimeEnvironment.getApplication()),
+            defaultDensity = StoryCanvas.Density1,
+            defaultLayoutDirection = androidx.compose.ui.unit.LayoutDirection.Ltr,
+        )
+        for (month in months) {
+            val (size, layout) = measurer.fitMonthTitleSingleLine("Mi $month")
+            org.junit.Assert.assertTrue("Mi $month overflow width at size $size", !layout.didOverflowWidth)
+            assertEquals("Mi $month lineCount", 1, layout.lineCount)
+            org.junit.Assert.assertTrue("Mi $month size >= 60f", size >= 60f)
+        }
+        val novReport = informe(gains = ganancias, muscles = musculos).copy(month = YearMonth.of(2026, 11))
+        val novStory = monthStoryFrom(novReport, programName = "Motor y fuerza", planPct = 92)
+        val bitmap = renderMonthStory(RuntimeEnvironment.getApplication(), novStory, MonthStoryTemplate.RESUMEN)
+        assertEquals(1080, bitmap.width)
+        assertEquals(1920, bitmap.height)
+    }
 }

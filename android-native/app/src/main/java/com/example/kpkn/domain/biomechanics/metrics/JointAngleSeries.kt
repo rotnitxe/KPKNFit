@@ -3,6 +3,7 @@ package com.example.kpkn.domain.biomechanics.metrics
 import com.example.kpkn.domain.biomechanics.kinematics.Angles
 import com.example.kpkn.domain.biomechanics.kinematics.FrameGeometry
 import com.example.kpkn.domain.biomechanics.kinematics.Side
+import com.example.kpkn.domain.biomechanics.kinematics.Vec3
 import com.example.kpkn.domain.biomechanics.kinematics.ViewKind
 import com.example.kpkn.domain.biomechanics.kinematics.ankle
 import com.example.kpkn.domain.biomechanics.kinematics.elbow
@@ -383,6 +384,46 @@ object JointAngleSeries {
             RomAngle.ELBOW -> flexion(geo, raw, side.shoulder(), side.elbow(), side.wrist(), boneGate, tuning)
             RomAngle.ARM_ELEVATION -> armElevation(geo, raw, side)
             RomAngle.TRUNK -> trunk(geo, raw, side, prepared.facing)
+        }
+        val series = MetricSeriesBuilder.fromFrames(prepared, raw, tuning)
+        return if (series.validCount() >= tuning.minObservedS * series.fs) series else null
+    }
+
+    /**
+     * Serie 3D aproximada desde los landmarks «world» en metros (para vistas oblicuas/frontales en ángulos incluidos).
+     * Devuelve `null` para ángulos dependientes de vertical o si faltan puntos «world» suficientes.
+     */
+    fun buildWorld3d(
+        prepared: PreparedTrack,
+        angle: RomAngle,
+        side: Side,
+        tuning: AnalysisTuning = AnalysisTuning.DEFAULT,
+    ): MetricSeries? {
+        val frames = prepared.track.frames
+        val raw = DoubleArray(frames.size) { Double.NaN }
+        val triplet: Triple<PoseLandmark, PoseLandmark, PoseLandmark> = when (angle) {
+            RomAngle.KNEE -> Triple(side.hip(), side.knee(), side.ankle())
+            RomAngle.HIP -> Triple(side.shoulder(), side.hip(), side.knee())
+            RomAngle.ELBOW -> Triple(side.shoulder(), side.elbow(), side.wrist())
+            RomAngle.ARM_ELEVATION, RomAngle.TRUNK -> return null
+        }
+        val (a, b, c) = triplet
+        for (i in frames.indices) {
+            val f = frames[i]
+            if (!f.hasPose) continue
+            if (f.vis(a) < FrameGeometry.WEAK_VISIBILITY ||
+                f.vis(b) < FrameGeometry.WEAK_VISIBILITY ||
+                f.vis(c) < FrameGeometry.WEAK_VISIBILITY
+            ) continue
+            val wa = f.world(a) ?: continue
+            val wb = f.world(b) ?: continue
+            val wc = f.world(c) ?: continue
+            val theta = Angles.included3d(
+                Vec3(wa.x.toDouble(), wa.y.toDouble(), wa.z.toDouble()),
+                Vec3(wb.x.toDouble(), wb.y.toDouble(), wb.z.toDouble()),
+                Vec3(wc.x.toDouble(), wc.y.toDouble(), wc.z.toDouble()),
+            )
+            if (!theta.isNaN()) raw[i] = STRAIGHT - theta
         }
         val series = MetricSeriesBuilder.fromFrames(prepared, raw, tuning)
         return if (series.validCount() >= tuning.minObservedS * series.fs) series else null

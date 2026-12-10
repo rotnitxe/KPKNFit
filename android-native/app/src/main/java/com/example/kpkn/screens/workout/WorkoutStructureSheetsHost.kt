@@ -1,6 +1,7 @@
 package com.example.kpkn.screens.workout
 
 import com.example.kpkn.screens.sessioneditor.withTrainingMode
+import androidx.compose.runtime.collectAsState
 import com.example.kpkn.domain.performance.StrengthModel
 import android.content.Context
 import androidx.compose.foundation.clickable
@@ -165,6 +166,7 @@ internal class WorkoutStructureSheetsState {
     var requestLiveTagList by mutableStateOf(false)
     var selectedExerciseContextTab by mutableStateOf<WorkoutExerciseContextTab?>(null)
     var editSheetExerciseId by mutableStateOf<String?>(null)
+    var editSheetInitialSetIndex by mutableStateOf<Int?>(null)
     var rmExerciseId by mutableStateOf<String?>(null)
     var showWorkoutSupersetCreator by mutableStateOf(false)
     var workoutSupersetSelectedExerciseId by mutableStateOf<String?>(null)
@@ -229,6 +231,7 @@ internal class WorkoutStructureSheetsState {
         val editId = editSheetExerciseId
         if (editId != null && editId !in sessionIds) {
             editSheetExerciseId = null
+            editSheetInitialSetIndex = null
             closed = true
         }
         if (rmExerciseId != null && rmExerciseId !in visibleIds) {
@@ -767,6 +770,7 @@ internal fun WorkoutStructureSheetsHost(
         },
     )
 
+    val hostSettings by viewModel.settings.collectAsState()
     WorkoutEditSeriesSheet(
         state = state,
         modeSession = modeSession,
@@ -780,6 +784,14 @@ internal fun WorkoutStructureSheetsHost(
         },
         onSaveDefinitionWithResult = { exerciseId, draft, result ->
             viewModel.saveExerciseDefinitionFromEditSheet(exerciseId, draft, result)
+        },
+        defaultEffortMetric = hostSettings.intensityMetric,
+        completedSetCountForExercise = { ex ->
+            ex.sets.indices.count { idx ->
+                workoutSetKey(ex.id, idx) in uiState.completedSets ||
+                    workoutSetKey(ex.id, idx, "left") in uiState.completedSets ||
+                    workoutSetKey(ex.id, idx, "right") in uiState.completedSets
+            }
         },
     )
 
@@ -1523,10 +1535,13 @@ internal fun WorkoutEditSeriesSheet(
     onSaveTag: (WorkoutTag) -> Unit = {},
     onSaveDefinition: (exerciseId: String, draft: Exercise) -> Unit,
     onSaveDefinitionWithResult: ((String, Exercise, (Boolean) -> Unit) -> Unit)? = null,
+    defaultEffortMetric: com.example.kpkn.data.models.IntensityMetric = com.example.kpkn.data.models.IntensityMetric.RIR,
+    completedSetCountForExercise: (Exercise) -> Int = { 0 },
 ) {
     if (state.editSheetExerciseId != null) {
         val editEx = modeSession.allExercises().firstOrNull { it.id == state.editSheetExerciseId }
         if (editEx != null) {
+            val resolvedInitialSetIndex = state.editSheetInitialSetIndex ?: initialSetIndex
             var draftExercise by rememberSaveable(state.editSheetExerciseId, stateSaver = WorkoutEditSeriesDraftSaver) { mutableStateOf(editEx) }
             var draftBaseline by rememberSaveable(state.editSheetExerciseId, stateSaver = WorkoutEditSeriesDraftSaver) { mutableStateOf(editEx) }
             LaunchedEffect(editEx) {
@@ -1543,7 +1558,10 @@ internal fun WorkoutEditSeriesSheet(
             val dismissSheet = {
                 if (savingDefinition) Unit
                 else if (draftExercise != draftBaseline) showDiscardChangesDialog = true
-                else state.editSheetExerciseId = null
+                else {
+                    state.editSheetInitialSetIndex = null
+                    state.editSheetExerciseId = null
+                }
             }
             var rmInputMode by remember(draftExercise.id) {
                 mutableStateOf(if (draftExercise.prFor1RM != null) "pr" else "direct")
@@ -1571,6 +1589,7 @@ internal fun WorkoutEditSeriesSheet(
                     if (save == null) {
                         onSaveDefinition(editEx.id, confirmedDraft)
                         state.selectedExerciseContextTab = null
+                        state.editSheetInitialSetIndex = null
                         state.editSheetExerciseId = null
                     } else {
                         savingDefinition = true
@@ -1578,6 +1597,7 @@ internal fun WorkoutEditSeriesSheet(
                             savingDefinition = false
                             if (success) {
                                 state.selectedExerciseContextTab = null
+                                state.editSheetInitialSetIndex = null
                                 state.editSheetExerciseId = null
                             }
                         }
@@ -1622,12 +1642,14 @@ internal fun WorkoutEditSeriesSheet(
                             exercise = draftExercise,
                             reference1RM = resolved1RM,
                             accentColor = sessionAccentColor,
-                            initialSetIndex = initialSetIndex,
+                            initialSetIndex = resolvedInitialSetIndex,
                             onUpdateExercise = { transform ->
                                 val previous = draftExercise
                                 draftExercise = transform(previous).normalizeLiveEditRmLoads(previous)
                             },
                             onOpenSmartLoad = { showSmartLoadDialog = true },
+                            completedSetCount = completedSetCountForExercise(draftExercise),
+                            defaultEffortMetric = defaultEffortMetric,
                         )
                     }
                     if (showSmartLoadDialog && cardioDetails == null) {
@@ -1664,6 +1686,7 @@ internal fun WorkoutEditSeriesSheet(
                     secondaryLabel = "Descartar cambios",
                     onSecondary = {
                         showDiscardChangesDialog = false
+                        state.editSheetInitialSetIndex = null
                         state.editSheetExerciseId = null
                     },
                     onDismiss = { showDiscardChangesDialog = false },
@@ -1671,6 +1694,7 @@ internal fun WorkoutEditSeriesSheet(
             }
         } else {
             LaunchedEffect(state.editSheetExerciseId) {
+                state.editSheetInitialSetIndex = null
                 state.editSheetExerciseId = null
                 state.selectedExerciseContextTab = null
             }

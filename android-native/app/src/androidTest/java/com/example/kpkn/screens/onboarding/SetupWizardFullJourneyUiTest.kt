@@ -733,13 +733,15 @@ class SetupWizardFullJourneyUiTest {
             }
         }
 
-        // Músculos: «Omitir» (arriba a la derecha) deja el paso sin músculos, también sin las sugerencias del perfil, y lo
-        // confirma. La bolsa de orden queda vacía: válida y sin puntos fabricados.
+        // Músculos: «Limpiar selección» deja la selección vacía si había sugerencias precargadas, y el check central la confirma
+        // sin fabricar puntos de prioridad.
         assertCurrentStep(SetupStepId.PRIORITIES)
         val afterPriorities = if (scenario.asksMarks) SetupStepId.TRAINING_MAX else SetupStepId.PLAN
-        clickTag(SetupStepId.PRIORITIES, MUSCLES_SKIP_TAG)
-        awaitState("cursor en ${afterPriorities.name} tras omitir los músculos") { it.currentStep == afterPriorities }
-        assertTrue("omitir no fabrica puntos de prioridad", vm.state.value.draft.trainingOptions.orderPriorities.isEmpty())
+        if (vm.state.value.draft.trainingOptions.orderPriorities.isNotEmpty()) {
+            clickTag(SetupStepId.PRIORITIES, MUSCLES_CLEAR_TAG)
+        }
+        answerAndContinue(SetupStepId.PRIORITIES, afterPriorities)
+        assertTrue("confirmar vacío no fabrica puntos de prioridad", vm.state.value.draft.trainingOptions.orderPriorities.isEmpty())
         composeRule.onNodeWithTag(stepTag(afterPriorities)).assertIsDisplayed()
 
         // Marcas: cada una es opcional; sin ninguna el programa sigue siendo válido.
@@ -806,13 +808,8 @@ class SetupWizardFullJourneyUiTest {
                 answerAndContinue(SetupStepId.NUTRITION_DIRECTION, SetupStepId.NUTRITION_TARGET) {
                     clickOption(SetupStepId.NUTRITION_DIRECTION, "Mantener")
                 }
-                answerAndContinue(SetupStepId.NUTRITION_TARGET, SetupStepId.NUTRITION_HISTORY_CONTEXT) {
-                    clickOption(SetupStepId.NUTRITION_TARGET, "No fijar peso objetivo")
-                }
-                answerAndContinue(
-                    SetupStepId.NUTRITION_HISTORY_CONTEXT,
-                    SetupStepId.NUTRITION_MANUAL_CALORIES,
-                ) { clickOption(SetupStepId.NUTRITION_HISTORY_CONTEXT, "Sin contexto de peso") }
+                answerAndContinue(SetupStepId.NUTRITION_TARGET, SetupStepId.NUTRITION_HISTORY_CONTEXT)
+                answerAndContinue(SetupStepId.NUTRITION_HISTORY_CONTEXT, SetupStepId.NUTRITION_MANUAL_CALORIES)
                 answerAndContinue(
                     SetupStepId.NUTRITION_MANUAL_CALORIES,
                     SetupStepId.NUTRITION_MANUAL_CARBS_FAT,
@@ -837,11 +834,7 @@ class SetupWizardFullJourneyUiTest {
                     SetupStepId.NUTRITION_DISTRIBUTION,
                     SetupStepId.NUTRITION_WEIGH_INS,
                 ) { clickOption(SetupStepId.NUTRITION_DISTRIBUTION, "Uniforme todos los días") }
-                answerAndContinue(SetupStepId.NUTRITION_WEIGH_INS, SetupStepId.NUTRITION_RESULT) {
-                    val before = vm.state.value.draft.revision
-                    composeRule.onNodeWithTag("setup-dock-secondary").performClick()
-                    awaitState("«Omitir» de los pesajes persistido") { it.draft.revision > before }
-                }
+                answerAndContinue(SetupStepId.NUTRITION_WEIGH_INS, SetupStepId.NUTRITION_RESULT)
                 awaitNutritionPrepared()
                 val manual = checkNotNull(vm.state.value.nutritionPlanPreview) { "plan manual preparado" }
                 assertEquals("kcal propias", MANUAL_KCAL.toInt(), manual.calorieTarget)
@@ -867,13 +860,8 @@ class SetupWizardFullJourneyUiTest {
                 answerAndContinue(SetupStepId.NUTRITION_DIRECTION, SetupStepId.NUTRITION_TARGET) {
                     clickOption(SetupStepId.NUTRITION_DIRECTION, "Mantener")
                 }
-                answerAndContinue(SetupStepId.NUTRITION_TARGET, SetupStepId.NUTRITION_HISTORY_CONTEXT) {
-                    clickOption(SetupStepId.NUTRITION_TARGET, "No fijar peso objetivo")
-                }
-                answerAndContinue(
-                    SetupStepId.NUTRITION_HISTORY_CONTEXT,
-                    SetupStepId.NUTRITION_ACTIVITY,
-                ) { clickOption(SetupStepId.NUTRITION_HISTORY_CONTEXT, "Sin contexto de peso") }
+                answerAndContinue(SetupStepId.NUTRITION_TARGET, SetupStepId.NUTRITION_HISTORY_CONTEXT)
+                answerAndContinue(SetupStepId.NUTRITION_HISTORY_CONTEXT, SetupStepId.NUTRITION_ACTIVITY)
                 answerAndContinue(SetupStepId.NUTRITION_ACTIVITY, SetupStepId.NUTRITION_DISTRIBUTION) {
                     clickOption(SetupStepId.NUTRITION_ACTIVITY, "Algo activo")
                 }
@@ -881,11 +869,7 @@ class SetupWizardFullJourneyUiTest {
                     SetupStepId.NUTRITION_DISTRIBUTION,
                     SetupStepId.NUTRITION_WEIGH_INS,
                 ) { clickOption(SetupStepId.NUTRITION_DISTRIBUTION, "Uniforme todos los días") }
-                answerAndContinue(SetupStepId.NUTRITION_WEIGH_INS, SetupStepId.NUTRITION_RESULT) {
-                    val before = vm.state.value.draft.revision
-                    composeRule.onNodeWithTag("setup-dock-secondary").performClick()
-                    awaitState("«Omitir» de los pesajes persistido") { it.draft.revision > before }
-                }
+                answerAndContinue(SetupStepId.NUTRITION_WEIGH_INS, SetupStepId.NUTRITION_RESULT)
                 awaitNutritionPrepared()
                 // La recomendación automática exige ≥19 años (edad 30), sexo de
                 // cálculo, vitales y elegibilidad confirmada: si falta algo, el
@@ -1964,7 +1948,7 @@ class SetupWizardFullJourneyUiTest {
         const val PLAN_REVEAL_TAG = "setup-plan-reveal"
         const val PLAN_CARD_PREFIX = "setup-plan-card-"
         const val PLAN_CHOOSE_PREFIX = "setup-plan-choose-"
-        const val MUSCLES_SKIP_TAG = "setup-muscles-skip"
+        const val MUSCLES_CLEAR_TAG = "setup-muscles-clear"
 
         /** Pasos que salieron de la ruta de Entreno: solo siguen en el enum para leer borradores antiguos. */
         val RETIRED_TRAINING_STEPS = setOf(

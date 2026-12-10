@@ -21,16 +21,20 @@ import com.example.kpkn.domain.training.TrainingVolumeResult
 import com.example.kpkn.domain.training.TrainingWindow
 import com.example.kpkn.domain.training.VolumeCalculator
 import com.example.kpkn.domain.training.VolumeCountingMode
+import com.example.kpkn.domain.training.insights.MuscleIntensitySummary
 import com.example.kpkn.screens.programdetail.design.ProgramVolumeMuscle
 import com.example.kpkn.screens.programdetail.design.ProgramVolumeZones
 import com.example.kpkn.screens.programdetail.design.programVolumeBreakdown
 import com.example.kpkn.screens.programdetail.design.progress.ProgressVolumeEmpty
-import com.example.kpkn.screens.programdetail.design.progress.ProgressVolumeHistoryLink
 import com.example.kpkn.screens.programdetail.design.progress.ProgressVolumeModule
 import com.example.kpkn.screens.programdetail.design.progress.RangesOrigin
 import com.example.kpkn.screens.programdetail.design.progress.lowerFirst
 import com.example.kpkn.screens.programdetail.design.progress.rangesOriginLabel
 import com.example.kpkn.screens.progress.LocalMuscleVolumePanelOpener
+import com.example.kpkn.screens.progress.MusclePanelMetricMode
+import com.example.kpkn.screens.progress.MuscleVolumePanelLaunchOptions
+import com.example.kpkn.screens.progress.MuscleVolumeView
+import com.example.kpkn.screens.progress.design.charts.EffortDisplayScale
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -97,6 +101,9 @@ internal fun VolumeView(
     rangesOrigin: RangesOrigin,
     onOpenRanges: () -> Unit,
     modifier: Modifier = Modifier,
+    intensitySummary: MuscleIntensitySummary? = null,
+    effortScale: EffortDisplayScale = EffortDisplayScale.RIR,
+    onEffortScaleChange: ((EffortDisplayScale) -> Unit)? = null,
 ) {
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
@@ -144,6 +151,7 @@ internal fun VolumeView(
         }
     }
 
+    val openMuscleVolumePanel = LocalMuscleVolumePanelOpener.current
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
             !isProgramActive -> ProgressVolumeEmpty(inactive = true, onAction = onActivateProgram)
@@ -157,11 +165,20 @@ internal fun VolumeView(
                 expandedMuscle = expandedMuscleName,
                 onToggleMuscle = { name -> expandedMuscleName = if (expandedMuscleName == name) null else name },
                 breakdown = breakdown,
+                compactLimit = 6,
+                intensitySummary = intensitySummary,
+                effortScale = effortScale,
+                onEffortScaleChange = onEffortScaleChange,
+                onOpenBodyMap = openMuscleVolumePanel?.let { openPanel ->
+                    { metricMode ->
+                        MuscleVolumePanelLaunchOptions.request(
+                            view = MuscleVolumeView.BODY,
+                            metricMode = metricMode,
+                        )
+                        openPanel(program.id)
+                    }
+                },
             )
-        }
-        // Enlace al panel de lo REGISTRADO; sin navegación provista no se muestra.
-        LocalMuscleVolumePanelOpener.current?.let { openPanel ->
-            ProgressVolumeHistoryLink(onClick = { openPanel(program.id) }, program = program, logs = programLogs)
         }
     }
 }

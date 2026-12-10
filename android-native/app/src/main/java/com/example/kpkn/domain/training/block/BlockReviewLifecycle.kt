@@ -35,9 +35,15 @@ object BlockReviewLifecycle {
         if (program.blockReviews.none { it.programRunId == run.runId && it.cycleNumber == cycle && it.blockId == location.blockId }) {
             val snapshot = before.copy(runState = (before.runState ?: run).copy(runId = run.runId, cycleNumber = cycle))
             val review = BlockReviewEngine.review(snapshot, location.blockId, logs, context, catalog, nowMs) ?: return result
+            val cleanBlockName = review.blockName.trim()
+            val closedTitle = if (cleanBlockName.startsWith("Bloque", ignoreCase = true)) {
+                "$cleanBlockName cerrado"
+            } else {
+                "Bloque $cleanBlockName cerrado"
+            }
             program = program.copy(blockReviews = program.blockReviews + review,
                 programDecisions = program.programDecisions + ProgramDecision("block-review:$key",nowMs,"BLOCK_REVIEW",
-                    "Bloque ${review.blockName} cerrado",review.summary,blockId = location.blockId))
+                    closedTitle,review.summary,blockId = location.blockId))
             val nextBlockId = if (advancedBlock || closedCycle) activeBlockId else run.pendingAction?.nextBlockId
             if (!completed && nextBlockId != null && program.acceptsKpknAdjustments() && program.autoregulationMode != AutoregulationMode.OFF) {
                 val recipe = program.sourceRecipe!!

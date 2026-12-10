@@ -70,7 +70,9 @@ private fun ConceptCatalogV2.isModifiedBaseAlias(
             if (start != 0 && end != tokens.size) continue
             val state = modifier.state
             val form = modifier.form
-            val supported = (state != null && hasState(concept.id, state)) || (form != null && hasForm(concept.id, form))
+            val supported = (state != null && (hasState(concept.id, state) ||
+                (state == FoodStateV2.SAUTEED && hasState(concept.id, FoodStateV2.COOKED)))) ||
+                (form != null && hasForm(concept.id, form))
             if (!supported) continue
             val rest = tokens.subList(0, start) + tokens.subList(end, tokens.size)
             if (rest.isNotEmpty() && owners[rest] == setOf(concept.id)) return true

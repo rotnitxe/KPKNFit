@@ -15,6 +15,8 @@ import com.example.kpkn.data.models.ReplacementPersistenceScopeV2
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.data.models.WeekVariant
 import com.example.kpkn.data.models.WorkoutContextProfile
+import com.example.kpkn.data.models.WorkoutTag
+import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.data.models.supersetGroupRefOrLegacyId
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.data.repository.LiveProgramEditCommit
@@ -24,6 +26,8 @@ import com.example.kpkn.domain.training.ProgramProgressEngine
 import com.example.kpkn.domain.workout.LiveSessionReorder
 import com.example.kpkn.domain.workout.SupersetRules
 import com.example.kpkn.domain.workout.WorkoutStructuralEditor
+import com.example.kpkn.domain.workout.WorkoutTagResolver
+import com.example.kpkn.domain.workout.expectedSidesForSetIndex
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -67,17 +71,21 @@ class WorkoutStructuralPersistenceController(
         fun invalidateEditorDraft(liveModifiedAtMs: Long) = invalidateEditorDraft()
         fun firstIncompleteStepKey(state: WorkoutUiState): String?
         fun stepKeyExists(state: WorkoutUiState, stepKey: String?): Boolean
+        suspend fun awaitRecordingIdle(timeoutMs: Long = 5_000L): Boolean = true
     }
 
     private var deferredReplacementPrompt: PendingReplacementPersistencePrompt? = null
     private val persistenceMutex = Mutex()
     private val structuralCommitInFlight = AtomicBoolean(false)
     private val replacementCommitInFlight = AtomicBoolean(false)
-    @Volatile
-    private var pendingPersistenceJob: Job? = null
+    private val activePersistenceJobs = java.util.Collections.synchronizedSet(mutableSetOf<Job>())
 
     internal suspend fun awaitPendingPersistence() {
-        pendingPersistenceJob?.join()
+        while (true) {
+            val snapshot = synchronized(activePersistenceJobs) { activePersistenceJobs.toList() }
+            if (snapshot.isEmpty()) break
+            snapshot.forEach { it.join() }
+        }
     }
 
     private fun launchPersistenceWork(block: suspend () -> Unit) {
@@ -89,16 +97,24 @@ class WorkoutStructuralPersistenceController(
                 block()
             }
         }
-        pendingPersistenceJob = job
+        activePersistenceJobs.add(job)
+        job.invokeOnCompletion { activePersistenceJobs.remove(job) }
         job.start()
     }
 
     suspend fun commitStructuralPersistence(scope: ReplacementPersistenceScopeV2) {
+        ports.awaitRecordingIdle()
         if (!ports.canMutateWorkout()) return
         val state = getState()
         val change = state.pendingStructuralPersistence ?: return
         if (programId.isBlank() || scope == ReplacementPersistenceScopeV2.SESSION_ONLY) {
-            updateState { it.copy(pendingStructuralPersistence = null) }
+            updateState { current ->
+                current.copy(
+                    pendingStructuralPersistence = if (current.pendingStructuralPersistence == change) null else current.pendingStructuralPersistence,
+                    pendingStructuralChanges = current.pendingStructuralChanges.filterNot { it.operationId == change.operationId },
+                )
+            }
+            ports.persistOngoingState()
             publishVolumeAdvanceIfNeeded()
             return
         }
@@ -106,90 +122,185 @@ class WorkoutStructuralPersistenceController(
         if (!structuralCommitInFlight.compareAndSet(false, true)) return
         launchPersistenceWork {
             try {
-                val nowMs = System.currentTimeMillis()
-                val program = repository.getProgramById(programId)
-                val location = program?.let { findSessionLocation(it, sessionId, state) }
-                val effectiveScope = sanitizeLiveEditPersistenceScope(program, scope)
-                if (effectiveScope == ReplacementPersistenceScopeV2.PERMANENT &&
-                    program != null && location != null && hasDuplicateSessionIdentityInWeek(program, location)
-                ) {
-                    ports.onMutationRejected(
-                        "No se pudo guardar permanentemente: la semana activa contiene sesiones con el mismo identificador. " +
-                            "La edición se conserva en esta sesión y el programa no se modificó.",
-                    )
-                    return@launchPersistenceWork
-                }
-                var sourceOnlyBecauseLineageIsMissing = false
-                val saved = if (effectiveScope == ReplacementPersistenceScopeV2.PERMANENT && program != null && location != null) {
-                    val source = sourceSessionAtLocation(program, location) ?: return@launchPersistenceWork
-                    val expectedLineage = (change as? PendingStructuralChange.UpdateExercisePrescription)?.sourceLogicalLineageId
-                        ?: state.session?.logicalLineageId
-                        ?: logicalLineageFor(program, source)
-                    val hasFutureWeeks = com.example.kpkn.domain.training.ProgramLineageNormalizer.hasFutureWeeksOfVariant(
-                        program = program,
-                        sourceWeekOrdinal = location.programWeekOrdinal,
-                        variant = location.weekVariant,
-                    )
-                    sourceOnlyBecauseLineageIsMissing = expectedLineage.isNullOrBlank() && hasFutureWeeks
-                    repository.commitLiveProgramLineageEditNow(
-                        programId = programId,
-                        weekId = location.weekId,
-                        macroIndex = location.macroIndex,
-                        mesoIndex = location.mesoIndex,
-                        sessionId = sessionId,
-                        variant = (change as? PendingStructuralChange.UpdateExercisePrescription)?.activeMode ?: state.activeMode,
-                        operationId = change.operationId,
-                        reason = structuralChangeReason(change),
-                        transform = { latestProgram ->
-                            val latestLocation = findSessionLocation(latestProgram, sessionId, state) ?: return@commitLiveProgramLineageEditNow null
-                            if (!sameSourceLocation(location, latestLocation)) return@commitLiveProgramLineageEditNow null
-                            val latestSource = sourceSessionAtLocation(latestProgram, latestLocation)
-                                ?: return@commitLiveProgramLineageEditNow null
-                            if (expectedLineage != null && logicalLineageFor(latestProgram, latestSource) != expectedLineage) {
-                                return@commitLiveProgramLineageEditNow null
-                            }
-                            val changed = applyStructuralChangeToBlock(
-                                latestProgram,
-                                latestLocation,
-                                change,
-                                state,
-                                nowMs,
-                                expectedLineage,
-                            )
-                            if (changed == latestProgram) null else applyManualOverridesForChangedSessions(
-                                before = latestProgram,
-                                after = changed,
-                                reason = "Edición permanente en vivo",
-                                nowMs = nowMs,
-                                sourceSessionId = sessionId,
-                                sourceWeekId = location.weekId,
-                                templateSource = expectedLineage != null && latestProgram.simpleProgramKind == com.example.kpkn.data.models.SimpleProgramKind.CYCLIC,
-                            )
-                        },
-                    ) != null
-                } else false
-                if (!saved) {
-                    ports.onMutationRejected("No se pudo guardar el cambio en el programa. Se conserva tu sesión; reintenta o elige «Solo hoy».")
-                    return@launchPersistenceWork
-                }
-                if (sourceOnlyBecauseLineageIsMissing) {
-                    ports.onScopeNotice("El cambio se guardó solo en esta sesión; las semanas futuras no se modificaron.")
-                }
-                ports.invalidateEditorDraft(nowMs)
-                updateState { current ->
-                    if (current.pendingStructuralPersistence == change) {
-                        current.copy(pendingStructuralPersistence = null)
-                    } else current
-                }
+                persistSingleStructuralChange(change, getState(), notifyRejections = true)
+                ports.persistOngoingState()
                 publishVolumeAdvanceIfNeeded()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                runCatching {
+                    android.util.Log.w("WorkoutPersistence", "commitStructuralPersistence failed", error)
+                }
                 ports.onMutationRejected("No se pudo guardar el cambio en el programa. Se conserva tu sesión; reintenta o elige «Solo hoy».")
             } finally {
                 structuralCommitInFlight.set(false)
             }
         }
+    }
+
+    suspend fun commitAllPendingStructuralChanges(scope: ReplacementPersistenceScopeV2) {
+        ports.awaitRecordingIdle()
+        if (!ports.canMutateWorkout()) return
+        val state = getState()
+        if (state.pendingStructuralChanges.isEmpty() && state.pendingStructuralPersistence == null) return
+        if (programId.isBlank() || scope == ReplacementPersistenceScopeV2.SESSION_ONLY) {
+            updateState {
+                it.copy(
+                    pendingStructuralPersistence = null,
+                    pendingStructuralChanges = emptyList(),
+                )
+            }
+            ports.persistOngoingState()
+            publishVolumeAdvanceIfNeeded()
+            return
+        }
+        if (!structuralCommitInFlight.compareAndSet(false, true)) return
+        launchPersistenceWork {
+            try {
+                val queue = getState().pendingStructuralChanges.toList()
+                for (change in queue) {
+                    val ok = persistSingleStructuralChange(change, getState(), notifyRejections = true)
+                    if (!ok) break
+                }
+                ports.persistOngoingState()
+                publishVolumeAdvanceIfNeeded()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                runCatching {
+                    android.util.Log.w("WorkoutPersistence", "commitAllPendingStructuralChanges failed", error)
+                }
+                ports.onMutationRejected("No se pudo guardar uno de los cambios en el programa. Reintenta o elige «Solo hoy».")
+            } finally {
+                structuralCommitInFlight.set(false)
+            }
+        }
+    }
+
+    private suspend fun persistSingleStructuralChange(
+        change: PendingStructuralChange,
+        state: WorkoutUiState,
+        notifyRejections: Boolean,
+    ): Boolean {
+        val nowMs = System.currentTimeMillis()
+        val program = repository.getProgramById(programId)
+        val location = program?.let { findSessionLocation(it, sessionId, state) }
+        val effectiveScope = sanitizeLiveEditPersistenceScope(program, ReplacementPersistenceScopeV2.PERMANENT)
+        if (effectiveScope == ReplacementPersistenceScopeV2.PERMANENT &&
+            program != null && location != null && hasDuplicateSessionIdentityInWeek(program, location)
+        ) {
+            if (notifyRejections) {
+                ports.onMutationRejected(
+                    "No se pudo guardar permanentemente: la semana activa contiene sesiones con el mismo identificador. " +
+                        "La edición se conserva en esta sesión y el programa no se modificó.",
+                )
+            }
+            return false
+        }
+        var sourceOnlyBecauseLineageIsMissing = false
+        var skippedFutureCount = 0
+        var alreadySynced = false
+        var sourceExerciseMissingFromProgram = false
+        val saved = if (effectiveScope == ReplacementPersistenceScopeV2.PERMANENT && program != null && location != null) {
+            val source = sourceSessionAtLocation(program, location) ?: return false
+            val expectedLineage = ((change as? PendingStructuralChange.UpdateExercisePrescription)?.sourceLogicalLineageId
+                ?: state.session?.logicalLineageId)
+                ?.takeIf { it.isNotBlank() }
+                ?: logicalLineageFor(program, source)
+            val hasFutureWeeks = com.example.kpkn.domain.training.ProgramLineageNormalizer.hasFutureWeeksOfVariant(
+                program = program,
+                sourceWeekOrdinal = location.programWeekOrdinal,
+                variant = location.weekVariant,
+            )
+            sourceOnlyBecauseLineageIsMissing = expectedLineage.isNullOrBlank() && hasFutureWeeks
+            repository.commitLiveProgramLineageEditNow(
+                programId = programId,
+                weekId = location.weekId,
+                macroIndex = location.macroIndex,
+                mesoIndex = location.mesoIndex,
+                sessionId = sessionId,
+                variant = when (change) {
+                    is PendingStructuralChange.UpdateExercisePrescription -> change.activeMode
+                    is PendingStructuralChange.AddSuperset -> change.activeMode
+                    else -> state.activeMode
+                },
+                operationId = change.operationId,
+                reason = structuralChangeReason(change),
+                transform = { latestProgram ->
+                    val latestLocation = findSessionLocation(latestProgram, sessionId, state) ?: return@commitLiveProgramLineageEditNow null
+                    if (!sameSourceLocation(location, latestLocation)) return@commitLiveProgramLineageEditNow null
+                    val latestSource = sourceSessionAtLocation(latestProgram, latestLocation)
+                        ?: return@commitLiveProgramLineageEditNow null
+                    if (expectedLineage != null && !sameLogicalLineage(expectedLineage, logicalLineageFor(latestProgram, latestSource))) {
+                        return@commitLiveProgramLineageEditNow null
+                    }
+                    val result = applyStructuralChangeToBlockResult(
+                        latestProgram,
+                        latestLocation,
+                        change,
+                        state,
+                        nowMs,
+                        expectedLineage,
+                    )
+                    skippedFutureCount = result.skippedFutures
+                    sourceExerciseMissingFromProgram = result.sourceMissing
+                    if (result.sourceMissing) {
+                        return@commitLiveProgramLineageEditNow null
+                    }
+                    if (result.program == latestProgram) {
+                        if (result.sourceMatched && result.skippedFutures == 0) {
+                            alreadySynced = true
+                        }
+                        return@commitLiveProgramLineageEditNow null
+                    }
+                    applyManualOverridesForChangedSessions(
+                        before = latestProgram,
+                        after = result.program,
+                        reason = "Edición permanente en vivo",
+                        nowMs = nowMs,
+                        sourceSessionId = sessionId,
+                        sourceWeekId = location.weekId,
+                        templateSource = expectedLineage != null && latestProgram.simpleProgramKind == com.example.kpkn.data.models.SimpleProgramKind.CYCLIC,
+                    )
+                },
+            ) != null
+        } else false
+        if (!saved && !alreadySynced) {
+            runCatching {
+                android.util.Log.w(
+                    "WorkoutPersistence",
+                    "commitStructuralPersistence rejected programId=$programId sessionId=$sessionId change=${change::class.simpleName} sourceMissing=$sourceExerciseMissingFromProgram",
+                )
+            }
+            if (notifyRejections) {
+                val isSingleExerciseChange = change is PendingStructuralChange.UpdateExercisePrescription ||
+                    change is PendingStructuralChange.AddSet ||
+                    change is PendingStructuralChange.RemoveSet ||
+                    change is PendingStructuralChange.RemoveExercise
+                val message = if (sourceExerciseMissingFromProgram && isSingleExerciseChange) {
+                    "Este ejercicio solo existe en la sesión de hoy y no forma parte del programa."
+                } else {
+                    "No se pudo guardar el cambio en el programa. Se conserva tu sesión; reintenta o elige «Solo hoy»."
+                }
+                ports.onMutationRejected(message)
+            }
+            return false
+        }
+        if (sourceOnlyBecauseLineageIsMissing) {
+            ports.onScopeNotice("El cambio se guardó solo en esta sesión; las semanas futuras no se modificaron.")
+        } else if (skippedFutureCount > 0) {
+            ports.onScopeNotice("Se guardó el cambio. Algunas semanas futuras con estructura distinta se conservaron sin cambios.")
+        }
+        ports.invalidateEditorDraft(nowMs)
+        updateState { current ->
+            current.copy(
+                pendingStructuralPersistence = if (current.pendingStructuralPersistence?.operationId == change.operationId) {
+                    null
+                } else current.pendingStructuralPersistence,
+                pendingStructuralChanges = current.pendingStructuralChanges.filterNot { it.operationId == change.operationId },
+            )
+        }
+        return true
     }
 
     private fun publishVolumeAdvanceIfNeeded() {
@@ -262,6 +373,14 @@ class WorkoutStructuralPersistenceController(
         is PendingStructuralChange.UpdateExercisePrescription -> "Actualizó la prescripción de ${change.exerciseName}"
     }
 
+    private data class BlockStructuralResult(
+        val program: Program,
+        val sourceChanged: Boolean,
+        val sourceMatched: Boolean,
+        val sourceMissing: Boolean,
+        val skippedFutures: Int,
+    )
+
     private fun applyStructuralChangeToBlock(
         program: Program,
         location: SessionLocationCursor,
@@ -269,7 +388,23 @@ class WorkoutStructuralPersistenceController(
         state: WorkoutUiState,
         nowMs: Long = System.currentTimeMillis(),
         expectedLineage: String? = null,
-    ): Program {
+    ): Program = applyStructuralChangeToBlockResult(
+        program = program,
+        location = location,
+        change = change,
+        state = state,
+        nowMs = nowMs,
+        expectedLineage = expectedLineage,
+    ).program
+
+    private fun applyStructuralChangeToBlockResult(
+        program: Program,
+        location: SessionLocationCursor,
+        change: PendingStructuralChange,
+        state: WorkoutUiState,
+        nowMs: Long = System.currentTimeMillis(),
+        expectedLineage: String? = null,
+    ): BlockStructuralResult {
         val sourceSession = program.macrocycles.getOrNull(location.macroIndex)
             ?.blocks?.getOrNull(location.blockIndex)?.mesocycles
             ?.getOrNull(location.mesoLocalIndex)
@@ -277,11 +412,16 @@ class WorkoutStructuralPersistenceController(
             ?.firstOrNull { it.id == location.weekId }
             ?.sessions
             ?.firstOrNull { it.id == sessionId }
-            ?: return program
-        if (expectedLineage != null && logicalLineageFor(program, sourceSession) != expectedLineage) return program
+            ?: return BlockStructuralResult(program, sourceChanged = false, sourceMatched = false, sourceMissing = true, skippedFutures = 0)
+        if (expectedLineage != null && !sameLogicalLineage(expectedLineage, logicalLineageFor(program, sourceSession))) {
+            return BlockStructuralResult(program, sourceChanged = false, sourceMatched = false, sourceMissing = false, skippedFutures = 0)
+        }
 
         var sourceChanged = false
-        var mappingFailed = false
+        var futureChanged = false
+        var sourceMatched = false
+        var sourceFailed = false
+        var skippedFutures = 0
         var programWeekOrdinal = 0
         val updated = program.copy(macrocycles = program.macrocycles.mapIndexed { macroIndex, macro ->
             macro.copy(blocks = macro.blocks.mapIndexed { blockIndex, block ->
@@ -298,18 +438,23 @@ class WorkoutStructuralPersistenceController(
                                 target.id == sessionId
                             val sameFutureLineage = expectedLineage != null &&
                                 weekOrdinal > location.programWeekOrdinal &&
-                                week.variant == location.weekVariant &&
-                                logicalLineageFor(program, target) == expectedLineage
+                                (week.variant ?: WeekVariant.A) == (location.weekVariant ?: WeekVariant.A) &&
+                                sameLogicalLineage(expectedLineage, logicalLineageFor(program, target))
                             if (!exactSource && !sameFutureLineage) return@sessionLoop target
+                            var occurrenceFailed = false
                             val changedSession = applyPendingStructuralChangeToSession(
                                 target,
                                 change,
                                 state,
                                 isSourceOccurrence = exactSource,
-                                onMappingFailure = { mappingFailed = true },
+                                onMappingFailure = {
+                                    occurrenceFailed = true
+                                    if (exactSource) sourceFailed = true else skippedFutures++
+                                },
                             )
-                            if (changedSession == target) target else {
-                                if (exactSource) sourceChanged = true
+                            if (exactSource && !occurrenceFailed) sourceMatched = true
+                            if (occurrenceFailed || changedSession == target) target else {
+                                if (exactSource) sourceChanged = true else futureChanged = true
                                 changedSession.copy(lastModifiedAtMs = nowMs)
                             }
                         }
@@ -318,8 +463,23 @@ class WorkoutStructuralPersistenceController(
                 })
             })
         })
-        if (!sourceChanged || mappingFailed) return program
-        return updated
+        val anyChanged = sourceChanged || futureChanged || updated != program
+        if (!anyChanged || !sourceMatched || sourceFailed) {
+            return BlockStructuralResult(
+                program = program,
+                sourceChanged = false,
+                sourceMatched = sourceMatched && !sourceFailed,
+                sourceMissing = sourceFailed,
+                skippedFutures = skippedFutures,
+            )
+        }
+        return BlockStructuralResult(
+            program = updated,
+            sourceChanged = true,
+            sourceMatched = true,
+            sourceMissing = false,
+            skippedFutures = skippedFutures,
+        )
     }
 
     private fun applyPendingStructuralChangeToSession(
@@ -339,15 +499,24 @@ class WorkoutStructuralPersistenceController(
         when (change) {
             is PendingStructuralChange.AddSet -> {
                 val targetExercise = if (change.targetExercise != null) {
-                    uniqueExerciseFor(modeSession, change.targetExercise)
+                    resolveExerciseForOccurrence(modeSession, change.targetExercise, isSourceOccurrence)
                 } else if (isSourceOccurrence) {
                     change.exerciseSlot?.let { modeSession.exerciseAtSlot(it) }
                         ?: change.exerciseCanonicalKey?.let { key ->
                         modeSession.allExercises().firstOrNull { it.resolvedCanonicalExerciseId().equals(key, ignoreCase = true) }
                     }
                         ?: modeSession.allExercises().firstOrNull { it.id == change.exerciseId }
-                } else null
-                if (targetExercise == null || (!isSourceOccurrence && change.plannedSlotId.isNullOrBlank())) {
+                } else {
+                    change.exerciseCanonicalKey?.takeIf { it.isNotBlank() }?.let { key ->
+                        modeSession.allExercises().filter { it.resolvedCanonicalExerciseId().equals(key, ignoreCase = true) }.singleOrNull()
+                    }
+                }
+                val allowOrdinalFallback = !isSourceOccurrence &&
+                    targetExercise != null &&
+                    change.targetExercise?.hasStableRecipeSlot != true &&
+                    change.afterPlannedSlotId.isNullOrBlank() &&
+                    targetExercise.sets.none { !it.plannedSlotId.isNullOrBlank() }
+                if (targetExercise == null || (!isSourceOccurrence && change.plannedSlotId.isNullOrBlank() && !allowOrdinalFallback)) {
                     onMappingFailure()
                     return@withModeSession modeSession
                 }
@@ -360,13 +529,16 @@ class WorkoutStructuralPersistenceController(
                             val anchors = sets.mapIndexedNotNull { index, set ->
                                 index.takeIf { set.plannedSlotId == change.afterPlannedSlotId }
                             }
-                            anchors.singleOrNull()?.plus(1) ?: run {
+                            anchors.singleOrNull()?.plus(1) ?: if (allowOrdinalFallback) {
+                                (change.sourceSetOrdinal ?: sets.size).coerceIn(0, sets.size)
+                            } else {
                                 onMappingFailure()
                                 return@replaceExerciseById exercise
                             }
                         }
                         change.sourceSetOrdinal == 0 -> 0
                         change.sourceSetOrdinal == null || change.sourceSetOrdinal == sets.size -> sets.size
+                        allowOrdinalFallback -> change.sourceSetOrdinal.coerceIn(0, sets.size)
                         else -> {
                             onMappingFailure()
                             return@replaceExerciseById exercise
@@ -376,7 +548,7 @@ class WorkoutStructuralPersistenceController(
                         insertionIndex,
                         plannedSetAfterLast(
                             exercise,
-                            id = change.newSetId,
+                            id = if (isSourceOccurrence) change.newSetId else UUID.randomUUID().toString(),
                             plannedSlotId = change.plannedSlotId,
                         ),
                     )
@@ -385,7 +557,7 @@ class WorkoutStructuralPersistenceController(
             }
             is PendingStructuralChange.AddExercise -> {
                 val afterExercise = if (change.afterExerciseTarget != null) {
-                    uniqueExerciseFor(modeSession, change.afterExerciseTarget)
+                    resolveExerciseForOccurrence(modeSession, change.afterExerciseTarget, isSourceOccurrence)
                 } else if (isSourceOccurrence) {
                     change.afterExerciseSlot?.let { modeSession.exerciseAtSlot(it) }
                         ?: change.afterExerciseCanonicalKey?.let { key ->
@@ -393,23 +565,31 @@ class WorkoutStructuralPersistenceController(
                     }
                 } else null
                 val template = change.newExerciseTemplate ?: return@withModeSession modeSession
-                if ((!isSourceOccurrence && change.afterExerciseTarget == null) ||
+                if ((!isSourceOccurrence && change.afterExerciseTarget == null && change.afterExerciseId.isNotBlank()) ||
                     (change.afterExerciseTarget != null && afterExercise == null) ||
                     (change.afterExerciseId.isNotBlank() && afterExercise == null)
                 ) {
                     onMappingFailure()
                     return@withModeSession modeSession
                 }
-                val cloned = template.copy(id = change.newExerciseId)
+                val cloned = if (isSourceOccurrence) {
+                    template.copy(id = change.newExerciseId)
+                } else {
+                    template.copy(
+                        id = UUID.randomUUID().toString(),
+                        occurrenceId = null,
+                        sets = template.sets.map { it.copy(id = UUID.randomUUID().toString()) },
+                    )
+                }
                 if (afterExercise == null) insertExerciseAtEnd(modeSession, cloned)
                 else insertExerciseAfter(modeSession, afterExercise.id, cloned)
             }
             is PendingStructuralChange.AddExercises -> {
                 var current = modeSession
                 var afterId = if (change.afterExerciseTarget != null) {
-                    uniqueExerciseFor(modeSession, change.afterExerciseTarget)?.id
+                    resolveExerciseForOccurrence(modeSession, change.afterExerciseTarget, isSourceOccurrence)?.id
                 } else if (isSourceOccurrence) change.afterExerciseId else null
-                if ((!isSourceOccurrence && change.afterExerciseTarget == null) ||
+                if ((!isSourceOccurrence && change.afterExerciseTarget == null && !change.afterExerciseId.isNullOrBlank()) ||
                     ((change.afterExerciseTarget != null || change.afterExerciseId != null) && afterId == null) ||
                     (afterId != null && modeSession.allExercises().none { it.id == afterId })
                 ) {
@@ -418,7 +598,16 @@ class WorkoutStructuralPersistenceController(
                 }
                 val templates = change.newExerciseTemplates.takeIf { it.size == change.newExerciseIds.size }
                     ?: run { onMappingFailure(); return@withModeSession modeSession }
-                templates.forEach { template ->
+                templates.forEach { rawTemplate ->
+                    val template = if (isSourceOccurrence) {
+                        rawTemplate
+                    } else {
+                        rawTemplate.copy(
+                            id = UUID.randomUUID().toString(),
+                            occurrenceId = null,
+                            sets = rawTemplate.sets.map { it.copy(id = UUID.randomUUID().toString()) },
+                        )
+                    }
                     current = if (afterId == null) insertExerciseAtEnd(current, template)
                     else insertExerciseAfter(current, afterId, template)
                     afterId = template.id
@@ -426,27 +615,51 @@ class WorkoutStructuralPersistenceController(
                 current
             }
             is PendingStructuralChange.AddSuperset -> {
-                val mappedIds = if (change.exerciseTargets.isEmpty()) {
+                val liveById = state.session
+                    ?.let { ports.sessionForActiveMode(it, change.activeMode) }
+                    ?.allExercises()
+                    ?.associateBy { it.id }
+                    .orEmpty()
+                val addedById = change.addedExercises.associateBy { it.id } + liveById
+                val clonedLiveById = mutableMapOf<String, Exercise>()
+                val mappedIds = if (change.exerciseTargets.isEmpty() && change.addedExercises.isEmpty()) {
                     if (!isSourceOccurrence) {
                         onMappingFailure()
                         return@withModeSession modeSession
                     }
-                    val liveIds = state.session
-                        ?.let { ports.sessionForActiveMode(it, change.activeMode) }
-                        ?.allExercises()
-                        ?.map { it.id }
-                        ?.toSet()
-                        .orEmpty()
+                    val liveIds = liveById.keys
                     change.newExerciseIds.takeIf { ids -> ids.all { it in liveIds } }
                         ?: run { onMappingFailure(); return@withModeSession modeSession }
                 } else {
                     change.newExerciseIds.map { sourceId ->
                         val identity = change.exerciseTargets[sourceId]
-                        identity?.let { uniqueExerciseFor(modeSession, it)?.id }
+                        if (identity != null) {
+                            resolveExerciseForOccurrence(modeSession, identity, isSourceOccurrence)?.id
+                        } else {
+                            val template = addedById[sourceId] ?: return@map null
+                            if (isSourceOccurrence) {
+                                clonedLiveById[sourceId] = template.copy(id = sourceId)
+                                sourceId
+                            } else {
+                                val nextId = UUID.randomUUID().toString()
+                                clonedLiveById[nextId] = template.copy(
+                                    id = nextId,
+                                    occurrenceId = null,
+                                    recipeDayId = null,
+                                    recipeSlotId = null,
+                                    supersetGroupRef = change.groupId,
+                                    supersetId = change.groupId,
+                                    sets = template.sets.map { it.copy(id = UUID.randomUUID().toString()) },
+                                )
+                                nextId
+                            }
+                        }
                     }.takeIf { ids -> ids.all { it != null } }?.filterNotNull()
                         ?: run { onMappingFailure(); return@withModeSession modeSession }
                 }
-                val mappedAfterTarget = change.afterExerciseTarget?.let { uniqueExerciseFor(modeSession, it) }
+                val mappedAfterTarget = change.afterExerciseTarget?.let {
+                    resolveExerciseForOccurrence(modeSession, it, isSourceOccurrence)
+                }
                 if (change.afterExerciseTarget != null && mappedAfterTarget == null) {
                     onMappingFailure()
                     return@withModeSession modeSession
@@ -455,7 +668,7 @@ class WorkoutStructuralPersistenceController(
                 val mappedAnchor = mappedAfterTarget?.id
                     ?: remappedIds[change.afterExerciseId]
                     ?: change.afterExerciseId
-                if (change.afterExerciseId != null && modeSession.allExercises().none { it.id == mappedAnchor }) {
+                if (change.afterExerciseId != null && mappedAnchor == null) {
                     onMappingFailure()
                     return@withModeSession modeSession
                 }
@@ -473,11 +686,7 @@ class WorkoutStructuralPersistenceController(
                 )
                 replayAddSupersetOnModeSession(
                     modeSession = modeSession,
-                    liveExercisesById = state.session
-                        ?.let { ports.sessionForActiveMode(it, change.activeMode) }
-                        ?.allExercises()
-                        ?.associateBy { it.id }
-                        .orEmpty(),
+                    liveExercisesById = clonedLiveById.ifEmpty { liveById },
                     change = replayChange,
                     insertAfter = ::insertExerciseAfter,
                     insertEnd = ::insertExerciseAtEnd,
@@ -487,7 +696,7 @@ class WorkoutStructuralPersistenceController(
                 val groupId = if (change.targetExercises.isEmpty()) {
                     if (isSourceOccurrence) change.groupId else null
                 } else {
-                    val targetIds = change.targetExercises.map { uniqueExerciseFor(modeSession, it)?.id }
+                    val targetIds = change.targetExercises.map { resolveExerciseForOccurrence(modeSession, it, isSourceOccurrence)?.id }
                         .takeIf { ids -> ids.all { it != null } }?.filterNotNull()?.toSet()
                         ?: run { onMappingFailure(); return@withModeSession modeSession }
                     modeSession.allSupersetGroups().firstOrNull { group ->
@@ -503,51 +712,80 @@ class WorkoutStructuralPersistenceController(
                         modeSession
                     }
                 } else {
-                    val ids = change.orderedExerciseTargets.map { uniqueExerciseFor(modeSession, it)?.id }
+                    val ids = change.orderedExerciseTargets.map { resolveExerciseForOccurrence(modeSession, it, isSourceOccurrence)?.id }
                         .takeIf { matches -> matches.all { it != null } }?.filterNotNull()
-                        ?: run { onMappingFailure(); return@withModeSession modeSession }
+                        ?: run {
+                            if (change.orderedExerciseCanonicalKeys.isNotEmpty() &&
+                                change.orderedExerciseTargets.none { it.hasStableRecipeSlot }
+                            ) {
+                                return@withModeSession reorderSessionByCanonicalKeys(modeSession, change)
+                            }
+                            onMappingFailure()
+                            return@withModeSession modeSession
+                        }
                     LiveSessionReorder.plan(modeSession, ids).session
                 }
             }
             is PendingStructuralChange.RemoveSet -> {
                 val targetExercise = if (change.targetExercise != null) {
-                    uniqueExerciseFor(modeSession, change.targetExercise)
+                    resolveExerciseForOccurrence(modeSession, change.targetExercise, isSourceOccurrence)
                 } else if (isSourceOccurrence) {
                     change.exerciseSlot?.let { modeSession.exerciseAtSlot(it) }
                         ?: change.exerciseCanonicalKey?.let { key ->
                         modeSession.allExercises().firstOrNull { it.resolvedCanonicalExerciseId().equals(key, ignoreCase = true) }
                     }
                         ?: modeSession.allExercises().firstOrNull { it.id == change.exerciseId }
-                } else null
+                } else {
+                    change.exerciseCanonicalKey?.takeIf { it.isNotBlank() }?.let { key ->
+                        modeSession.allExercises().filter { it.resolvedCanonicalExerciseId().equals(key, ignoreCase = true) }.singleOrNull()
+                    }
+                }
                 if (targetExercise == null) {
                     onMappingFailure()
                     return@withModeSession modeSession
                 }
+                val allowOrdinalFallback = !isSourceOccurrence &&
+                    change.targetExercise?.hasStableRecipeSlot != true &&
+                    targetExercise.sets.none { !it.plannedSlotId.isNullOrBlank() }
                 val matchingSetIndices = if (isSourceOccurrence) {
                     change.targetSetId?.let { setId ->
                         targetExercise.sets.mapIndexedNotNull { index, set -> index.takeIf { set.id == setId } }
-                    }.orEmpty()
+                    }.orEmpty().ifEmpty {
+                        change.plannedSlotId?.takeIf { it.isNotBlank() }?.let { slotId ->
+                            targetExercise.sets.mapIndexedNotNull { index, set -> index.takeIf { set.plannedSlotId == slotId } }
+                        }.orEmpty()
+                    }
                 } else {
                     change.plannedSlotId?.takeIf { it.isNotBlank() }?.let { slotId ->
                         targetExercise.sets.mapIndexedNotNull { index, set -> index.takeIf { set.plannedSlotId == slotId } }
                     }.orEmpty()
                 }
                 val targetSetIndex = when {
-                    isSourceOccurrence && change.targetSetId.isNullOrBlank() -> change.setIndex.takeIf { it in targetExercise.sets.indices }
-                    else -> matchingSetIndices.singleOrNull()
+                    matchingSetIndices.isNotEmpty() -> matchingSetIndices.singleOrNull()
+                    isSourceOccurrence -> change.setIndex.takeIf { it in targetExercise.sets.indices }
+                    change.plannedSlotId.isNullOrBlank() &&
+                        change.targetExercise?.hasStableRecipeSlot != true &&
+                        targetExercise.sets.getOrNull(change.setIndex)?.plannedSlotId.isNullOrBlank() ->
+                        change.setIndex.takeIf { it in targetExercise.sets.indices }
+                    allowOrdinalFallback -> change.setIndex.takeIf { it in targetExercise.sets.indices }
+                    else -> null
                 } ?: run { onMappingFailure(); return@withModeSession modeSession }
                 WorkoutStructuralEditor.removeSetFromExercise(modeSession, targetExercise.id, targetSetIndex)
             }
             is PendingStructuralChange.RemoveExercise -> {
                 val targetExercise = if (change.targetExercise != null) {
-                    uniqueExerciseFor(modeSession, change.targetExercise)
+                    resolveExerciseForOccurrence(modeSession, change.targetExercise, isSourceOccurrence)
                 } else if (isSourceOccurrence) {
                     change.exerciseSlot?.let { modeSession.exerciseAtSlot(it) }
                         ?: change.exerciseCanonicalKey?.let { key ->
                         modeSession.allExercises().firstOrNull { it.resolvedCanonicalExerciseId().equals(key, ignoreCase = true) }
                     }
                         ?: modeSession.allExercises().firstOrNull { it.id == change.exerciseId }
-                } else null
+                } else {
+                    change.exerciseCanonicalKey?.takeIf { it.isNotBlank() }?.let { key ->
+                        modeSession.allExercises().filter { it.resolvedCanonicalExerciseId().equals(key, ignoreCase = true) }.singleOrNull()
+                    }
+                }
                 if (targetExercise == null) {
                     onMappingFailure()
                     return@withModeSession modeSession
@@ -556,7 +794,7 @@ class WorkoutStructuralPersistenceController(
             }
             is PendingStructuralChange.RemoveExercises -> {
                 val ids = if (change.targetExercises.isNotEmpty()) {
-                    change.targetExercises.map { uniqueExerciseFor(modeSession, it)?.id }
+                    change.targetExercises.map { resolveExerciseForOccurrence(modeSession, it, isSourceOccurrence)?.id }
                         .takeIf { matches -> matches.all { it != null } }?.filterNotNull()
                         ?: run { onMappingFailure(); return@withModeSession modeSession }
                 } else {
@@ -569,28 +807,73 @@ class WorkoutStructuralPersistenceController(
                 WorkoutStructuralEditor.removeExercisesByIds(modeSession, ids)
             }
             is PendingStructuralChange.SetExerciseRom -> {
-                if (!isSourceOccurrence) {
+                val targetExercise = change.targetExercise?.let {
+                    resolveExerciseForOccurrence(modeSession, it, isSourceOccurrence)
+                } ?: if (isSourceOccurrence) {
+                    modeSession.allExercises().firstOrNull { it.id == change.exerciseId }
+                } else null
+                if (targetExercise == null) {
                     onMappingFailure()
                     return@withModeSession modeSession
                 }
-                modeSession.replaceExerciseById(change.exerciseId) { exercise ->
-                    if (exercise.trackRom == change.trackRom) exercise else exercise.copy(trackRom = change.trackRom)
+                modeSession.replaceExerciseById(targetExercise.id) { exercise ->
+                    val nextPlannedRom = if (change.trackRom) {
+                        change.plannedRom ?: exercise.plannedRom ?: com.example.kpkn.domain.workout.RomTargetCatalog.defaultForMode(
+                            com.example.kpkn.data.models.RomScaleMode.PERCENT,
+                        )
+                    } else {
+                        exercise.plannedRom
+                    }
+                    if (exercise.trackRom == change.trackRom && exercise.plannedRom == nextPlannedRom) {
+                        exercise
+                    } else {
+                        exercise.copy(trackRom = change.trackRom, plannedRom = nextPlannedRom)
+                    }
                 }
             }
             is PendingStructuralChange.SetSessionTargetDuration -> {
                 modeSession.copy(targetDurationMinutes = change.targetDurationMinutes)
             }
             is PendingStructuralChange.UpdateExercisePrescription -> {
-                val targetExercise = uniqueExerciseFor(modeSession, change.targetExercise)
+                val targetExercise = resolveExerciseForOccurrence(modeSession, change.targetExercise, isSourceOccurrence)
                     ?: run { onMappingFailure(); return@withModeSession modeSession }
+                val allowOrdinalFallbackInFuture = !change.targetExercise.hasStableRecipeSlot &&
+                    targetExercise.sets.none { !it.plannedSlotId.isNullOrBlank() }
                 val sets = targetExercise.sets.toMutableList()
                 for (delta in change.setDeltas) {
-                    val matching = sets.mapIndexedNotNull { index, set ->
-                        val matches = if (isSourceOccurrence) set.id == delta.targetSetId
-                        else !delta.targetPlannedSlotId.isNullOrBlank() && set.plannedSlotId == delta.targetPlannedSlotId
-                        index.takeIf { matches }
+                    val matching = when {
+                        isSourceOccurrence -> {
+                            sets.mapIndexedNotNull { index, set -> index.takeIf { set.id == delta.targetSetId } }
+                                .ifEmpty {
+                                    delta.targetPlannedSlotId?.takeIf { it.isNotBlank() }?.let { slotId ->
+                                        sets.mapIndexedNotNull { index, set -> index.takeIf { set.plannedSlotId == slotId } }
+                                    }.orEmpty()
+                                }
+                                .ifEmpty {
+                                    listOfNotNull(delta.setOrdinal.takeIf { it in sets.indices })
+                                }
+                        }
+                        !delta.targetPlannedSlotId.isNullOrBlank() -> {
+                            sets.mapIndexedNotNull { index, set -> index.takeIf { set.plannedSlotId == delta.targetPlannedSlotId } }
+                        }
+                        !change.targetExercise.hasStableRecipeSlot &&
+                            sets.getOrNull(delta.setOrdinal)?.plannedSlotId.isNullOrBlank() -> {
+                            listOfNotNull(delta.setOrdinal.takeIf { it in sets.indices })
+                        }
+                        allowOrdinalFallbackInFuture -> {
+                            listOfNotNull(delta.setOrdinal.takeIf { it in sets.indices })
+                        }
+                        else -> emptyList()
                     }
-                    val targetIndex = matching.singleOrNull() ?: run {
+                    val targetIndex = matching.singleOrNull()
+                    if (targetIndex == null) {
+                        if (isSourceOccurrence) {
+                            sets.add(
+                                delta.setOrdinal.coerceIn(0, sets.size),
+                                delta.after.applyTo(ExerciseSet(id = delta.targetSetId, plannedSlotId = delta.targetPlannedSlotId)),
+                            )
+                            continue
+                        }
                         onMappingFailure()
                         return@withModeSession modeSession
                     }
@@ -601,12 +884,34 @@ class WorkoutStructuralPersistenceController(
                     sets[targetIndex] = updated
                 }
                 for (removal in change.setRemovals) {
-                    val matching = sets.mapIndexedNotNull { index, set ->
-                        val matches = if (isSourceOccurrence) set.id == removal.sourceSetId
-                        else !removal.plannedSlotId.isNullOrBlank() && set.plannedSlotId == removal.plannedSlotId
-                        index.takeIf { matches }
+                    val matching = when {
+                        isSourceOccurrence -> {
+                            sets.mapIndexedNotNull { index, set -> index.takeIf { set.id == removal.sourceSetId } }
+                                .ifEmpty {
+                                    removal.plannedSlotId?.takeIf { it.isNotBlank() }?.let { slotId ->
+                                        sets.mapIndexedNotNull { index, set -> index.takeIf { set.plannedSlotId == slotId } }
+                                    }.orEmpty()
+                                }
+                                .ifEmpty {
+                                    listOfNotNull(removal.sourceSetOrdinal?.takeIf { it in sets.indices })
+                                }
+                        }
+                        !removal.plannedSlotId.isNullOrBlank() -> {
+                            sets.mapIndexedNotNull { index, set -> index.takeIf { set.plannedSlotId == removal.plannedSlotId } }
+                        }
+                        !change.targetExercise.hasStableRecipeSlot &&
+                            removal.sourceSetOrdinal != null &&
+                            sets.getOrNull(removal.sourceSetOrdinal)?.plannedSlotId.isNullOrBlank() -> {
+                            listOfNotNull(removal.sourceSetOrdinal.takeIf { it in sets.indices })
+                        }
+                        allowOrdinalFallbackInFuture -> {
+                            listOfNotNull(removal.sourceSetOrdinal?.takeIf { it in sets.indices })
+                        }
+                        else -> emptyList()
                     }
-                    val targetIndex = matching.singleOrNull() ?: run {
+                    val targetIndex = matching.singleOrNull()
+                    if (targetIndex == null) {
+                        if (isSourceOccurrence) continue
                         onMappingFailure()
                         return@withModeSession modeSession
                     }
@@ -623,7 +928,7 @@ class WorkoutStructuralPersistenceController(
                         onMappingFailure()
                         return@withModeSession modeSession
                     }
-                    if (!isSourceOccurrence && addition.plannedSlotId.isNullOrBlank()) {
+                    if (!isSourceOccurrence && addition.plannedSlotId.isNullOrBlank() && !allowOrdinalFallbackInFuture) {
                         onMappingFailure()
                         return@withModeSession modeSession
                     }
@@ -632,15 +937,18 @@ class WorkoutStructuralPersistenceController(
                             val anchors = sets.mapIndexedNotNull { index, set ->
                                 index.takeIf { set.plannedSlotId == addition.afterPlannedSlotId }
                             }
-                            val anchorIndex = anchors.singleOrNull() ?: run {
+                            val anchorIndex = anchors.singleOrNull() ?: if (isSourceOccurrence || allowOrdinalFallbackInFuture) {
+                                (addition.setOrdinal - 1).coerceIn(-1, sets.lastIndex)
+                            } else {
                                 onMappingFailure()
                                 return@withModeSession modeSession
                             }
                             anchorIndex + 1
                         }
                         addition.insertAtStart -> 0
-                        addition.setOrdinal in 0..sets.size && (isSourceOccurrence || addition.setOrdinal == sets.size) ->
+                        addition.setOrdinal in 0..sets.size && (isSourceOccurrence || allowOrdinalFallbackInFuture || addition.setOrdinal == sets.size) ->
                             addition.setOrdinal
+                        isSourceOccurrence || allowOrdinalFallbackInFuture -> addition.setOrdinal.coerceIn(0, sets.size)
                         else -> {
                             onMappingFailure()
                             return@withModeSession modeSession
@@ -651,17 +959,95 @@ class WorkoutStructuralPersistenceController(
                         return@withModeSession modeSession
                     }
                     val added = addition.prescription.applyTo(
-                        ExerciseSet(id = addition.sourceSetId, plannedSlotId = addition.plannedSlotId),
+                        ExerciseSet(
+                            id = if (isSourceOccurrence) addition.sourceSetId else UUID.randomUUID().toString(),
+                            plannedSlotId = addition.plannedSlotId,
+                        ),
                     )
                     sets.add(insertionIndex, added)
                 }
-                modeSession.replaceExerciseById(targetExercise.id) { it.copy(sets = sets) }
+                if (change.setOrderIds.isNotEmpty() && sets.size > 1) {
+                    val slotBySourceId = buildMap {
+                        change.setDeltas.forEach { d -> if (!d.targetPlannedSlotId.isNullOrBlank()) put(d.targetSetId, d.targetPlannedSlotId) }
+                        change.setAdditions.forEach { a -> if (!a.plannedSlotId.isNullOrBlank()) put(a.sourceSetId, a.plannedSlotId) }
+                    }
+                    if (isSourceOccurrence) {
+                        val byId = sets.associateBy { it.id }
+                        val reordered = change.setOrderIds.mapNotNull { byId[it] }
+                        val seenIds = reordered.map { it.id }.toSet()
+                        if (reordered.isNotEmpty()) {
+                            sets.clear()
+                            sets.addAll(reordered + byId.values.filterNot { it.id in seenIds })
+                        }
+                    } else {
+                        val slotOrder = change.setOrderIds.mapNotNull { slotBySourceId[it] }
+                        if (slotOrder.size == change.setOrderIds.size) {
+                            val bySlot = sets.groupBy { it.plannedSlotId }
+                            if (slotOrder.all { bySlot[it]?.size == 1 }) {
+                                val reordered = slotOrder.mapNotNull { bySlot[it]?.singleOrNull() }
+                                val seenIds = reordered.map { it.id }.toSet()
+                                if (reordered.isNotEmpty()) {
+                                    sets.clear()
+                                    sets.addAll(reordered + sets.filterNot { it.id in seenIds })
+                                }
+                            }
+                        }
+                    }
+                }
+                modeSession.replaceExerciseById(targetExercise.id) { exercise ->
+                    applyExerciseLevelPrescriptionSnapshot(
+                        current = exercise.copy(sets = sets),
+                        before = change.exerciseBefore,
+                        after = change.exerciseAfter,
+                        source = isSourceOccurrence,
+                    )
+                }
             }
         }
     }
 
     private fun uniqueExerciseFor(session: Session, identity: LiveExerciseSlotIdentity): Exercise? =
         session.allExercises().filter(identity::matches).singleOrNull()
+
+    private fun resolveExerciseForOccurrence(
+        modeSession: Session,
+        identity: LiveExerciseSlotIdentity,
+        isSourceOccurrence: Boolean,
+    ): Exercise? {
+        uniqueExerciseFor(modeSession, identity)?.let { return it }
+        val all = modeSession.allExercises()
+        if (isSourceOccurrence) {
+            all.filter { it.id == identity.exerciseId }.singleOrNull()?.let { return it }
+        }
+        if (identity.hasStableRecipeSlot) return null
+
+        val configCandidates = identity.catalogConfigurationId?.takeIf { it.isNotBlank() }?.let { configId ->
+            all.filter { it.catalogConfigurationId == configId }
+        }.orEmpty()
+        val candidates = configCandidates.ifEmpty {
+            identity.canonicalExerciseKey?.takeIf { it.isNotBlank() }?.let { key ->
+                all.filter { it.resolvedCanonicalExerciseId().equals(key, ignoreCase = true) }
+            }.orEmpty()
+        }
+        if (candidates.size == 1) return candidates.single()
+        if (candidates.size > 1) {
+            identity.occurrenceOrdinalOfCanonical?.let { ordinal ->
+                candidates.getOrNull(ordinal)?.let { return it }
+            }
+            identity.exerciseSlotIndex?.let { slotIdx ->
+                val atSlot = modeSession.exerciseAtSlot(slotIdx)
+                if (atSlot != null && atSlot in candidates) return atSlot
+            }
+            return null
+        }
+        if (isSourceOccurrence) {
+            identity.exerciseSlotIndex?.let { slotIdx ->
+                val atSlot = modeSession.exerciseAtSlot(slotIdx)
+                if (atSlot != null && atSlot.id == identity.exerciseId) return atSlot
+            }
+        }
+        return null
+    }
 
     private fun findTargetSession(
         program: Program,
@@ -802,6 +1188,18 @@ class WorkoutStructuralPersistenceController(
                 0,
                 (visible.getOrNull(resolvedExerciseIdx)?.sets?.lastIndex ?: 0).coerceAtLeast(0),
             )
+        val hydratedUserTags = state.userCreatedTags.toMutableMap()
+        val addedTagsByExerciseId = mutableMapOf<String, Pair<String, List<String>>>()
+        nextMode.allExercises().forEach { ex ->
+            val prevEx = previousMode?.allExercises()?.firstOrNull { it.id == ex.id }
+            val keyChanged = prevEx != null && ports.canonicalExerciseKey(prevEx) != ports.canonicalExerciseKey(ex)
+            val tagChanged = prevEx != null && prevEx.workoutTagId != ex.workoutTagId
+            if (ex.id !in state.activeTagsByExercise || keyChanged || tagChanged) {
+                val (exKey, tags, chosen) = hydrateTagsForExercise(ex, hydratedUserTags)
+                hydratedUserTags[exKey] = tags
+                addedTagsByExerciseId[ex.id] = chosen.name to listOf(chosen.id)
+            }
+        }
 
         val transform: (WorkoutUiState) -> WorkoutUiState = {
             // El modo de carga recordado es SOLO lo que la sesión vio hacer (registros y ajustes de «Editar series»): el plan se queda
@@ -838,6 +1236,13 @@ class WorkoutStructuralPersistenceController(
                     it.postExerciseFeedbackByExerciseId,
                     liveExerciseIds,
                 ),
+                userCreatedTags = if (addedTagsByExerciseId.isNotEmpty()) hydratedUserTags else it.userCreatedTags,
+                exerciseTags = if (addedTagsByExerciseId.isNotEmpty()) {
+                    it.exerciseTags + addedTagsByExerciseId.mapValues { (_, pair) -> pair.first }
+                } else it.exerciseTags,
+                activeTagsByExercise = if (addedTagsByExerciseId.isNotEmpty()) {
+                    it.activeTagsByExercise + addedTagsByExerciseId.mapValues { (_, pair) -> pair.second }
+                } else it.activeTagsByExercise,
             )
             val previousWorking = state.activeStepKey?.let(::parseCompletedSetKey)?.takeIf { it.exerciseId == previousCurrent?.id }
             val currentExercise = ports.visibleExercises(next).getOrNull(resolvedExerciseIdx)
@@ -846,9 +1251,20 @@ class WorkoutStructuralPersistenceController(
             val resolvedStep = retainedStep?.takeIf { ports.stepKeyExists(next, it) } ?: ports.firstIncompleteStepKey(next)
             val stepOwner = ports.visibleExercises(next).filter { ex -> resolvedStep == ex.id || resolvedStep?.startsWith("${ex.id}_") == true }.maxByOrNull { ex -> ex.id.length }
             val parsed = resolvedStep?.let(::parseCompletedSetKey)?.takeIf { it.exerciseId == stepOwner?.id }
-            next.copy(activeStepKey = resolvedStep,
-                currentExerciseIdx = stepOwner?.let { ex -> ports.visibleExercises(next).indexOfFirst { it.id == ex.id } } ?: resolvedExerciseIdx,
-                currentSetIdx = parsed?.setIdx ?: resolvedSetIdx, editingState = null)
+            val nextVisible = ports.visibleExercises(next)
+            val remappedPendingPostIdx = it.pendingPostExerciseId?.let { pendingId ->
+                nextVisible.indexOfFirst { ex -> ex.id == pendingId }
+            } ?: it.pendingPostExerciseIdx
+            val hasValidPendingId = it.pendingPostExerciseId == null || remappedPendingPostIdx >= 0
+            next.copy(
+                activeStepKey = resolvedStep,
+                currentExerciseIdx = stepOwner?.let { ex -> nextVisible.indexOfFirst { it.id == ex.id } } ?: resolvedExerciseIdx,
+                currentSetIdx = parsed?.setIdx ?: resolvedSetIdx,
+                pendingPostExerciseIdx = if (hasValidPendingId) remappedPendingPostIdx else -1,
+                pendingPostExerciseId = if (hasValidPendingId) it.pendingPostExerciseId else null,
+                pendingPostExerciseTargetStepKey = if (hasValidPendingId) it.pendingPostExerciseTargetStepKey else null,
+                editingState = null,
+            )
         }
         val candidate = candidateTransform(transform(state))
         if (!ports.commitStructuralState(state, candidate)) {
@@ -911,11 +1327,20 @@ class WorkoutStructuralPersistenceController(
      * programa (la semana en curso), el mismo dato que el interruptor «Registrar ROM» del editor. Sin programa o con un programa que no
      * admite cambios en vivo, no hace nada: el ROM sigue valiendo para esta sesión.
      */
-    suspend fun persistExerciseTrackRom(exerciseId: String, trackRom: Boolean) {
+    suspend fun persistExerciseTrackRom(
+        exerciseId: String,
+        trackRom: Boolean,
+        plannedRom: com.example.kpkn.data.models.PlannedRomTarget? = null,
+    ) {
         val state = getState()
         val program = repository.getProgramById(programId) ?: return
         val location = findSessionLocation(program, sessionId, state) ?: return
-        val change = PendingStructuralChange.SetExerciseRom(exerciseId, trackRom)
+        val targetExercise = state.session?.let { s ->
+            ports.sessionForActiveMode(s, state.activeMode).let { ms ->
+                ms.allExercises().firstOrNull { it.id == exerciseId }?.let { ex -> LiveExerciseSlotIdentity.from(ex, ms) }
+            }
+        }
+        val change = PendingStructuralChange.SetExerciseRom(exerciseId, trackRom, plannedRom, targetExercise)
         try {
             repository.commitLiveProgramSessionEditNow(
                 programId = programId,
@@ -969,6 +1394,7 @@ class WorkoutStructuralPersistenceController(
     }
 
     suspend fun commitPendingReplacementPersistence(scope: ReplacementPersistenceScopeV2) {
+        ports.awaitRecordingIdle()
         if (!ports.canMutateWorkout()) return
         val state = getState()
         val prompt = state.pendingReplacementPersistencePrompt ?: return
@@ -1008,21 +1434,38 @@ class WorkoutStructuralPersistenceController(
         launchPersistenceWork {
             try {
                 val nowMs = System.currentTimeMillis()
-                val commit = persistReplacementPrompt(prompt, state, effectiveScope, nowMs)
+                val outcome = persistReplacementPrompt(prompt, state, effectiveScope, nowMs)
+                val commit = outcome.commit
                 val saved = commit != null
-                if (!saved) {
-                    ports.onMutationRejected("No se pudo guardar el reemplazo en el programa. Se conserva tu sesión; reintenta o elige «Solo esta vez».")
+                if (!saved && !outcome.alreadySynced) {
+                    runCatching {
+                        android.util.Log.w(
+                            "WorkoutPersistence",
+                            "commitPendingReplacementPersistence rejected programId=$programId sessionId=$sessionId sourceMissing=${outcome.sourceMissing}",
+                        )
+                    }
+                    val message = if (outcome.sourceMissing) {
+                        "Este ejercicio solo existe en la sesión de hoy y no forma parte del programa."
+                    } else {
+                        "No se pudo guardar el reemplazo en el programa. Se conserva tu sesión; reintenta o elige «Solo esta vez»."
+                    }
+                    ports.onMutationRejected(message)
                     return@launchPersistenceWork
                 }
                 val decisionLocation = commit?.let { findSessionLocation(it.program, sessionId, state) }
-                val hasFutureWeeks = commit != null && decisionLocation != null &&
-                    com.example.kpkn.domain.training.ProgramLineageNormalizer.hasFutureWeeksOfVariant(
-                        program = commit.program,
-                        sourceWeekOrdinal = decisionLocation.programWeekOrdinal,
-                        variant = prompt.activeMode,
-                    )
+                    ?: locationSnapshot
+                val hasFutureWeeks = (commit?.program ?: programSnapshot)?.let { prog ->
+                    decisionLocation != null &&
+                        com.example.kpkn.domain.training.ProgramLineageNormalizer.hasFutureWeeksOfVariant(
+                            program = prog,
+                            sourceWeekOrdinal = decisionLocation.programWeekOrdinal,
+                            variant = prompt.activeMode,
+                        )
+                } == true
                 if (prompt.sourceLogicalLineageId.isNullOrBlank() && hasFutureWeeks) {
                     ports.onScopeNotice("El reemplazo se guardó solo en esta sesión; las semanas futuras no se modificaron.")
+                } else if (outcome.skippedFutures > 0) {
+                    ports.onScopeNotice("Se guardó el reemplazo. Algunas semanas futuras con estructura distinta se conservaron sin cambios.")
                 }
                 decisionLocation?.let { loc ->
                     runCatching {
@@ -1054,7 +1497,10 @@ class WorkoutStructuralPersistenceController(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                runCatching {
+                    android.util.Log.w("WorkoutPersistence", "commitPendingReplacementPersistence failed", error)
+                }
                 ports.onMutationRejected("No se pudo guardar el reemplazo en el programa. Se conserva tu sesión; reintenta o elige «Solo esta vez».")
             } finally {
                 replacementCommitInFlight.set(false)
@@ -1062,21 +1508,38 @@ class WorkoutStructuralPersistenceController(
         }
     }
 
+    private data class ReplacementPersistOutcome(
+        val commit: LiveProgramEditCommit? = null,
+        val alreadySynced: Boolean = false,
+        val sourceMissing: Boolean = false,
+        val skippedFutures: Int = 0,
+    )
+
     private suspend fun persistReplacementPrompt(
         prompt: PendingReplacementPersistencePrompt,
         state: WorkoutUiState,
         scope: ReplacementPersistenceScopeV2,
         nowMs: Long,
-    ): LiveProgramEditCommit? {
-        if (scope != ReplacementPersistenceScopeV2.PERMANENT) return null
-        val snapshot = repository.getProgramById(programId) ?: return null
-        val snapshotLocation = findSessionLocation(snapshot, sessionId, state) ?: return null
-        val source = sourceSessionAtLocation(snapshot, snapshotLocation) ?: return null
+    ): ReplacementPersistOutcome {
+        if (scope != ReplacementPersistenceScopeV2.PERMANENT) return ReplacementPersistOutcome()
+        val snapshot = repository.getProgramById(programId) ?: return ReplacementPersistOutcome()
+        val snapshotLocation = findSessionLocation(snapshot, sessionId, state) ?: return ReplacementPersistOutcome()
+        val source = sourceSessionAtLocation(snapshot, snapshotLocation) ?: return ReplacementPersistOutcome()
         val target = prompt.sourceTarget ?: LiveExerciseSlotIdentity(exerciseId = prompt.exerciseId)
-        val expectedLineage = prompt.sourceLogicalLineageId
-        if (uniqueExerciseFor(ports.sessionForActiveMode(source, prompt.activeMode), target) == null) return null
+        val expectedLineage = prompt.sourceLogicalLineageId?.takeIf { it.isNotBlank() }
+        val resolvedSnapshotExercise = resolveExerciseForOccurrence(
+            ports.sessionForActiveMode(source, prompt.activeMode),
+            target,
+            isSourceOccurrence = true,
+        ) ?: return ReplacementPersistOutcome(sourceMissing = true)
+        if (replacementIsSameCatalogIdentity(resolvedSnapshotExercise, prompt.replacement)) {
+            return ReplacementPersistOutcome(alreadySynced = true)
+        }
 
-        return repository.commitLiveProgramLineageEditNow(
+        var alreadySynced = false
+        var sourceMissing = false
+        var skippedFutures = 0
+        val commit = repository.commitLiveProgramLineageEditNow(
             programId = programId,
             weekId = snapshotLocation.weekId,
             macroIndex = snapshotLocation.macroIndex,
@@ -1091,13 +1554,19 @@ class WorkoutStructuralPersistenceController(
                 if (!sameSourceLocation(snapshotLocation, latestLocation)) return@commitLiveProgramLineageEditNow null
                 val latestSource = sourceSessionAtLocation(latestProgram, latestLocation)
                     ?: return@commitLiveProgramLineageEditNow null
-                if (expectedLineage != null && logicalLineageFor(latestProgram, latestSource) != expectedLineage) {
+                if (expectedLineage != null && !sameLogicalLineage(expectedLineage, logicalLineageFor(latestProgram, latestSource))) {
                     return@commitLiveProgramLineageEditNow null
                 }
-                if (uniqueExerciseFor(ports.sessionForActiveMode(latestSource, prompt.activeMode), target) == null) {
+                val sourceMatch = resolveExerciseForOccurrence(
+                    ports.sessionForActiveMode(latestSource, prompt.activeMode),
+                    target,
+                    isSourceOccurrence = true,
+                )
+                if (sourceMatch == null) {
+                    sourceMissing = true
                     return@commitLiveProgramLineageEditNow null
                 }
-                val changed = applyReplacementToProgram(
+                val result = applyReplacementToProgramResult(
                     program = latestProgram,
                     location = latestLocation,
                     expectedLineage = expectedLineage,
@@ -1105,10 +1574,20 @@ class WorkoutStructuralPersistenceController(
                     replacement = prompt.replacement,
                     activeMode = prompt.activeMode,
                     nowMs = nowMs,
+                    selectedAspects = prompt.selectedAspects,
+                    variantName = prompt.variantName,
+                    variantGroupId = prompt.variantGroupId,
+                    variantGroupName = prompt.variantGroupName,
                 )
-                if (changed == latestProgram) null else applyManualOverridesForChangedSessions(
+                skippedFutures = result.skippedFutures
+                if (result.program == latestProgram) {
+                    if (replacementIsSameCatalogIdentity(sourceMatch, prompt.replacement)) {
+                        alreadySynced = true
+                    }
+                    null
+                } else applyManualOverridesForChangedSessions(
                     before = latestProgram,
-                    after = changed,
+                    after = result.program,
                     reason = "Reemplazo de ejercicio en vivo",
                     nowMs = nowMs,
                     sourceSessionId = sessionId,
@@ -1118,6 +1597,50 @@ class WorkoutStructuralPersistenceController(
                 )
             },
         )
+        return ReplacementPersistOutcome(
+            commit = commit,
+            alreadySynced = alreadySynced,
+            sourceMissing = sourceMissing,
+            skippedFutures = skippedFutures,
+        )
+    }
+
+    private fun hydrateTagsForExercise(
+        exercise: Exercise,
+        existingUserTags: Map<String, List<WorkoutTag>>,
+    ): Triple<String, List<WorkoutTag>, WorkoutTag> {
+        val exKey = ports.canonicalExerciseKey(exercise)
+        val mergedTags = (repository.getWorkoutTagsForExercise(exKey) + existingUserTags[exKey].orEmpty())
+            .distinctBy { it.id }
+            .toMutableList()
+        val anyNonDefaultOwnsUntagged = mergedTags.any {
+            !it.isDefault && !WorkoutTagResolver.isDefaultName(it.name) && it.ownsUntaggedHistory
+        }
+        val existingDefault = mergedTags.firstOrNull { it.isDefault || WorkoutTagResolver.isDefaultName(it.name) }
+        val defaultTag = existingDefault?.let { existing ->
+            existing.copy(isDefault = true, ownsUntaggedHistory = !anyNonDefaultOwnsUntagged).also { updated ->
+                if (updated != existing) repository.upsertWorkoutTag(updated)
+            }
+        } ?: WorkoutTagResolver.withNormalized(
+            WorkoutTag(
+                id = UUID.randomUUID().toString(),
+                name = WorkoutTagResolver.DEFAULT_TAG_NAME,
+                exerciseKey = exKey,
+                createdAtIso = java.time.Instant.now().toString(),
+                lastUsedAtIso = java.time.Instant.now().toString(),
+                ownsUntaggedHistory = !anyNonDefaultOwnsUntagged,
+                isDefault = true,
+            ),
+        ).also { created -> repository.upsertWorkoutTag(created) }
+        val defaultIdx = mergedTags.indexOfFirst { it.id == defaultTag.id }
+        if (defaultIdx >= 0) mergedTags[defaultIdx] = defaultTag else mergedTags += defaultTag
+        val chosen = exercise.workoutTagId?.let { id -> mergedTags.firstOrNull { it.id == id } }
+            ?: mergedTags
+                .filterNot { it.isDefault || WorkoutTagResolver.isDefaultName(it.name) }
+                .filter { it.lastUsedAtIso.isNotBlank() }
+                .maxByOrNull { it.lastUsedAtIso }
+            ?: defaultTag
+        return Triple(exKey, mergedTags.toList(), chosen)
     }
 
     fun replaceExercise(
@@ -1147,9 +1670,21 @@ class WorkoutStructuralPersistenceController(
             includeWarmupSets = true,
         )
 
+        val cachedReplacementSelection = if (replacement.catalogRevision == null) {
+            com.example.kpkn.screens.sessioneditor.CatalogSelectionDraftBridge.consume(replacement.id)
+        } else {
+            null
+        }
         val updatedSession = withModeSession(base, state.activeMode) { activeSession ->
             activeSession.replaceExerciseById(exerciseId) { old ->
-                val built = buildReplacementExercise(old, replacement)
+                val built = replacementExerciseFor(
+                    old = old,
+                    replacement = replacement,
+                    selectedAspects = cachedReplacementSelection?.selectedAspects,
+                    variantName = cachedReplacementSelection?.variantName,
+                    variantGroupId = cachedReplacementSelection?.variantGroupId,
+                    variantGroupName = cachedReplacementSelection?.variantGroupName,
+                )
                 built.copy(sets = pendingReplacementSets(old, built, state.completedSets, state.omittedSetKeys))
             }
         }
@@ -1160,10 +1695,14 @@ class WorkoutStructuralPersistenceController(
         val updatedExercise = ports.sessionForActiveMode(updatedSession, state.activeMode)
             .allExercises()
             .firstOrNull { it.id == exerciseId }
+        val hydratedTagResult = updatedExercise?.let { hydrateTagsForExercise(it, state.userCreatedTags) }
+        val hydratedExKey = hydratedTagResult?.first
+        val hydratedTags = hydratedTagResult?.second
+        val chosenTag = hydratedTagResult?.third
         val refreshedProfile = updatedExercise?.let { exercise ->
             ports.defaultContextProfileForExercise(exercise).copy(
                 id = "${ports.canonicalExerciseKey(exercise)}|${UUID.randomUUID()}",
-                tagId = null,
+                tagId = chosenTag?.id,
                 setupProfileId = null,
                 setupLabel = exercise.setupDetails?.seatPosition ?: exercise.setupDetails?.pinPosition,
                 machineBrand = null,
@@ -1191,6 +1730,11 @@ class WorkoutStructuralPersistenceController(
                 sourceExerciseSlot = sourceExerciseSlot,
                 sourceLogicalLineageId = sourceLineage,
                 activeMode = state.activeMode,
+                modeSession = modeSession,
+                selectedAspects = cachedReplacementSelection?.selectedAspects,
+                variantName = cachedReplacementSelection?.variantName,
+                variantGroupId = cachedReplacementSelection?.variantGroupId,
+                variantGroupName = cachedReplacementSelection?.variantGroupName,
             )
         }
 
@@ -1205,7 +1749,14 @@ class WorkoutStructuralPersistenceController(
             0,
             (replacementExercise?.sets?.lastIndex ?: 0).coerceAtLeast(0),
         )
-        val replacementStepKey = WorkoutStepRules.workingStepKey(exerciseId, keptSetIdx)
+        val replacementSide = if (replacementExercise?.isEffectivelyUnilateral() == true) {
+            when (replacementExercise.expectedSidesForSetIndex(keptSetIdx).firstOrNull()?.uppercase()) {
+                "R" -> "right"
+                "L" -> "left"
+                else -> "left"
+            }
+        } else null
+        val replacementStepKey = WorkoutStepRules.workingStepKey(exerciseId, keptSetIdx, replacementSide)
         val newExerciseIdx = if (replacingCurrent) {
             state.currentExerciseIdx.coerceIn(0, (newVisible.size - 1).coerceAtLeast(0))
         } else {
@@ -1245,8 +1796,21 @@ class WorkoutStructuralPersistenceController(
                 } else {
                     it.activeContextProfileByExerciseId
                 },
-                exerciseTags = it.exerciseTags - exerciseId,
-                activeTagsByExercise = it.activeTagsByExercise - exerciseId,
+                userCreatedTags = if (hydratedExKey != null && hydratedTags != null) {
+                    it.userCreatedTags + (hydratedExKey to hydratedTags)
+                } else {
+                    it.userCreatedTags
+                },
+                exerciseTags = if (chosenTag != null) {
+                    it.exerciseTags + (exerciseId to chosenTag.name)
+                } else {
+                    it.exerciseTags - exerciseId
+                },
+                activeTagsByExercise = if (chosenTag != null) {
+                    it.activeTagsByExercise + (exerciseId to listOf(chosenTag.id))
+                } else {
+                    it.activeTagsByExercise - exerciseId
+                },
                 activeSubTagsByExercise = it.activeSubTagsByExercise - exerciseId,
                 activeSubTagsBySetKey = it.activeSubTagsBySetKey.filterKeys { key -> !key.startsWith("${exerciseId}_") },
                 loadSuggestions = it.loadSuggestions.filterKeys { key -> !key.startsWith("${exerciseId}_") },
@@ -1275,6 +1839,7 @@ class WorkoutStructuralPersistenceController(
             ports.onMutationRejected("Este ejercicio ya no tiene series pendientes que reemplazar.")
             return
         }
+        var updatedCardioExercise: Exercise? = null
         val updatedSession = withModeSession(base, state.activeMode) { activeSession ->
             activeSession.replaceExerciseById(exerciseId) { old ->
                 val existingDetails = old.cardioDetails
@@ -1295,12 +1860,41 @@ class WorkoutStructuralPersistenceController(
                     catalogDefinitionId = replacement.id,
                     cardioDetails = synced,
                     targetDurationMinutes = synced.targetDurationSeconds?.let { (it / 60).coerceAtLeast(1) } ?: 0,
-                )
+                ).also { updatedCardioExercise = it }
             }
         }
 
         val currentExerciseId = ports.visibleExercises(state).getOrNull(state.currentExerciseIdx)?.id
-        applySessionMutation(updatedSession, preferredExerciseId = currentExerciseId)
+        val pendingIds = pending.mapNotNull { source.sets.getOrNull(it)?.id }.toSet()
+        val removals = source.sets.mapIndexedNotNull { index, set ->
+            if (set.id in pendingIds) null else PrescriptionSetRemoval(
+                sourceSetId = set.id,
+                plannedSlotId = set.plannedSlotId,
+                sourceSetOrdinal = index,
+            )
+        }
+        val queuedCardioChange = updatedCardioExercise?.let { afterEx ->
+            PendingStructuralChange.UpdateExercisePrescription(
+                exerciseId = exerciseId,
+                exerciseName = replacement.name,
+                targetExercise = LiveExerciseSlotIdentity.from(source, ports.sessionForActiveMode(base, state.activeMode)),
+                setDeltas = emptyList(),
+                activeMode = state.activeMode,
+                sourceLogicalLineageId = base.logicalLineageId?.takeIf { it.isNotBlank() }
+                    ?: repository.getProgramById(programId)?.let { logicalLineageFor(it, base) },
+                setRemovals = removals,
+                exerciseBefore = ExerciseLevelPrescriptionSnapshot.from(source),
+                exerciseAfter = ExerciseLevelPrescriptionSnapshot.from(afterEx),
+            )
+        }
+        applySessionMutation(
+            updatedSession,
+            preferredExerciseId = currentExerciseId,
+            candidateTransform = { current ->
+                if (queuedCardioChange == null) current
+                else current.copy(pendingStructuralChanges = current.pendingStructuralChanges + queuedCardioChange)
+            },
+        )
     }
 
     fun applyReplacementDecision(
@@ -1369,11 +1963,12 @@ class WorkoutStructuralPersistenceController(
                 }
             }
             if (found) return session.copy(parts = newParts)
-            return insertExerciseAtEnd(session, newExercise)
         }
         val idx = session.exercises.indexOfFirst { it.id == currentExerciseId }
-        if (idx == -1) return insertExerciseAtEnd(session, newExercise)
-        return session.copy(exercises = session.exercises.toMutableList().apply { add(idx + 1, newExercise) })
+        if (idx != -1) {
+            return session.copy(exercises = session.exercises.toMutableList().apply { add(idx + 1, newExercise) })
+        }
+        return insertExerciseAtEnd(session, newExercise)
     }
 
     fun insertExerciseAtEnd(session: Session, newExercise: Exercise): Session {
@@ -1478,6 +2073,16 @@ class WorkoutStructuralPersistenceController(
             "recipe:${recipe.id}@${recipe.contentVersion}/day:$recipeDayId"
         }
 
+    private fun sameLogicalLineage(expected: String?, candidate: String?): Boolean {
+        if (expected == candidate) return true
+        if (expected == null || candidate == null) return false
+        if (expected.startsWith("plan:") && candidate.startsWith("plan:")) {
+            val blockPattern = Regex(":b\\d+:")
+            return expected.replace(blockPattern, ":b*:") == candidate.replace(blockPattern, ":b*:")
+        }
+        return false
+    }
+
     private fun sourceSessionAtLocation(
         program: Program,
         location: SessionLocationCursor,
@@ -1510,10 +2115,14 @@ class WorkoutStructuralPersistenceController(
         return week.sessions.count { it.id == sessionId } > 1
     }
 
-    private fun Session.exerciseAtSlot(slot: Int): Exercise? =
-        if (parts.isNotEmpty()) parts.flatMap { it.exercises }.getOrNull(slot) else exercises.getOrNull(slot)
+    private fun Session.exerciseAtSlot(slot: Int): Exercise? = allExercises().getOrNull(slot)
 
-    private fun applyReplacementToProgram(
+    private data class ReplacementBlockResult(
+        val program: Program,
+        val skippedFutures: Int,
+    )
+
+    private fun applyReplacementToProgramResult(
         program: Program,
         location: SessionLocationCursor,
         expectedLineage: String?,
@@ -1521,12 +2130,20 @@ class WorkoutStructuralPersistenceController(
         replacement: ExerciseMuscleInfo,
         activeMode: WeekVariant,
         nowMs: Long,
-    ): Program {
-        val source = sourceSessionAtLocation(program, location) ?: return program
-        if (expectedLineage != null && logicalLineageFor(program, source) != expectedLineage) return program
-        if (uniqueExerciseFor(ports.sessionForActiveMode(source, activeMode), sourceTarget) == null) return program
+        selectedAspects: Map<String, String>? = null,
+        variantName: String? = null,
+        variantGroupId: String? = null,
+        variantGroupName: String? = null,
+    ): ReplacementBlockResult {
+        val source = sourceSessionAtLocation(program, location) ?: return ReplacementBlockResult(program, 0)
+        if (expectedLineage != null && !sameLogicalLineage(expectedLineage, logicalLineageFor(program, source))) {
+            return ReplacementBlockResult(program, 0)
+        }
+        if (resolveExerciseForOccurrence(ports.sessionForActiveMode(source, activeMode), sourceTarget, isSourceOccurrence = true) == null) {
+            return ReplacementBlockResult(program, 0)
+        }
         var sourceChanged = false
-        var mappingFailed = false
+        var skippedFutures = 0
         var programWeekOrdinal = 0
         var changed = false
         val updated = program.copy(macrocycles = program.macrocycles.mapIndexed { macroIndex, macro ->
@@ -1536,7 +2153,7 @@ class WorkoutStructuralPersistenceController(
                         val weekOrdinal = programWeekOrdinal++
                         val eligibleFutureOccurrence = expectedLineage != null &&
                             weekOrdinal > location.programWeekOrdinal &&
-                            week.variant == location.weekVariant
+                            (week.variant ?: WeekVariant.A) == (location.weekVariant ?: WeekVariant.A)
                         val isSourceWeek = macroIndex == location.macroIndex &&
                             blockIndex == location.blockIndex &&
                             mesoLocalIndex == location.mesoLocalIndex &&
@@ -1546,15 +2163,32 @@ class WorkoutStructuralPersistenceController(
                                 sessionIndex == location.sessionSlot &&
                                 target.id == sessionId
                             val sameFutureLineage = eligibleFutureOccurrence &&
-                                logicalLineageFor(program, target) == expectedLineage
+                                sameLogicalLineage(expectedLineage, logicalLineageFor(program, target))
                             if (!exactSource && !sameFutureLineage) return@sessionLoop target
                             val modeSession = ports.sessionForActiveMode(target, activeMode)
-                            val targetExercise = uniqueExerciseFor(modeSession, sourceTarget) ?: run {
-                                if (sameFutureLineage) mappingFailed = true
+                            val targetExercise = resolveExerciseForOccurrence(
+                                modeSession,
+                                sourceTarget,
+                                isSourceOccurrence = exactSource,
+                            ) ?: run {
+                                if (sameFutureLineage) skippedFutures++
                                 return@sessionLoop target
                             }
                             val changedSession = withModeSession(target, activeMode) { active ->
-                                active.replaceExerciseById(targetExercise.id) { buildReplacementExercise(it, replacement) }
+                                active.replaceExerciseById(targetExercise.id) { old ->
+                                    if (selectedAspects != null || variantName != null || variantGroupId != null || variantGroupName != null) {
+                                        replacementExerciseFor(
+                                            old = old,
+                                            replacement = replacement,
+                                            selectedAspects = selectedAspects,
+                                            variantName = variantName,
+                                            variantGroupId = variantGroupId,
+                                            variantGroupName = variantGroupName,
+                                        )
+                                    } else {
+                                        buildReplacementExercise(old, replacement)
+                                    }
+                                }
                             }
                             if (changedSession == target) target else {
                                 changed = true
@@ -1567,8 +2201,8 @@ class WorkoutStructuralPersistenceController(
                 })
             })
         })
-        if (!changed || !sourceChanged || mappingFailed) return program
-        return updated
+        if (!changed || !sourceChanged) return ReplacementBlockResult(program, skippedFutures)
+        return ReplacementBlockResult(updated, skippedFutures)
     }
 
     private fun upsertEditedProgramSession(

@@ -189,9 +189,9 @@ internal fun SeriesOptionsSheet(
             Text(summary.title, style = KpknType.caption.copy(fontSize = 12.sp), color = LiveSheetTokens.Muted)
             Text(summary.detail, Modifier.weight(1f), style = KpknType.title.copy(fontSize = 22.sp, lineHeight = 26.sp), color = WizardColors.text)
         }
-        // `.v2-options-grid`: Configurar serie, Avanzado, Parciales y ROM y Nota; debajo, «Añadir serie», «Omitir» y «Quitar».
+        // `.v2-options-grid`: Editar series, Avanzado, Parciales y ROM y Nota; debajo, «Añadir serie», «Omitir» y «Quitar».
         ExerciseOptionsGrid(listOf(
-            ExerciseOption("Configurar serie", KpknLineIcons.Sliders, { onEdit(); onDismiss() }),
+            ExerciseOption("Editar series", KpknLineIcons.Sliders, { onEdit(); onDismiss() }),
             ExerciseOption("Avanzado", KpknLineIcons.Flame, { onAdvanced?.invoke(); onDismiss() }, enabled = onAdvanced != null),
             ExerciseOption("Parciales y ROM", KpknLineIcons.Plus, { onDetails?.invoke(); onDismiss() }, enabled = onDetails != null),
             ExerciseOption("Nota", KpknLineIcons.Edit, { onDetails?.invoke(); onDismiss() }, enabled = onDetails != null),

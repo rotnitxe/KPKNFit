@@ -4,7 +4,10 @@ import com.example.kpkn.data.models.CompletedSet
 import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseSet
 import com.example.kpkn.data.models.IntensityMode
+import com.example.kpkn.data.models.UnilateralSideOrder
+import com.example.kpkn.data.models.effectiveRepRangeForSide
 import com.example.kpkn.data.models.isCardio
+import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.screens.sessioneditor.hardUnitSpaces
 import com.example.kpkn.ui.design.KpknSetFormat
 
@@ -53,26 +56,34 @@ private fun completedParts(set: CompletedSet): List<String> {
 private fun plannedParts(exercise: Exercise, set: ExerciseSet?): List<String> {
     if (set == null) return emptyList()
     val unit = liveSetUnitMode(exercise, set)
+    val defaultSide = if (exercise.isEffectivelyUnilateral()) {
+        if (exercise.unilateralSideOrder == UnilateralSideOrder.RIGHT_LEFT) "right" else "left"
+    } else null
+    val sideTarget = when (defaultSide) {
+        "right" -> set.rightTarget ?: set.leftTarget
+        "left" -> set.leftTarget ?: set.rightTarget
+        else -> null
+    }
+    val effectiveRepRange = set.effectiveRepRangeForSide(defaultSide)
     val amount = when {
         set.purpose.isAmrap -> "AMRAP"
-        unit == com.example.kpkn.data.models.UnitModeV2.TIME -> set.targetDuration?.let { KpknSetFormat.doseTime(it) }
+        unit == com.example.kpkn.data.models.UnitModeV2.TIME -> (sideTarget?.targetDuration ?: set.targetDuration)?.let { KpknSetFormat.doseTime(it) }
         unit == com.example.kpkn.data.models.UnitModeV2.DISTANCE ->
-            set.plannedTargetV2?.let { formatEffort(it) + " m" }
+            (sideTarget?.targetValue ?: set.plannedTargetV2)?.let { formatEffort(it) + " m" }
         unit == com.example.kpkn.data.models.UnitModeV2.CUSTOM ->
-            set.plannedTargetV2?.let { formatEffort(it) + "\u00A0" + (exercise.customUnit?.takeIf { it.isNotBlank() } ?: "u") }
-        set.targetRepsRange != null -> set.targetRepsRange.let { range ->
-            if (range.min == range.max) range.min.toString() else range.min.toString() + "–" + range.max
-        }
-        set.targetReps != null -> set.targetReps.toString()
+            (sideTarget?.targetValue ?: set.plannedTargetV2)?.let { formatEffort(it) + "\u00A0" + (exercise.customUnit?.takeIf { it.isNotBlank() } ?: "u") }
+        effectiveRepRange != null -> effectiveRepRange.format()
         else -> null
     }
+    val effectiveRir = sideTarget?.targetRIR ?: set.targetRIR
+    val effectiveRpe = sideTarget?.targetRPE ?: set.targetRPE
     val effort = when {
-        set.isFailure || set.intensityMode == IntensityMode.FAILURE -> "al fallo"
-        set.targetRIR != null -> "RIR " + set.targetRIR
-        set.targetRPE != null -> "RPE " + formatEffort(set.targetRPE)
+        set.isFailure || sideTarget?.intensityMode == IntensityMode.FAILURE || set.intensityMode == IntensityMode.FAILURE -> "al fallo"
+        effectiveRir != null -> "RIR $effectiveRir"
+        effectiveRpe != null -> "RPE " + formatEffort(effectiveRpe)
         else -> null
     }
-    return listOfNotNull(loadTimesAmount(set.weight?.takeIf { it > 0.0 }, amount), effort)
+    return listOfNotNull(loadTimesAmount((sideTarget?.weight ?: set.weight)?.takeIf { it > 0.0 }, amount), effort)
 }
 
 /** «95 kg × 6» con espacios inseparables; sin carga, solo la cantidad; sin cantidad, solo la carga. */

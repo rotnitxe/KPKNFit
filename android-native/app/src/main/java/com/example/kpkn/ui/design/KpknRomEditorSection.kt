@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.example.kpkn.data.models.PlannedRomTarget
 import com.example.kpkn.data.models.RomScaleMode
+import com.example.kpkn.domain.workout.LiveRom
 import com.example.kpkn.domain.workout.RomTargetCatalog
 import com.example.kpkn.screens.onboarding.design.WizardColors
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
@@ -36,7 +37,7 @@ fun KpknRomEditorSection(
     title: String = "Recorrido (ROM)",
     planMarkerTarget: PlannedRomTarget? = null,
 ) {
-    val active = target ?: RomTargetCatalog.defaultForMode(RomScaleMode.QUALITATIVE)
+    val active = target ?: RomTargetCatalog.defaultForMode(RomScaleMode.PERCENT)
     var customLabelInput by remember(active.mode, active.label) {
         mutableStateOf(
             if (active.mode == RomScaleMode.QUALITATIVE &&
@@ -70,6 +71,11 @@ fun KpknRomEditorSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            KpknChip(
+                text = "Porcentaje (%)",
+                selected = active.mode == RomScaleMode.PERCENT,
+                onClick = { onChange(RomTargetCatalog.defaultForMode(RomScaleMode.PERCENT)) },
+            )
             KpknChip(
                 text = "Referencia",
                 selected = active.mode == RomScaleMode.QUALITATIVE,
@@ -192,22 +198,27 @@ fun KpknRomEditorSection(
                 )
             }
             RomScaleMode.PERCENT -> {
-                val pct = (active.numericValue ?: 100).coerceIn(10, 120)
+                val pct = (active.numericValue ?: LiveRom.MAX).coerceIn(LiveRom.MIN, LiveRom.MAX)
                 KpknExpressiveSlider(
                     value = pct.toFloat(),
                     onValueChange = { next ->
-                        val snapped = ((next / 5f).roundToInt() * 5).coerceIn(10, 120)
+                        val snapped = LiveRom.snap(next)
                         onChange(PlannedRomTarget(mode = RomScaleMode.PERCENT, numericValue = snapped))
                     },
-                    valueRange = 10f..120f,
-                    steps = 21,
+                    valueRange = LiveRom.MIN.toFloat()..LiveRom.MAX.toFloat(),
+                    steps = (LiveRom.MAX - LiveRom.MIN) / LiveRom.STEP - 1,
                     minColor = Color(0xFF5B7FA6),
                     midColor = Color(0xFFE6E1D5),
                     maxColor = Color(0xFF5CE1B8),
                     planFraction = planFraction,
-                    bubbleLabel = { "${it.roundToInt()}%" },
+                    bubbleLabel = { LiveRom.tipText(it.roundToInt()) },
                     semanticLabel = "Porcentaje de ROM",
                 )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("${LiveRom.MIN} % · Parcial", style = KpknType.caption, color = WizardColors.textMuted)
+                    Text("80 %", style = KpknType.caption, color = WizardColors.textMuted)
+                    Text("${LiveRom.MAX} % · Completo", style = KpknType.caption, color = WizardColors.textMuted)
+                }
             }
         }
     }

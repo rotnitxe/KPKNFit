@@ -104,7 +104,7 @@ object LiveInputDockEngine {
     const val MIN_STEP_KG = 0.1
     const val MAX_STEP_KG = 25.0
 
-    val PRESET_LOAD_STEPS_KG: List<Double> = listOf(0.5, 1.0, 1.25, 2.0, 2.5, 5.0)
+    val PRESET_LOAD_STEPS_KG: List<Double> = listOf(0.25, 0.5, 1.0, 1.25, 2.0, 2.5, 5.0)
 
     fun parseLiveInputDockMode(raw: String?): LiveInputDockMode =
         if (raw.equals("KEYPAD", ignoreCase = true)) LiveInputDockMode.KEYPAD else LiveInputDockMode.LENS
@@ -191,6 +191,19 @@ object LiveInputDockEngine {
                 .replace('.', ',')
         }
         return "$sign$formattedMag"
+    }
+
+    /**
+     * Desplazamiento respecto a [min] para anclar los ticks de la regla al valor actual
+     * cuando éste no cae en un múltiplo exacto de [step] (p. ej. 135 kg con paso 2 kg -> 131, 133, 135, 137, 139).
+     */
+    fun gridAnchorOffset(currentValue: Double, step: Double, min: Double = 0.0): Double {
+        if (!currentValue.isFinite() || !step.isFinite() || step <= 0.0 || !min.isFinite()) return 0.0
+        val relative = currentValue - min
+        if (relative < 0.0) return 0.0
+        val mod = relative % step
+        val distToStep = kotlin.math.min(mod, step - mod)
+        return if (distToStep < 1e-4) 0.0 else mod
     }
 
     /**

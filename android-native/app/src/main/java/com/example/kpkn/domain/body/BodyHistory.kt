@@ -30,6 +30,14 @@ data class BodyHistoryRow(
     /** Llega de Health Connect: se muestra, pero no se edita ni se borra. */
     val fromHealthConnect: Boolean,
     val observations: List<BodyObservation>,
+    val armLeftCm: Double? = null,
+    val armRightCm: Double? = null,
+    val thighLeftCm: Double? = null,
+    val thighRightCm: Double? = null,
+    val calfLeftCm: Double? = null,
+    val calfRightCm: Double? = null,
+    val forearmLeftCm: Double? = null,
+    val forearmRightCm: Double? = null,
 )
 
 /**
@@ -59,6 +67,14 @@ fun buildBodyHistory(observations: List<BodyObservation>): List<BodyHistoryRow> 
                 it.source == BodyMetricSource.HEALTH_CONNECT || it.method == BodyObservationMethod.HEALTH_CONNECT
             },
             observations = group,
+            armLeftCm = valueOf(BodyMetric.ARM_LEFT),
+            armRightCm = valueOf(BodyMetric.ARM_RIGHT),
+            thighLeftCm = valueOf(BodyMetric.THIGH_LEFT),
+            thighRightCm = valueOf(BodyMetric.THIGH_RIGHT),
+            calfLeftCm = valueOf(BodyMetric.CALF_LEFT),
+            calfRightCm = valueOf(BodyMetric.CALF_RIGHT),
+            forearmLeftCm = valueOf(BodyMetric.FOREARM_LEFT),
+            forearmRightCm = valueOf(BodyMetric.FOREARM_RIGHT),
         )
     }
     .sortedByDescending { it.timestampEpochMs }

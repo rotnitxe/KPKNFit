@@ -73,6 +73,12 @@ internal fun LiveModeNumberField(
     sizeSp: Int = 28,
     preserveEntryWhileFocused: Boolean = false,
     allowDecimal: Boolean = true,
+    fieldKind: com.example.kpkn.domain.workout.LiveInputFieldKind =
+        if (time) com.example.kpkn.domain.workout.LiveInputFieldKind.TIME_MM_SS
+        else if (allowDecimal) com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT
+        else com.example.kpkn.domain.workout.LiveInputFieldKind.QUANTITY,
+    loadStepKg: Double = 2.5,
+    onLoadStepKgChange: ((Double) -> Unit)? = null,
     preferredInputDockMode: com.example.kpkn.domain.workout.LiveInputDockMode =
         com.example.kpkn.domain.workout.LiveInputDockMode.LENS,
     onPreferredInputDockModeChange: ((com.example.kpkn.domain.workout.LiveInputDockMode) -> Unit)? = null,
@@ -117,9 +123,26 @@ internal fun LiveModeNumberField(
         initialValue = value,
         allowDecimal = allowDecimal && !time,
         allowColon = time,
+        fields = listOf(
+            com.example.kpkn.screens.workout.components.WorkoutKeyboardField(
+                label = when {
+                    time -> "TIEMPO"
+                    fieldKind == com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT -> "KG"
+                    fieldKind == com.example.kpkn.domain.workout.LiveInputFieldKind.REPS -> "REPS"
+                    else -> "CANT."
+                },
+                title = description,
+                initialValue = value,
+                allowDecimal = allowDecimal && !time,
+                allowColon = time,
+                kind = fieldKind,
+            ),
+        ),
         initialMode = preferredInputDockMode,
         showFieldTabs = false,
-        allowCustomLoadStep = allowDecimal && !time,
+        allowCustomLoadStep = fieldKind == com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT && !time,
+        loadStepKg = loadStepKg,
+        onLoadStepKgChange = onLoadStepKgChange,
         onDismiss = { keyboardOpen = false },
         onApply = onChange,
         onModeChange = onPreferredInputDockModeChange,
@@ -162,7 +185,12 @@ internal fun LiveQuantityInput(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = { onChange((actual - 1).coerceAtLeast(0.0).toLiveNumberString()) }, enabled = enabled, modifier = Modifier.size(44.dp).semantics { contentDescription = "Restar $suffix" }, contentPadding = PaddingValues(0.dp)) { Text("−", color = WizardColors.text) }
             LiveModeNumberField(entry, { entry = it; onChange(it) }, "live-quantity-input", "Cantidad realizada ($suffix)", Modifier.weight(1f), time = isTime,
-                placeholder = if (isTime) "0:00" else "0", enabled = enabled, allowDecimal = unit != UnitModeV2.REPS)
+                placeholder = if (isTime) "0:00" else "0", enabled = enabled, allowDecimal = unit != UnitModeV2.REPS,
+                fieldKind = when (unit) {
+                    UnitModeV2.TIME -> com.example.kpkn.domain.workout.LiveInputFieldKind.TIME_MM_SS
+                    UnitModeV2.REPS -> com.example.kpkn.domain.workout.LiveInputFieldKind.REPS
+                    else -> com.example.kpkn.domain.workout.LiveInputFieldKind.QUANTITY
+                })
             if (unit == UnitModeV2.DISTANCE) Text(suffix, style = KpknType.caption, color = WizardColors.textMuted)
             TextButton(onClick = { onChange((actual + 1).toLiveNumberString()) }, enabled = enabled, modifier = Modifier.size(44.dp).semantics { contentDescription = "Añadir $suffix" }, contentPadding = PaddingValues(0.dp)) { Text("+", color = WizardColors.text) }
         }
@@ -232,10 +260,32 @@ internal fun LiveLoadModeButton(mode: LoadModeV2, expanded: Boolean, onOpen: () 
 }
 
 @Composable
-internal fun LiveCompactLoadInput(value: String, onChange: (String) -> Unit, label: String, placeholder: String?, mode: LoadModeV2, modeButton: @Composable () -> Unit) {
+internal fun LiveCompactLoadInput(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    placeholder: String?,
+    mode: LoadModeV2,
+    modeButton: @Composable () -> Unit,
+    loadStepKg: Double = 2.5,
+    onLoadStepKgChange: ((Double) -> Unit)? = null,
+) {
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         ModeLabel(if (mode == LoadModeV2.BODYWEIGHT) "PESO CORPORAL" else label.uppercase(), Modifier.weight(1f))
-        if (mode != LoadModeV2.BODYWEIGHT) LiveModeNumberField(value, onChange, "live-actual-load", "Carga utilizada en kg", Modifier.width(80.dp), placeholder = placeholder ?: "0", sizeSp = 23)
+        if (mode != LoadModeV2.BODYWEIGHT) {
+            LiveModeNumberField(
+                value = value,
+                onChange = onChange,
+                tag = "live-actual-load",
+                description = "Carga utilizada en kg",
+                modifier = Modifier.width(80.dp),
+                placeholder = placeholder ?: "0",
+                sizeSp = 23,
+                fieldKind = com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT,
+                loadStepKg = loadStepKg,
+                onLoadStepKgChange = onLoadStepKgChange,
+            )
+        }
         modeButton()
     }
 }
@@ -279,15 +329,15 @@ internal fun LiveRmFocus(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.weight(1f)) {
                 ModeLabel("REPS EST.")
-                LiveModeNumberField(values.estimatedReps?.toString().orEmpty(), { it.toIntOrNull()?.takeIf { n -> n > 0 }?.let(onEstimatedReps) }, "live-rm-reps", "Repeticiones estimadas", Modifier.fillMaxWidth(), enabled = values.oneRm != null, placeholder = "—", sizeSp = 22, preserveEntryWhileFocused = true, allowDecimal = false)
+                LiveModeNumberField(values.estimatedReps?.toString().orEmpty(), { it.toIntOrNull()?.takeIf { n -> n > 0 }?.let(onEstimatedReps) }, "live-rm-reps", "Repeticiones estimadas", Modifier.fillMaxWidth(), enabled = values.oneRm != null, placeholder = "—", sizeSp = 22, preserveEntryWhileFocused = true, allowDecimal = false, fieldKind = com.example.kpkn.domain.workout.LiveInputFieldKind.REPS)
             }
             Column(Modifier.weight(1f)) {
                 ModeLabel(if (values.usesTrainingMax) "%TM" else "%RM")
-                LiveModeNumberField(values.percent.toLivePercentString(), { it.replace(',', '.').toDoubleOrNull()?.takeIf { n -> n.isFinite() && n > 0 }?.let(onPercent) }, "live-rm-percent", "Porcentaje de referencia", Modifier.fillMaxWidth(), sizeSp = 22, preserveEntryWhileFocused = true)
+                LiveModeNumberField(values.percent.toLivePercentString(), { it.replace(',', '.').toDoubleOrNull()?.takeIf { n -> n.isFinite() && n > 0 }?.let(onPercent) }, "live-rm-percent", "Porcentaje de referencia", Modifier.fillMaxWidth(), sizeSp = 22, preserveEntryWhileFocused = true, fieldKind = com.example.kpkn.domain.workout.LiveInputFieldKind.QUANTITY)
             }
             Column(Modifier.weight(1f)) {
                 ModeLabel("PESO · kg")
-                LiveModeNumberField(actualWeight, onWeight, "live-rm-weight", "Peso enlazado en kg", Modifier.fillMaxWidth(), placeholder = values.weight?.toLiveNumberString() ?: fallbackWeight ?: "—", sizeSp = 22)
+                LiveModeNumberField(actualWeight, onWeight, "live-rm-weight", "Peso enlazado en kg", Modifier.fillMaxWidth(), placeholder = values.weight?.toLiveNumberString() ?: fallbackWeight ?: "—", sizeSp = 22, fieldKind = com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT)
             }
         }
         Slider(value = values.percent.toFloat(), onValueChange = { onPercent(it.toDouble()) }, valueRange = minOf(40f, values.percent.toFloat())..maxOf(100f, values.percent.toFloat()),
@@ -296,12 +346,12 @@ internal fun LiveRmFocus(
                 inactiveTickColor = SymbolPalette.energia.copy(alpha = .4f)),
             modifier = Modifier.height(44.dp).testTag("live-rm-slider"))
         ModeLabel("REFERENCIA 1RM · kg")
-        LiveModeNumberField(values.oneRm?.toLiveNumberString().orEmpty(), { it.replace(',', '.').toDoubleOrNull()?.takeIf { n -> n.isFinite() && n > 0 }?.let(onReference) }, "live-rm-reference", "Referencia de 1RM en kg", Modifier.fillMaxWidth(), preserveEntryWhileFocused = true)
+        LiveModeNumberField(values.oneRm?.toLiveNumberString().orEmpty(), { it.replace(',', '.').toDoubleOrNull()?.takeIf { n -> n.isFinite() && n > 0 }?.let(onReference) }, "live-rm-reference", "Referencia de 1RM en kg", Modifier.fillMaxWidth(), preserveEntryWhileFocused = true, fieldKind = com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT)
     } else {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 ModeLabel("CARGA UTILIZADA · kg")
-                LiveModeNumberField(actualWeight, onWeight, "live-rm-weight", "Peso enlazado en kg", Modifier.fillMaxWidth(), placeholder = values.weight?.toLiveNumberString() ?: fallbackWeight ?: "—", sizeSp = 38)
+                LiveModeNumberField(actualWeight, onWeight, "live-rm-weight", "Peso enlazado en kg", Modifier.fillMaxWidth(), placeholder = values.weight?.toLiveNumberString() ?: fallbackWeight ?: "—", sizeSp = 38, fieldKind = com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT)
             }
             Column(horizontalAlignment = Alignment.End) {
                 TextButton(onClick = { editing = true }, modifier = Modifier.testTag("live-rm-edit"), contentPadding = PaddingValues(horizontal = 4.dp)) {

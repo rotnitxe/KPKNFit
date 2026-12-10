@@ -941,6 +941,8 @@ private fun resolveViaSubjectiveEngine(text: String): ReferenceResult {
 
 // The method, the text without its words, and the words as the person wrote them ("a la plancha", "revuelto"): a resolver that looks
 // for a prepared row by the literal word needs the third value.
+private val SECONDARY_COOKED_PATTERN = Regex("""\b(?:cocid[oa]s?|hervid[oa]s?)\b""", RegexOption.IGNORE_CASE)
+
 private fun extractCookingMethod(text: String): Triple<CookingMethod?, String, String?> {
     val lower = text.lowercase()
     if (COOKING_KEYWORDS_FAST.none { lower.contains(it) }) {
@@ -948,7 +950,11 @@ private fun extractCookingMethod(text: String): Triple<CookingMethod?, String, S
     }
     for ((pattern, method) in COOKING_PATTERNS) {
         val match = pattern.find(text) ?: continue
-        val cleaned = text.replace(match.value, " ").replace(MULTISPACE_PATTERN, " ").trim()
+        var cleaned = text.replace(match.value, " ")
+        if (method != CookingMethod.COCIDO) {
+            cleaned = cleaned.replace(SECONDARY_COOKED_PATTERN, " ")
+        }
+        cleaned = cleaned.replace(MULTISPACE_PATTERN, " ").trim()
         return Triple(method, cleaned, match.value.trim())
     }
     return Triple(null, text, null)

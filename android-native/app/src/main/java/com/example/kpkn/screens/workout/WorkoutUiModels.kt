@@ -1,6 +1,7 @@
 package com.example.kpkn.screens.workout
 
 import com.example.kpkn.data.models.*
+import com.example.kpkn.domain.exercises.resolvedCanonicalExerciseId
 import com.example.kpkn.services.workout.VoiceSessionState
 import com.example.kpkn.screens.sessioneditor.CatalogSupersetConfig
 import com.example.kpkn.domain.relator.RelatorProgressionContext
@@ -24,15 +25,24 @@ data class PendingReplacementPersistencePrompt(
     val sourceTarget: LiveExerciseSlotIdentity? = null,
     val sourceLogicalLineageId: String? = null,
     val activeMode: WeekVariant = WeekVariant.A,
+    val selectedAspects: Map<String, String>? = null,
+    val variantName: String? = null,
+    val variantGroupId: String? = null,
+    val variantGroupName: String? = null,
     val operationId: String = UUID.randomUUID().toString(),
 )
 
 /** Identity of one exercise occurrence; recipe day/slot disambiguates repeated canonical exercises. */
+@Serializable
 data class LiveExerciseSlotIdentity(
     val exerciseId: String,
     val occurrenceId: String? = null,
     val recipeDayId: String? = null,
     val recipeSlotId: String? = null,
+    val catalogConfigurationId: String? = null,
+    val canonicalExerciseKey: String? = null,
+    val exerciseSlotIndex: Int? = null,
+    val occurrenceOrdinalOfCanonical: Int? = null,
 ) {
     val hasStableRecipeSlot: Boolean
         get() = !recipeDayId.isNullOrBlank() && !recipeSlotId.isNullOrBlank()
@@ -49,11 +59,43 @@ data class LiveExerciseSlotIdentity(
             occurrenceId = exercise.occurrenceId,
             recipeDayId = exercise.recipeDayId,
             recipeSlotId = exercise.recipeSlotId,
+            catalogConfigurationId = exercise.catalogConfigurationId?.takeIf { it.isNotBlank() },
+            canonicalExerciseKey = exercise.resolvedCanonicalExerciseId().takeIf { it.isNotBlank() },
         )
+
+        fun from(exercise: Exercise, modeSession: Session?): LiveExerciseSlotIdentity {
+            val all = modeSession?.allExercises().orEmpty()
+            val slotIdx = all.indexOfFirst { it.id == exercise.id }.takeIf { it >= 0 }
+            val configId = exercise.catalogConfigurationId?.takeIf { it.isNotBlank() }
+            val canonicalKey = exercise.resolvedCanonicalExerciseId().takeIf { it.isNotBlank() }
+            val ordinal = if (slotIdx != null) {
+                val matchingBeforeAndAt = all.take(slotIdx + 1).count { candidate ->
+                    when {
+                        configId != null && !candidate.catalogConfigurationId.isNullOrBlank() ->
+                            candidate.catalogConfigurationId == configId
+                        canonicalKey != null ->
+                            candidate.resolvedCanonicalExerciseId().equals(canonicalKey, ignoreCase = true)
+                        else -> candidate.id == exercise.id
+                    }
+                }
+                (matchingBeforeAndAt - 1).takeIf { it >= 0 }
+            } else null
+            return LiveExerciseSlotIdentity(
+                exerciseId = exercise.id,
+                occurrenceId = exercise.occurrenceId,
+                recipeDayId = exercise.recipeDayId,
+                recipeSlotId = exercise.recipeSlotId,
+                catalogConfigurationId = configId,
+                canonicalExerciseKey = canonicalKey,
+                exerciseSlotIndex = slotIdx,
+                occurrenceOrdinalOfCanonical = ordinal,
+            )
+        }
     }
 }
 
 /** Explicit projection of fields that define a planned set, excluding execution state and recorded feedback. */
+@Serializable
 data class SetPrescriptionSnapshot(
     val targetReps: Int?,
     val targetRepsRange: RepRange?,
@@ -77,6 +119,7 @@ data class SetPrescriptionSnapshot(
     val plannedTargetV2: Double?,
     val timeProgressionStrategyV3: TimeProgressionStrategyV3,
     val isTopSet: Boolean,
+    val isFailure: Boolean = false,
     val loadBasis: com.example.kpkn.data.protocols.LoadBasis?,
     val loadQuantityConvention: LoadQuantityConvention,
     val leftTarget: UnilateralTarget?,
@@ -109,6 +152,7 @@ data class SetPrescriptionSnapshot(
             plannedTargetV2 = set.plannedTargetV2,
             timeProgressionStrategyV3 = set.timeProgressionStrategyV3,
             isTopSet = set.isTopSet,
+            isFailure = set.isFailure,
             loadBasis = set.loadBasis,
             loadQuantityConvention = set.loadQuantityConvention,
             leftTarget = set.leftTarget,
@@ -120,6 +164,60 @@ data class SetPrescriptionSnapshot(
     }
 }
 
+@Serializable
+data class ExerciseLevelPrescriptionSnapshot(
+    val restTime: Int? = null,
+    val trainingMode: TrainingMode = TrainingMode.REPS,
+    val isUnilateral: Boolean = false,
+    val unilateralMode: UnilateralMode = UnilateralMode.BILATERAL,
+    val unilateralSideOrder: UnilateralSideOrder = UnilateralSideOrder.LEFT_RIGHT,
+    val unilateralIntensityMode: UnilateralIntensityMode = UnilateralIntensityMode.SHARED,
+    val restBetweenSidesSeconds: Int? = null,
+    val targetDurationMinutes: Int? = null,
+    val trackRom: Boolean = false,
+    val plannedRom: PlannedRomTarget? = null,
+    val targetSessionGoal: String? = null,
+    val isStarTarget: Boolean = false,
+    val workoutTagId: String? = null,
+    val smartLoadBasis: SmartLoadBasis? = null,
+    val reference1RM: Double? = null,
+    val referenceTrainingMax: Double? = null,
+    val warmupSets: List<WarmupSetDefinition> = emptyList(),
+    val mobilitySeries: List<MobilitySeries> = emptyList(),
+    val mobilityConfig: MobilityConfig? = null,
+    val name: String? = null,
+    val catalogDefinitionId: String? = null,
+    val cardioDetails: CardioDetails? = null,
+) {
+    companion object {
+        fun from(exercise: Exercise) = ExerciseLevelPrescriptionSnapshot(
+            restTime = exercise.restTime,
+            trainingMode = exercise.trainingMode,
+            isUnilateral = exercise.isUnilateral,
+            unilateralMode = exercise.unilateralMode,
+            unilateralSideOrder = exercise.unilateralSideOrder,
+            unilateralIntensityMode = exercise.unilateralIntensityMode,
+            restBetweenSidesSeconds = exercise.restBetweenSidesSeconds,
+            targetDurationMinutes = exercise.targetDurationMinutes,
+            trackRom = exercise.trackRom,
+            plannedRom = exercise.plannedRom,
+            targetSessionGoal = exercise.targetSessionGoal,
+            isStarTarget = exercise.isStarTarget,
+            workoutTagId = exercise.workoutTagId,
+            smartLoadBasis = exercise.smartLoadBasis,
+            reference1RM = exercise.reference1RM,
+            referenceTrainingMax = exercise.referenceTrainingMax,
+            warmupSets = exercise.warmupSets,
+            mobilitySeries = exercise.mobilitySeries,
+            mobilityConfig = exercise.mobilityConfig,
+            name = exercise.name,
+            catalogDefinitionId = exercise.catalogDefinitionId,
+            cardioDetails = exercise.cardioDetails,
+        )
+    }
+}
+
+@Serializable
 data class PrescriptionSetDelta(
     val setOrdinal: Int,
     val targetSetId: String,
@@ -128,6 +226,7 @@ data class PrescriptionSetDelta(
     val targetPlannedSlotId: String? = null,
 )
 
+@Serializable
 data class PrescriptionSetAddition(
     val setOrdinal: Int,
     val sourceSetId: String,
@@ -138,12 +237,18 @@ data class PrescriptionSetAddition(
     val insertAtStart: Boolean = false,
 )
 
+@Serializable
 data class PrescriptionSetRemoval(
     val sourceSetId: String,
     val plannedSlotId: String?,
+    val sourceSetOrdinal: Int? = null,
 )
 
-sealed class PendingStructuralChange(open val operationId: String) {
+@Serializable
+sealed class PendingStructuralChange {
+    abstract val operationId: String
+
+    @Serializable
     data class AddSet(
         val exerciseId: String,
         val exerciseName: String,
@@ -157,7 +262,8 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val sourceSetOrdinal: Int? = null,
         val afterPlannedSlotId: String? = null,
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class AddExercise(
         val afterExerciseId: String,
         val newExerciseId: String,
@@ -167,7 +273,8 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val afterExerciseTarget: LiveExerciseSlotIdentity? = null,
         val newExerciseTemplate: Exercise? = null,
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class AddExercises(
         val afterExerciseId: String?,
         val newExerciseIds: List<String>,
@@ -175,8 +282,9 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val newExerciseTemplates: List<Exercise> = emptyList(),
         val afterExerciseTarget: LiveExerciseSlotIdentity? = null,
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
     /** One logical persistence payload for a catalog-created live superserie. */
+    @Serializable
     data class AddSuperset(
         val groupId: String,
         val afterExerciseId: String?,
@@ -188,8 +296,10 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val activeMode: WeekVariant = WeekVariant.A,
         val exerciseTargets: Map<String, LiveExerciseSlotIdentity> = emptyMap(),
         val afterExerciseTarget: LiveExerciseSlotIdentity? = null,
+        val addedExercises: List<Exercise> = emptyList(),
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class ReorderExercises(
         val orderedExerciseIds: List<String>,
         val originalPartMap: Map<String, String>,
@@ -198,7 +308,8 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val orderedExercisePartKeys: List<String?> = emptyList(),
         val orderedExerciseTargets: List<LiveExerciseSlotIdentity> = emptyList(),
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class RemoveSet(
         val exerciseId: String,
         val exerciseName: String,
@@ -210,7 +321,8 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val exerciseCanonicalKey: String? = null,
         val targetExercise: LiveExerciseSlotIdentity? = null,
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class RemoveExercise(
         val exerciseId: String,
         val exerciseName: String,
@@ -218,28 +330,35 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val exerciseCanonicalKey: String? = null,
         val targetExercise: LiveExerciseSlotIdentity? = null,
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class RemoveExercises(
         val exerciseIds: List<String>,
         val exerciseNames: List<String>,
         val targetExercises: List<LiveExerciseSlotIdentity> = emptyList(),
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class DissolveSuperset(
         val groupId: String,
         val exerciseNames: List<String>,
         val targetExercises: List<LiveExerciseSlotIdentity> = emptyList(),
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class SetExerciseRom(
         val exerciseId: String,
         val trackRom: Boolean,
+        val plannedRom: com.example.kpkn.data.models.PlannedRomTarget? = null,
+        val targetExercise: LiveExerciseSlotIdentity? = null,
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class SetSessionTargetDuration(
         val targetDurationMinutes: Int?,
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
+    @Serializable
     data class UpdateExercisePrescription(
         val exerciseId: String,
         val exerciseName: String,
@@ -249,8 +368,11 @@ sealed class PendingStructuralChange(open val operationId: String) {
         val sourceLogicalLineageId: String?,
         val setAdditions: List<PrescriptionSetAddition> = emptyList(),
         val setRemovals: List<PrescriptionSetRemoval> = emptyList(),
+        val exerciseBefore: ExerciseLevelPrescriptionSnapshot? = null,
+        val exerciseAfter: ExerciseLevelPrescriptionSnapshot? = null,
+        val setOrderIds: List<String> = emptyList(),
         override val operationId: String = UUID.randomUUID().toString(),
-    ) : PendingStructuralChange(operationId)
+    ) : PendingStructuralChange()
 }
 
 @Serializable
@@ -281,6 +403,7 @@ data class PendingRestSuggestion(
     val exerciseId: String,
     val lastSet: CompletedSet,
     val advancedFeedback: SetAdvancedFeedback?,
+    val reason: String? = null,
 )
 
 enum class PacingAlertMode {
@@ -345,6 +468,8 @@ data class WorkoutUiState(
     val postExerciseTargetIdx: Int = -1,      // exercise index for feedback
     val postExerciseFeedbackTarget: PostExerciseFeedbackTarget? = null,
     val pendingPostExerciseIdx: Int = -1,
+    val pendingPostExerciseId: String? = null,
+    val pendingPostExerciseTargetStepKey: String? = null,
     val setAdvancedFeedback: Map<String, SetAdvancedFeedback> = emptyMap(),
     val postExerciseFeedbackByExerciseId: Map<String, PostExerciseFeedback> = emptyMap(),
     val readinessMuscularOverride: Int? = null,
@@ -400,6 +525,7 @@ data class WorkoutUiState(
     val currentAutoRegulation: SetAutoRegulation? = null,
     // Mensaje contextual basado en fatiga y recuperación.
     val imbalanceNotice: String? = null,
+    val unilateralImbalance: com.example.kpkn.domain.workout.UnilateralImbalanceReport? = null,
     val setDrafts: Map<String, WorkoutSetDraft> = emptyMap(),
     val manualLoadOverrides: Map<String, Double> = emptyMap(),
     val calibrationDecisions: List<com.example.kpkn.data.models.CalibrationDecisionRecord> = emptyList(),
@@ -453,6 +579,7 @@ data class WorkoutUiState(
     val voiceExerciseQueue: List<String> = emptyList(),
     val voicePendingFeedbackExerciseIds: Set<String> = emptySet(),
     val finishResumeSnapshot: FinishResumeSnapshot? = null,
+    val finishSessionSaved: Boolean = false,
     // ── Modo Ultrarrápido + edición por serie ──────────────────────────────
     val ultraFastPreview: com.example.kpkn.domain.sessionassistant.UltraFastPreview? = null,
     val ultraFastApplied: Boolean = false,
@@ -480,6 +607,8 @@ data class WorkoutUiState(
     /** Último modo usado en el dock numérico en vivo (Deslizar ↔ Teclado). */
     val preferredInputDockMode: com.example.kpkn.domain.workout.LiveInputDockMode =
         com.example.kpkn.domain.workout.LiveInputDockMode.LENS,
+    val exerciseEffortMetricOverrides: Map<String, IntensityMode> = emptyMap(),
+    val pendingStructuralChanges: List<PendingStructuralChange> = emptyList(),
 )
 
 data class SeriesTypeTarget(

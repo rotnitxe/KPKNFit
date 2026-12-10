@@ -67,15 +67,21 @@ class RedesignFinishSheetTest {
                 }
             }
         }
-        // Ecualizador de esfuerzo inline pre-cargado y notas en panel independiente (sin botón duplicado «Valorar»).
-        rule.onNodeWithText("Compartir al guardar").assertIsDisplayed()
+        // Botón sticky único visible sin scroll; Notas y Tareas estrictamente separados.
+        rule.onNodeWithTag("finish-story-open").assertDoesNotExist()
+        rule.onNodeWithTag("finish-save").assertIsDisplayed()
         rule.onNodeWithTag("finish-rate-open").assertDoesNotExist()
         rule.onNodeWithTag("finish-effort-scale").performScrollTo().assertIsDisplayed()
         rule.onNodeWithContentDescription("Esfuerzo 7").performClick()
         rule.onNodeWithTag("finish-notes-open").performScrollTo().performClick()
         rule.onNodeWithTag("finish-notes").performTextInput("QA observacion original")
+        rule.onNodeWithTag("finish-add-task").assertDoesNotExist()
         rule.onNodeWithTag("finish-notes-done").performClick()
-        rule.onNodeWithTag("finish-save").performScrollTo().assertIsDisplayed().performClick()
+        rule.onNodeWithTag("finish-tasks-open").performScrollTo().performClick()
+        rule.onNodeWithTag("finish-tasks-drawer").assertIsDisplayed()
+        rule.onNodeWithTag("finish-add-task").assertExists()
+        rule.onNodeWithTag("finish-tasks-done").performClick()
+        rule.onNodeWithTag("finish-save").assertIsDisplayed().performClick()
         rule.runOnIdle { assertEquals("QA observacion original" to 7.0, saved) }
     }
 
@@ -192,8 +198,7 @@ class RedesignFinishSheetTest {
         rule.runOnIdle { assertTrue(discarded) }
     }
 
-    @Test fun negativeDeltaFormatsMinusAndShareSwitchCancelsPendingShare() {
-        var cancelled = false
+    @Test fun negativeDeltaFormatsMinusAndSaveTransitionsToEmbeddedStory() {
         val today = java.time.LocalDate.of(2026, 11, 9)
         val previousLog = WorkoutLog(
             id = "prev",
@@ -238,7 +243,8 @@ class RedesignFinishSheetTest {
             ),
         )
         val presentation = FinishPresentationContext(history = listOf(previousLog), today = today)
-        var shareArmed = false
+        val sessionSavedState = androidx.compose.runtime.mutableStateOf(false)
+        var doneClicked = false
         rule.setContent {
             CompositionLocalProvider(LocalWizardReducedMotion provides true) {
                 KPKNTheme {
@@ -249,11 +255,11 @@ class RedesignFinishSheetTest {
                         initialNotes = "",
                         saving = false,
                         presentation = presentation,
-                        onShareAfterSave = { _, _ -> shareArmed = true },
-                        onCancelShareAfterSave = { cancelled = true },
+                        sessionSaved = sessionSavedState.value,
+                        onFinishDone = { doneClicked = true },
                         onNotes = {},
                         onAlbum = {},
-                        onConfirm = { _, _ -> },
+                        onConfirm = { _, _ -> sessionSavedState.value = true },
                         onDismiss = {},
                     )
                 }
@@ -261,11 +267,12 @@ class RedesignFinishSheetTest {
         }
         rule.onNodeWithText("−5 kg", substring = true).performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("finish-week-comparison").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithTag("finish-share-switch").performScrollTo().performClick()
-        rule.onNodeWithTag("finish-save").performScrollTo().performClick()
-        rule.runOnIdle { assertTrue(shareArmed) }
-        rule.onNodeWithTag("finish-share-switch").performScrollTo().performClick()
-        rule.runOnIdle { assertTrue(cancelled) }
+        rule.onNodeWithTag("finish-save").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("finish-saved-header").assertIsDisplayed()
+        rule.onNodeWithTag("story-sheet", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("finish-done-home").performClick()
+        rule.runOnIdle { assertTrue(doneClicked) }
     }
 
     @Test fun inlineEffortPreloadsLiveAverageSupportsResetAndDeckSwitchesTabs() {
@@ -309,13 +316,13 @@ class RedesignFinishSheetTest {
             }
         }
         rule.onNodeWithTag("finish-deck").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("Meta 100 kg", substring = true).assertIsDisplayed()
+        rule.onNode(hasText("Meta 100 kg", substring = true) and hasAnyAncestor(hasTestTag("finish-milestones-list"))).performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("finish-deck-tab-musculos").performClick()
         rule.onNodeWithTag("finish-muscles").assertIsDisplayed()
         rule.onNodeWithTag("finish-effort-scale").performScrollTo().assertIsDisplayed()
         rule.onNodeWithContentDescription("Esfuerzo 6").performClick()
         rule.onNodeWithTag("finish-effort-reset").assertIsDisplayed().performClick()
-        rule.onNodeWithTag("finish-save").performScrollTo().performClick()
+        rule.onNodeWithTag("finish-save").performClick()
         rule.runOnIdle { assertEquals(null, confirmedEffort) }
     }
 }

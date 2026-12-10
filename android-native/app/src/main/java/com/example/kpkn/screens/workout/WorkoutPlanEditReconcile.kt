@@ -5,6 +5,7 @@ import com.example.kpkn.data.models.ExerciseSet
 import com.example.kpkn.data.models.LoadModeV2
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.data.models.UnitModeV2
+import com.example.kpkn.data.models.effectiveTargetRepsForSide
 import com.example.kpkn.data.models.resolveUnitModeV2
 
 /**
@@ -71,7 +72,25 @@ private fun reconcileExerciseWithPlanEdit(
         .filter { set -> previousSets[set.id]?.let { effectiveUnitMode(before, it) != effectiveUnitMode(after, set) } == true }
         .map { it.id }
         .toSet()
-    if (loadChanged.isEmpty() && unitChanged.isEmpty()) return runtime
+    val repsChanged = after.sets
+        .filter { set ->
+            previousSets[set.id]?.let { prev ->
+                prev.targetReps != set.targetReps ||
+                    prev.targetRepsRange != set.targetRepsRange ||
+                    prev.targetDuration != set.targetDuration ||
+                    prev.plannedTargetV2 != set.plannedTargetV2 ||
+                    prev.amrapMinimumReps != set.amrapMinimumReps ||
+                    prev.weight != set.weight ||
+                    prev.intensityMode != set.intensityMode ||
+                    prev.targetRIR != set.targetRIR ||
+                    prev.targetRPE != set.targetRPE ||
+                    prev.leftTarget != set.leftTarget ||
+                    prev.rightTarget != set.rightTarget
+            } == true
+        }
+        .map { it.id }
+        .toSet()
+    if (loadChanged.isEmpty() && unitChanged.isEmpty() && repsChanged.isEmpty()) return runtime
 
     val exerciseId = after.id
     var bySet = runtime.persistedLoadModeBySet
@@ -103,24 +122,82 @@ private fun reconcileExerciseWithPlanEdit(
 
     pending.forEach { idx ->
         val set = after.sets[idx]
+        val previousSet = previousSets[set.id]
         val modeChanged = set.id in loadChanged
         val unitDidChange = set.id in unitChanged
-        if (!modeChanged && !unitDidChange) return@forEach
+        val repsDidChange = set.id in repsChanged
+        if (!modeChanged && !unitDidChange && !repsDidChange) return@forEach
         val planned = set.effectiveLoadMode()
         listOf(null, "left", "right").forEach { side ->
-            val key = workoutSetKey(exerciseId, idx, side)
-            val draft = drafts[key] ?: return@forEach
-            var updated = draft
-            if (modeChanged) {
-                // Una carga escrita con el tipo anterior no vale para el nuevo (kg de lastre ≠ kg de asistencia).
-                val sameMode = draft.loadMode == planned
-                updated = updated.copy(
-                    loadMode = if (sameMode) planned else null,
-                    weightText = if (sameMode) draft.weightText else null,
-                )
+            val baseKey = workoutSetKey(exerciseId, idx, side)
+            val matchingKeys = drafts.keys.filter { it == baseKey || it.startsWith("${baseKey}#tag#") }
+            matchingKeys.forEach { key ->
+                val draft = drafts[key] ?: return@forEach
+                var updated = draft
+                if (modeChanged) {
+                    // Una carga escrita con el tipo anterior no vale para el nuevo (kg de lastre ≠ kg de asistencia).
+                    val sameMode = draft.loadMode == planned
+                    updated = updated.copy(
+                        loadMode = if (sameMode) planned else null,
+                        weightText = if (sameMode) draft.weightText else null,
+                        weightManuallyFixed = if (sameMode) draft.weightManuallyFixed else false,
+                    )
+                }
+                if (unitDidChange) {
+                    updated = updated.copy(valueText = null)
+                } else if (repsDidChange) {
+                    val unitModeAfter = effectiveUnitMode(after, set)
+                    if (unitModeAfter == UnitModeV2.REPS) {
+                        val oldTarget = previousSet?.let {
+                            if (it.purpose.isAmrap) it.amrapMinimumReps?.toString()
+                            else it.effectiveTargetRepsForSide(side)?.toString()
+                        }
+                        val newTarget = if (set.purpose.isAmrap) {
+                            set.amrapMinimumReps?.toString()
+                        } else {
+                            set.effectiveTargetRepsForSide(side)?.toString()
+                        }
+                        if (newTarget != null && oldTarget != newTarget && updated.valueText != null && updated.valueText == oldTarget) {
+                            updated = updated.copy(valueText = newTarget)
+                        }
+                    } else if (unitModeAfter == UnitModeV2.TIME) {
+                        val oldDuration = previousSet?.targetDuration?.toString()
+                        val newDuration = set.targetDuration?.toString()
+                        if (newDuration != null && oldDuration != newDuration && updated.valueText != null && updated.valueText == oldDuration) {
+                            updated = updated.copy(valueText = newDuration)
+                        }
+                    } else {
+                        val oldPlanned = previousSet?.plannedTargetV2?.toString()
+                        val newPlanned = set.plannedTargetV2?.toString()
+                        if (newPlanned != null && oldPlanned != newPlanned && updated.valueText != null && updated.valueText == oldPlanned) {
+                            updated = updated.copy(valueText = newPlanned)
+                        }
+                    }
+                    val oldWeight = when (side) {
+                        "left" -> previousSet?.leftTarget?.weight ?: previousSet?.weight
+                        "right" -> previousSet?.rightTarget?.weight ?: previousSet?.weight
+                        else -> previousSet?.weight
+                    }
+                    val newWeight = when (side) {
+                        "left" -> set.leftTarget?.weight ?: set.weight
+                        "right" -> set.rightTarget?.weight ?: set.weight
+                        else -> set.weight
+                    }
+                    if (updated.weightText != null && updated.weightManuallyFixed != true && oldWeight != newWeight) {
+                        updated = updated.copy(weightText = null)
+                    }
+                    val nextExplicitMode = set.intensityMode?.takeIf {
+                        it == com.example.kpkn.data.models.IntensityMode.RIR || it == com.example.kpkn.data.models.IntensityMode.RPE
+                    }
+                    val effortChanged = previousSet?.intensityMode != set.intensityMode ||
+                        previousSet?.targetRIR != set.targetRIR ||
+                        previousSet?.targetRPE != set.targetRPE
+                    if (effortChanged && updated.effortMode != null && updated.intensityText.isNullOrBlank() && nextExplicitMode != null && updated.effortMode != nextExplicitMode) {
+                        updated = updated.copy(effortMode = nextExplicitMode)
+                    }
+                }
+                if (updated != draft) drafts = drafts + (key to updated)
             }
-            if (unitDidChange) updated = updated.copy(valueText = null)
-            if (updated != draft) drafts = drafts + (key to updated)
         }
     }
 

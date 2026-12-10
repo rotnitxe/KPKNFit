@@ -259,6 +259,8 @@ internal fun applyVoiceUndo(
         postExerciseTargetIdx = -1,
         postExerciseFeedbackTarget = null,
         pendingPostExerciseIdx = -1,
+        pendingPostExerciseId = null,
+        pendingPostExerciseTargetStepKey = null,
         continuityTransitionTarget = null,
         continuityFeedbackExerciseId = null,
         lastSetOutcomeV2 = null,

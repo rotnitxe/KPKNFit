@@ -285,6 +285,8 @@ private fun WizardLongPage(
     // Un hito es el overlay de «bloque completado» sobre la última página del bloque, ya confirmada.
     val milestoneModule = if (SetupStepGraph.isMilestone(step)) SetupStepGraph.blockOf(step).toKpknModule() else null
 
+    var weighInEditorOpen by remember(state.draft.draftId, step) { mutableStateOf(false) }
+
     val ageYears = state.draft.ageYears
     val aliasReady = currentPage != SetupStepId.NAME ||
         (state.draft.name.isNotBlank() && ageYears != null && ageYears in 13..100)
@@ -293,10 +295,24 @@ private fun WizardLongPage(
     // El plan de alimentación con calorías peligrosamente bajas o una pérdida extrema no se confirma: el aviso del
     // panel ya dice por qué y el check se apaga hasta que el plan sea razonable (el ViewModel lo vuelve a exigir).
     val nutritionPlanBlocked = nutritionResultGate(state, step).isNotEmpty()
-    val checkEnabled = state.canConfirmStep && aliasReady && measuresReady && !state.isSubmittingAnswer && !nutritionPlanBlocked
+    val weighInEditingLocked = step == SetupStepId.NUTRITION_WEIGH_INS && weighInEditorOpen
+    val checkEnabled = state.canConfirmStep &&
+        aliasReady &&
+        measuresReady &&
+        !state.isSubmittingAnswer &&
+        !nutritionPlanBlocked &&
+        !weighInEditingLocked
     val ctaLabel = if (step == SetupStepId.REVIEW_ACTIVATE) "Activar y entrar a KPKN" else "Continuar"
     // Editando antes de la intención de regreso: confirmar guarda el cambio y devuelve a donde estaba. El botón lo dice y una línea lo explica.
     val keepsLaterAnswers = state.draft.keepsLaterAnswers()
+    val dockNote = wizardDockNoteFor(
+        step = step,
+        currentPage = currentPage,
+        keepsLaterAnswers = keepsLaterAnswers,
+        state = state,
+        nutritionPlanBlocked = nutritionPlanBlocked,
+        weighInEditorOpen = weighInEditorOpen,
+    )
 
     // ── Geometría ────────────────────────────────────────────────────────────
     val statusTopPx = WindowInsets.statusBars.getTop(density)
@@ -502,7 +518,16 @@ private fun WizardLongPage(
                                     // La última confirmada sigue compuesta (oculta): atrás despliega justo esa.
                                     keepCard = index == currentIndex - 1,
                                 ) {
-                                    SetupStepContent(step = page, state = state, vm = viewModel)
+                                    SetupStepContent(
+                                        step = page,
+                                        state = state,
+                                        vm = viewModel,
+                                        onWeighInEditorOpenChange = { open ->
+                                            if (page == SetupStepId.NUTRITION_WEIGH_INS) {
+                                                weighInEditorOpen = open
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -537,14 +562,7 @@ private fun WizardLongPage(
             WizardDock(
                 enabled = checkEnabled,
                 label = if (keepsLaterAnswers) "Guardar cambio" else ctaLabel,
-                // En la revisión el botón final dice lo que hace; en los demás pasos sigue siendo el círculo con el check.
-                textLabel = ctaLabel.takeIf { step == SetupStepId.REVIEW_ACTIVATE && !keepsLaterAnswers },
-                note = if (keepsLaterAnswers) "Tus respuestas siguientes se conservan." else null,
-                // «Omitir» de los pesajes solo sin pesajes: el paso se declara omitido igual que antes lo hacía su botón de texto.
-                secondaryLabel = "Omitir".takeIf {
-                    step == SetupStepId.NUTRITION_WEIGH_INS && state.draft.historicalWeighIns.isEmpty()
-                },
-                onSecondary = { viewModel.skipStep(step) },
+                note = dockNote,
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                     when {
@@ -887,4 +905,45 @@ private fun SetupWizardExitDialogs(
 
         SetupWizardDialog.NONE -> Unit
     }
+}
+
+/**
+ * Nota breve encima del check central del dock: explica por qué el check está apagado o avisa cuando el paso es opcional,
+ * para que nunca parezca un bloqueo silencioso.
+ */
+internal fun wizardDockNoteFor(
+    step: SetupStepId,
+    currentPage: SetupStepId,
+    keepsLaterAnswers: Boolean,
+    state: SetupWizardState,
+    nutritionPlanBlocked: Boolean,
+    weighInEditorOpen: Boolean,
+): String? {
+    if (keepsLaterAnswers) return "Tus respuestas siguientes se conservan."
+    if (currentPage == SetupStepId.NAME && (state.draft.name.isBlank() || state.draft.ageYears !in 13..100)) {
+        return "Escribe tu nombre y edad para continuar."
+    }
+    if (step == SetupStepId.HEIGHT && (state.draft.heightCm == null || state.draft.weightKg == null)) {
+        return "Indica tu estatura y peso actual para continuar."
+    }
+    if (step == SetupStepId.NUTRITION_WEIGH_INS && weighInEditorOpen) {
+        return "Guarda o cierra el pesaje para continuar."
+    }
+    if (nutritionPlanBlocked) {
+        return "Ajusta tu ritmo calórico para poder continuar."
+    }
+    if (!state.canConfirmStep) {
+        return if (step == SetupStepId.PLAN &&
+            state.draft.programRoute != SetupProgramRoute.LATER &&
+            state.draft.selectedCatalogId == null
+        ) {
+            "Elige un programa o aplázalo abajo."
+        } else {
+            "Elige o completa una opción para continuar."
+        }
+    }
+    if (state.draft.isOptionalStepEmpty(step)) {
+        return "Opcional: toca ✓ para omitir y continuar."
+    }
+    return null
 }

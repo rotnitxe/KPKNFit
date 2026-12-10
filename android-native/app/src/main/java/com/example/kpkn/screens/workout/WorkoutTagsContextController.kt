@@ -48,7 +48,13 @@ class WorkoutTagsContextController(
         fun visibleExercises(state: WorkoutUiState): List<Exercise>
         fun canonicalExerciseKey(exercise: Exercise): String
         fun refreshLoadSuggestions()
+        fun refreshLoadSuggestions(onlyExerciseId: String?) {
+            refreshLoadSuggestions()
+        }
         fun clearDraftsForExercise(exerciseId: String)
+        fun switchDraftTagContext(exerciseId: String, fromTagId: String?, toTagId: String?) {
+            clearDraftsForExercise(exerciseId)
+        }
         fun untaggedSessionCount(exercise: Exercise, tags: List<WorkoutTag>): Int
     }
 
@@ -119,7 +125,7 @@ class WorkoutTagsContextController(
         updateState {
             val existingTags = tagsForExercise(exerciseId)
             val match = profile.tagId?.let { tagId ->
-                existingTags.firstOrNull { it.id == tagId || WorkoutTagResolver.namesMatch(it.name, tagId) }
+                WorkoutTagResolver.resolveTag(tagId, existingTags)
             }
             val tagIds = match?.let { listOf(it.id) }.orEmpty()
             val tagName = match?.name ?: profile.legacyTagName()
@@ -146,7 +152,7 @@ class WorkoutTagsContextController(
         updateState {
             val existingTags = tagsForExercise(exercise.id)
             val match = updated.tagId?.let { tagId ->
-                existingTags.firstOrNull { it.id == tagId || WorkoutTagResolver.namesMatch(it.name, tagId) }
+                WorkoutTagResolver.resolveTag(tagId, existingTags)
             }
             val tagIds = if (makeActive) match?.let { listOf(it.id) }.orEmpty() else emptyList()
             val tagName = match?.name ?: updated.legacyTagName()
@@ -184,7 +190,11 @@ class WorkoutTagsContextController(
         val normalizedName = name.trim().ifBlank { setup?.machineBrand?.trim().orEmpty() }
         if (normalizedName.isBlank()) return CreateTagResult.InvalidName
         val existingForEx = mergedTagsForExercise(exerciseId, exKey)
-        val duplicate = existingForEx.firstOrNull { WorkoutTagResolver.namesMatch(it.name, normalizedName) }
+        val candidateBrand = setup?.machineBrand
+        val duplicate = existingForEx.firstOrNull { existing ->
+            val existingBrand = brandForTag(existing, exerciseId, exKey)
+            WorkoutTagResolver.identityMatches(existing.name, existingBrand, normalizedName, candidateBrand)
+        }
         if (duplicate != null) return CreateTagResult.Duplicate(duplicate.name)
         val wasEmpty = existingForEx.isEmpty()
         val now = Instant.now().toString()
@@ -216,11 +226,24 @@ class WorkoutTagsContextController(
     fun profileForTag(exerciseId: String, tagId: String): WorkoutContextProfile? {
         val exercise = ports.visibleExercises(getState()).firstOrNull { it.id == exerciseId } ?: return null
         val exKey = ports.canonicalExerciseKey(exercise)
-        val tag = tagsForExercise(exerciseId).firstOrNull { it.id == tagId }
-        return getState().contextProfilesV3.values.firstOrNull { profile ->
-            profile.exerciseKey == exKey &&
-                (profile.tagId == tagId || (tag != null && profile.tagId == tag.name))
-        }
+        val profiles = getState().contextProfilesV3.values.filter { it.exerciseKey == exKey }
+        profiles.firstOrNull { it.tagId == tagId }?.let { return it }
+        val allTags = tagsForExercise(exerciseId)
+        val tag = allTags.firstOrNull { it.id == tagId } ?: return null
+        val sameNameCount = allTags.count { WorkoutTagResolver.namesMatch(it.name, tag.name) }
+        if (sameNameCount > 1) return null
+        return profiles.firstOrNull { it.tagId == tag.name }
+    }
+
+    private fun brandForTag(tag: WorkoutTag, exerciseId: String, exKey: String): String? {
+        val profiles = getState().contextProfilesV3.values.filter { it.exerciseKey == exKey }
+        val exactProfile = profiles.firstOrNull { it.tagId == tag.id }
+        if (exactProfile != null) return exactProfile.machineBrand
+        val allTags = mergedTagsForExercise(exerciseId, exKey)
+        val sameNameCount = allTags.count { WorkoutTagResolver.namesMatch(it.name, tag.name) }
+        val fallbackProfile = if (sameNameCount <= 1) profiles.firstOrNull { it.tagId == tag.name } else null
+        return fallbackProfile?.machineBrand
+            ?: tag.subTags.firstOrNull { it.category == SubTagCategory.MARCA }?.name
     }
 
     fun upsertTagSetup(
@@ -300,7 +323,12 @@ class WorkoutTagsContextController(
         }
     }
 
-    fun renameTag(exerciseId: String, tagId: String, newName: String): RenameTagResult {
+    fun renameTag(
+        exerciseId: String,
+        tagId: String,
+        newName: String,
+        machineBrand: String? = null,
+    ): RenameTagResult {
         val state = getState()
         val exercise = ports.visibleExercises(state).firstOrNull { it.id == exerciseId }
             ?: return RenameTagResult.NotFound
@@ -309,12 +337,19 @@ class WorkoutTagsContextController(
         if (trimmedName.isBlank()) return RenameTagResult.InvalidName
         val oldTag = mergedTagsForExercise(exerciseId, exKey).firstOrNull { it.id == tagId }
             ?: return RenameTagResult.NotFound
-        val duplicate = mergedTagsForExercise(exerciseId, exKey).firstOrNull {
-            it.id != tagId && WorkoutTagResolver.namesMatch(it.name, trimmedName)
+        val existingProfile = profileForTag(exerciseId, tagId)
+        val targetBrand = machineBrand ?: existingProfile?.machineBrand
+            ?: oldTag.subTags.firstOrNull { it.category == SubTagCategory.MARCA }?.name
+        val duplicate = mergedTagsForExercise(exerciseId, exKey).firstOrNull { existing ->
+            existing.id != tagId && WorkoutTagResolver.identityMatches(
+                existing.name,
+                brandForTag(existing, exerciseId, exKey),
+                trimmedName,
+                targetBrand,
+            )
         }
         if (duplicate != null) return RenameTagResult.Duplicate(duplicate.name)
         val oldName = oldTag.name
-        val existingProfile = profileForTag(exerciseId, tagId)
         val updated = WorkoutTagResolver.withNormalized(
             oldTag.copy(
                 name = trimmedName,
@@ -445,9 +480,12 @@ class WorkoutTagsContextController(
 
     fun selectMainTag(exerciseId: String, tagId: String) {
         val tag = tagsForExercise(exerciseId).firstOrNull { it.id == tagId } ?: return
+        val stateBefore = getState()
+        val exercise = ports.visibleExercises(stateBefore).firstOrNull { it.id == exerciseId }
+        val previousTagId = stateBefore.activeTagsByExercise[exerciseId]?.firstOrNull()
+            ?: exercise?.workoutTagId
         val now = Instant.now().toString()
         val bumped = tag.copy(lastUsedAtIso = now, usageCount = tag.usageCount + 1)
-        val exercise = ports.visibleExercises(getState()).firstOrNull { it.id == exerciseId }
         if (exercise != null) {
             persistTag(bumped)
             replaceTags(ports.canonicalExerciseKey(exercise)) { current ->
@@ -465,8 +503,10 @@ class WorkoutTagsContextController(
         } else {
             upsertTagSetup(exerciseId, tagId, TagSetupInput(), makeActive = true)
         }
-        ports.clearDraftsForExercise(exerciseId)
-        ports.refreshLoadSuggestions()
+        if (previousTagId != tagId) {
+            ports.switchDraftTagContext(exerciseId, previousTagId, tagId)
+        }
+        ports.refreshLoadSuggestions(onlyExerciseId = exerciseId)
         persistOngoingState()
     }
 
@@ -605,12 +645,25 @@ class WorkoutTagsContextController(
         } else {
             fromRepo
         }
+        fun profileBrand(tag: WorkoutTag): String? =
+            profiles.values.firstOrNull { it.exerciseKey == exerciseKey && it.tagId == tag.id }?.machineBrand
+                ?: tag.subTags.firstOrNull { it.category == SubTagCategory.MARCA }?.name
+
         val merged = buildList {
             addAll(resumed)
             (seeded + fromRepo).forEach { candidate ->
+                val candidateHasUuid = WorkoutTagResolver.isInternalId(candidate.id)
+                val candidateBrand = profileBrand(candidate)
                 if (none { existing ->
-                        existing.id == candidate.id ||
-                            WorkoutTagResolver.namesMatch(existing.name, candidate.name)
+                        if (existing.id == candidate.id) return@none true
+                        val bothDistinctUuids = candidateHasUuid && WorkoutTagResolver.isInternalId(existing.id)
+                        if (bothDistinctUuids) return@none false
+                        WorkoutTagResolver.identityMatches(
+                            existing.name,
+                            profileBrand(existing),
+                            candidate.name,
+                            candidateBrand,
+                        )
                     }
                 ) {
                     add(candidate)
@@ -623,9 +676,7 @@ class WorkoutTagsContextController(
 
     fun resolveTagIdFromToken(exerciseId: String, token: String?): String? {
         if (token.isNullOrBlank()) return null
-        return tagsForExercise(exerciseId).firstOrNull {
-            it.id == token || WorkoutTagResolver.namesMatch(it.name, token)
-        }?.id
+        return WorkoutTagResolver.resolveTag(token, tagsForExercise(exerciseId))?.id
     }
 
     private fun persistTag(tag: WorkoutTag) {

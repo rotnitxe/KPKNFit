@@ -23,6 +23,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -286,16 +289,31 @@ internal fun ProgressSparkline(values: List<Double>, color: Color, modifier: Mod
                 (h - 4f - ((v - low) / range).toFloat() * (h - 8f)) * u,
             )
         }
-        val line = Path().apply { points.forEachIndexed { i, p -> if (i == 0) moveTo(p.x, p.y) else lineTo(p.x, p.y) } }
+        val line = Path().apply {
+            moveTo(points.first().x, points.first().y)
+            for (i in 1 until points.size) {
+                val prev = points[i - 1]
+                val curr = points[i]
+                val midX = (prev.x + curr.x) * 0.5f
+                cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+            }
+        }
         val area = Path().apply {
             addPath(line)
             lineTo(points.last().x, h * u)
-            lineTo(2f * u, h * u)
+            lineTo(points.first().x, h * u)
             close()
         }
-        drawPath(area, color = color.copy(alpha = 0.12f))
-        drawPath(line, color = color, style = Stroke(width = 1.6f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
-        drawCircle(color = color, radius = 2.6f * u, center = points.last())
+        drawPath(
+            path = area,
+            brush = Brush.verticalGradient(
+                colors = listOf(color.copy(alpha = 0.24f), Color.Transparent),
+                startY = 2f * u,
+                endY = h * u,
+            ),
+        )
+        drawPath(line, color = color, style = Stroke(width = 1.8f * u, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(color = color, radius = 2.75f * u, center = points.last())
     }
 }
 
@@ -342,15 +360,15 @@ private fun ProgressKpiTile(kpi: ProgressKpiText, modifier: Modifier = Modifier)
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(6.dp))
-        Text(
+        BasicText(
             text = buildAnnotatedString {
                 append(kpi.value)
                 kpi.unit?.let { withStyle(ProgressUnitSpan) { append(it) } }
             },
-            style = ProgressKpiValueStyle,
-            color = StructureInk,
+            style = ProgressKpiValueStyle.copy(fontFamily = WizardFonts.body, fontWeight = FontWeight.SemiBold, color = StructureInk),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = 18.sp, stepSize = 0.5.sp),
         )
         Text(text = kpi.footer, style = ProgressKpiFooterStyle, color = StructureFaint, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }

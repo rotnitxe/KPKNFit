@@ -377,15 +377,16 @@ class EntrenoStepsSmokeTest {
     // ── PRIORITIES ─────────────────────────────────────────────────────────────
 
     @Test
-    fun theMusclesMarkTheChosenOnesAndSkipIsAlwaysThere() {
+    fun theMusclesMarkTheChosenOnesAndClearIsShownOnlyWhenSelected() {
         show(SetupWizardDraft().withMuscleToggled(MuscleSymbol.CHEST).withMuscleToggled(MuscleSymbol.FOREARMS)) { s, v ->
             EntrenoMusclesStep(s, v)
         }
         rule.onNodeWithTag("setup-muscle-CHEST").assertIsOn()
         rule.onNodeWithTag("setup-muscle-FOREARMS").assertIsOn()
         rule.onNodeWithTag("setup-muscle-BACK").assertIsOff()
-        rule.onNodeWithTag(MUSCLES_SKIP_TAG).assertExists().assertHasClickAction()
-        rule.onNodeWithText("Omitir").assertExists()
+        rule.onNodeWithTag(MUSCLES_CLEAR_TAG).assertExists().assertHasClickAction()
+        rule.onNodeWithText("Limpiar selección").assertExists()
+        rule.onNodeWithText("Omitir").assertDoesNotExist()
     }
 
     @Test

@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseMuscleInfo
 import com.example.kpkn.data.models.Session
@@ -108,6 +109,8 @@ internal fun SessionEditorListItem(
     cancelPartDrag: () -> Unit = {},
     projectedShiftFor: (String, Int, String) -> Float,
     viewModel: SessionEditorViewModel,
+    expandedExerciseIds: Set<String> = emptySet(),
+    onExerciseExpandedChange: (String, Boolean) -> Unit = { _, _ -> },
     /** Pulido v1 · EDITOR · A2: el movimiento de la lista (`animateItem`): las filas suben al borrar una y se apartan al soltar una ordenada. */
     itemModifier: Modifier = Modifier,
 ) {
@@ -124,18 +127,24 @@ internal fun SessionEditorListItem(
     fun moduleIsDropTarget(partId: String): Boolean =
         draggingExerciseId != null && exerciseDropTargetPartId == partId && draggingExercisePartId != partId
     val supersetDropTargetId = exerciseDropTargetGroupId.takeIf { draggingExerciseId != null }
+    val canShowExerciseIndicator = draggingExerciseId != null &&
+        (dropPlan == null || (dropPlan.kind != SessionEditorDropKind.NONE && dropPlan.kind != SessionEditorDropKind.INVALID))
     when (listItem) {
         is SessionListItem.PartHeader -> {
             val part = groupedParts.firstOrNull { it.id == listItem.partId } ?: return
             val isDropTargetBefore = partDropTargetId == "BEFORE_${part.id}" && draggingPartId != part.id
             val isCollapsed = part.id in uiState.collapsedPartIds
             val isDropTargetAfter = partDropTargetId == "AFTER_${part.id}" && draggingPartId != part.id && isCollapsed
+            val isExerciseDropOnCollapsedPart = isCollapsed &&
+                canShowExerciseIndicator &&
+                exerciseDropTargetPartId == part.id &&
+                exerciseDropTargetGroupId == null
 
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = itemModifier.fillMaxWidth()) {
                 if (isDropTargetBefore) {
                     SessionEditorDropIndicator(
                         visible = true,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(vertical = 2.dp),
                     )
                 }
                 SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget(part.id), dividerVisible = draggingExerciseId == null) {
@@ -156,6 +165,8 @@ internal fun SessionEditorListItem(
                             }
                         },
                         onDragCancel = cancelPartDrag,
+                        gripRegistrationKey = "part-header|${part.id}",
+                        gripTarget = SessionEditorDragTarget.Part(part.id),
                         // D9 · el grupo de movilidad de la sesión se edita en su sitio.
                         onOpenPartMobility = { viewModel.openPartMobilityPicker(part.id) },
                         onUpdatePartMobility = { mobilityId, transform ->
@@ -172,10 +183,10 @@ internal fun SessionEditorListItem(
                         },
                     )
                 }
-                if (isDropTargetAfter) {
+                if (isDropTargetAfter || isExerciseDropOnCollapsedPart) {
                     SessionEditorDropIndicator(
                         visible = true,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                        modifier = Modifier.padding(vertical = 2.dp),
                     )
                 }
             }
@@ -183,13 +194,10 @@ internal fun SessionEditorListItem(
 
         is SessionListItem.LooseExercise -> {
             val exercise = session.exercises.firstOrNull { it.id == listItem.exerciseId } ?: return
-            val itemHeight = (dragController.frozenExerciseBounds["__loose__|${exercise.id}"]
-                ?: dragController.exerciseBounds["__loose__|${exercise.id}"])?.height ?: 88f
-            // ED-A · A3: la lista no se desplaza mientras se arrastra; el destino se ve con su señal.
-            val shiftY = 0f
-            val isLooseInsertBefore = exerciseDropTargetPartId == "__loose__" &&
+            val isLooseInsertBefore = canShowExerciseIndicator &&
+                exerciseDropTargetPartId == "__loose__" &&
+                exerciseDropTargetGroupId == null &&
                 exerciseDropTargetIndex == listItem.indexInLoose &&
-                draggingExerciseId != null &&
                 draggingExerciseId != exercise.id
 
             Column(
@@ -197,40 +205,36 @@ internal fun SessionEditorListItem(
                     .fillMaxWidth()
                     .onGloballyPositioned { onLooseBoundsReport(it.boundsInWindow()) },
             ) {
-                // Pulido v1 · EDITOR · A2: el destino ya no es una barra: lo marca el hueco punteado que abren las vecinas al apartarse.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { translationY = shiftY },
-                ) {
-                    SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget("__loose__"), dividerVisible = draggingExerciseId == null) {
-                        LooseExerciseItem(
-                            exercise = exercise,
-                            index = listItem.indexInLoose,
-                            exercises = session.exercises,
-                            session = session,
-                            cardioHistoryByType = uiState.cardioHistoryByType,
-                            exerciseInfoById = exerciseInfoById,
-                            competitionMovementIds = uiState.competitionMovementIds,
-                            programCandidatesList = uiState.allProgramExerciseCandidates,
-                            draggingExerciseId = draggingExerciseId,
-                            exerciseDropTargetKey = exerciseDropTargetKey,
-                            exerciseDropTargetPartId = exerciseDropTargetPartId,
-                            exerciseDropTargetIndex = exerciseDropTargetIndex,
-                            exerciseBounds = dragController.exerciseBounds,
-                            dragController = dragController,
-                            pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
-                            onPendingAutoExpandHandled = onPendingAutoExpandHandled,
-                            beginExerciseDrag = beginExerciseDrag,
-                            updateExerciseDrag = updateExerciseDrag,
-                            endExerciseDrag = endExerciseDrag,
-                            cancelExerciseDrag = cancelExerciseDrag,
-                            projectedShiftFor = projectedShiftFor,
-                            viewModel = viewModel,
-                            shiftYForBounds = shiftY,
-                            pendingRemovalId = pendingRemovalId,
-                        )
-                    }
+                SessionEditorDropIndicator(visible = isLooseInsertBefore)
+                SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget("__loose__"), dividerVisible = draggingExerciseId == null) {
+                    LooseExerciseItem(
+                        exercise = exercise,
+                        index = listItem.indexInLoose,
+                        exercises = session.exercises,
+                        session = session,
+                        cardioHistoryByType = uiState.cardioHistoryByType,
+                        exerciseInfoById = exerciseInfoById,
+                        competitionMovementIds = uiState.competitionMovementIds,
+                        programCandidatesList = uiState.allProgramExerciseCandidates,
+                        draggingExerciseId = draggingExerciseId,
+                        exerciseDropTargetKey = exerciseDropTargetKey,
+                        exerciseDropTargetPartId = exerciseDropTargetPartId,
+                        exerciseDropTargetIndex = exerciseDropTargetIndex,
+                        exerciseBounds = dragController.exerciseBounds,
+                        dragController = dragController,
+                        pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
+                        onPendingAutoExpandHandled = onPendingAutoExpandHandled,
+                        beginExerciseDrag = beginExerciseDrag,
+                        updateExerciseDrag = updateExerciseDrag,
+                        endExerciseDrag = endExerciseDrag,
+                        cancelExerciseDrag = cancelExerciseDrag,
+                        projectedShiftFor = projectedShiftFor,
+                        viewModel = viewModel,
+                        shiftYForBounds = 0f,
+                        pendingRemovalId = pendingRemovalId,
+                        expanded = exercise.id in expandedExerciseIds,
+                        onExpandedChange = { open -> onExerciseExpandedChange(exercise.id, open) },
+                    )
                 }
             }
         }
@@ -238,13 +242,10 @@ internal fun SessionEditorListItem(
         is SessionListItem.PartExercise -> {
             val part = groupedParts.firstOrNull { it.id == listItem.partId } ?: return
             val exercise = part.exercises.firstOrNull { it.id == listItem.exerciseId } ?: return
-            val itemHeight = (dragController.frozenExerciseBounds["${part.id}|${exercise.id}"]
-                ?: dragController.exerciseBounds["${part.id}|${exercise.id}"])?.height ?: 88f
-            // ED-A · A3: la lista no se desplaza mientras se arrastra; el destino se ve con su señal.
-            val shiftY = 0f
-            val isPartInsertBefore = exerciseDropTargetPartId == part.id &&
+            val isPartInsertBefore = canShowExerciseIndicator &&
+                exerciseDropTargetPartId == part.id &&
+                exerciseDropTargetGroupId == null &&
                 exerciseDropTargetIndex == listItem.indexInPart &&
-                draggingExerciseId != null &&
                 draggingExerciseId != exercise.id
 
             Column(
@@ -252,40 +253,36 @@ internal fun SessionEditorListItem(
                     .fillMaxWidth()
                     .onGloballyPositioned { onPartContentBoundsReport(part.id, it.boundsInWindow()) },
             ) {
-                // Pulido v1 · EDITOR · A2: el destino ya no es una barra: lo marca el hueco punteado que abren las vecinas al apartarse.
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { translationY = shiftY },
-                ) {
-                    SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget(part.id), dividerVisible = draggingExerciseId == null) {
-                        PartExerciseItem(
-                            exercise = exercise,
-                            part = part,
-                            index = listItem.indexInPart,
-                            session = session,
-                            cardioHistoryByType = uiState.cardioHistoryByType,
-                            exerciseInfoById = exerciseInfoById,
-                            competitionMovementIds = uiState.competitionMovementIds,
-                            programCandidatesList = uiState.allProgramExerciseCandidates,
-                            draggingExerciseId = draggingExerciseId,
-                            exerciseDropTargetKey = exerciseDropTargetKey,
-                            exerciseDropTargetPartId = exerciseDropTargetPartId,
-                            exerciseDropTargetIndex = exerciseDropTargetIndex,
-                            exerciseBounds = dragController.exerciseBounds,
-                            dragController = dragController,
-                            pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
-                            onPendingAutoExpandHandled = onPendingAutoExpandHandled,
-                            beginExerciseDrag = beginExerciseDrag,
-                            updateExerciseDrag = updateExerciseDrag,
-                            endExerciseDrag = endExerciseDrag,
-                            cancelExerciseDrag = cancelExerciseDrag,
-                            projectedShiftFor = projectedShiftFor,
-                            viewModel = viewModel,
-                            shiftYForBounds = shiftY,
-                            pendingRemovalId = pendingRemovalId,
-                        )
-                    }
+                SessionEditorDropIndicator(visible = isPartInsertBefore)
+                SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget(part.id), dividerVisible = draggingExerciseId == null) {
+                    PartExerciseItem(
+                        exercise = exercise,
+                        part = part,
+                        index = listItem.indexInPart,
+                        session = session,
+                        cardioHistoryByType = uiState.cardioHistoryByType,
+                        exerciseInfoById = exerciseInfoById,
+                        competitionMovementIds = uiState.competitionMovementIds,
+                        programCandidatesList = uiState.allProgramExerciseCandidates,
+                        draggingExerciseId = draggingExerciseId,
+                        exerciseDropTargetKey = exerciseDropTargetKey,
+                        exerciseDropTargetPartId = exerciseDropTargetPartId,
+                        exerciseDropTargetIndex = exerciseDropTargetIndex,
+                        exerciseBounds = dragController.exerciseBounds,
+                        dragController = dragController,
+                        pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
+                        onPendingAutoExpandHandled = onPendingAutoExpandHandled,
+                        beginExerciseDrag = beginExerciseDrag,
+                        updateExerciseDrag = updateExerciseDrag,
+                        endExerciseDrag = endExerciseDrag,
+                        cancelExerciseDrag = cancelExerciseDrag,
+                        projectedShiftFor = projectedShiftFor,
+                        viewModel = viewModel,
+                        shiftYForBounds = 0f,
+                        pendingRemovalId = pendingRemovalId,
+                        expanded = exercise.id in expandedExerciseIds,
+                        onExpandedChange = { open -> onExerciseExpandedChange(exercise.id, open) },
+                    )
                 }
             }
         }
@@ -296,12 +293,9 @@ internal fun SessionEditorListItem(
                 session.exercises.firstOrNull { it.id == id }
             }
             if (supersetMembers.size < 2) return
-            val firstId = supersetMembers.first().id
-            val itemHeight = (dragController.frozenExerciseBounds["__loose__|$firstId"]
-                ?: dragController.exerciseBounds["__loose__|$firstId"])?.height ?: 88f
-            // ED-A · A3: la lista no se desplaza mientras se arrastra; el destino se ve con su señal.
-            val looseSupersetShiftY = 0f
-            val isLooseSupersetInsertBefore = exerciseDropTargetPartId == "__loose__" &&
+            val isLooseSupersetInsertBefore = canShowExerciseIndicator &&
+                exerciseDropTargetPartId == "__loose__" &&
+                exerciseDropTargetGroupId == null &&
                 exerciseDropTargetIndex == listItem.indexInLoose &&
                 draggingExerciseId != null &&
                 supersetMembers.none { it.id == draggingExerciseId }
@@ -311,47 +305,39 @@ internal fun SessionEditorListItem(
                     .fillMaxWidth()
                     .onGloballyPositioned { onLooseBoundsReport(it.boundsInWindow()) },
             ) {
-                if (isLooseSupersetInsertBefore) {
-                    SessionEditorDropIndicator(
-                        visible = true,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                SessionEditorDropIndicator(visible = isLooseSupersetInsertBefore)
+                SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget("__loose__"), dividerVisible = draggingExerciseId == null) {
+                    LooseSupersetItem(
+                        supersetGroup = supersetGroup,
+                        supersetMembers = supersetMembers,
+                        index = listItem.indexInLoose,
+                        exercises = session.exercises,
+                        session = session,
+                        exerciseInfoById = exerciseInfoById,
+                        competitionMovementIds = uiState.competitionMovementIds,
+                        programCandidatesList = uiState.allProgramExerciseCandidates,
+                        draggingExerciseId = draggingExerciseId,
+                        exerciseDropTargetKey = exerciseDropTargetKey,
+                        exerciseDropTargetPartId = exerciseDropTargetPartId,
+                        exerciseDropTargetIndex = exerciseDropTargetIndex,
+                        exerciseBounds = dragController.exerciseBounds,
+                        dragController = dragController,
+                        pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
+                        onPendingAutoExpandHandled = onPendingAutoExpandHandled,
+                        beginExerciseDrag = beginExerciseDrag,
+                        updateExerciseDrag = updateExerciseDrag,
+                        endExerciseDrag = endExerciseDrag,
+                        cancelExerciseDrag = cancelExerciseDrag,
+                        projectedShiftFor = projectedShiftFor,
+                        viewModel = viewModel,
+                        shiftYForBounds = 0f,
+                        collapsedPartIds = uiState.collapsedPartIds,
+                        isSupersetDropTarget = canShowExerciseIndicator && supersetDropTargetId == supersetGroup.id,
+                        showMemberDropIndicator = canShowExerciseIndicator && supersetDropTargetId == supersetGroup.id,
+                        pendingRemovalId = pendingRemovalId,
+                        expandedExerciseIds = expandedExerciseIds,
+                        onExerciseExpandedChange = onExerciseExpandedChange,
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { translationY = looseSupersetShiftY },
-                ) {
-                    SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget("__loose__"), dividerVisible = draggingExerciseId == null) {
-                        LooseSupersetItem(
-                            supersetGroup = supersetGroup,
-                            supersetMembers = supersetMembers,
-                            index = listItem.indexInLoose,
-                            exercises = session.exercises,
-                            session = session,
-                            exerciseInfoById = exerciseInfoById,
-                            competitionMovementIds = uiState.competitionMovementIds,
-                            programCandidatesList = uiState.allProgramExerciseCandidates,
-                            draggingExerciseId = draggingExerciseId,
-                            exerciseDropTargetKey = exerciseDropTargetKey,
-                            exerciseDropTargetPartId = exerciseDropTargetPartId,
-                            exerciseDropTargetIndex = exerciseDropTargetIndex,
-                            exerciseBounds = dragController.exerciseBounds,
-                            dragController = dragController,
-                            pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
-                            onPendingAutoExpandHandled = onPendingAutoExpandHandled,
-                            beginExerciseDrag = beginExerciseDrag,
-                            updateExerciseDrag = updateExerciseDrag,
-                            endExerciseDrag = endExerciseDrag,
-                            cancelExerciseDrag = cancelExerciseDrag,
-                            projectedShiftFor = projectedShiftFor,
-                            viewModel = viewModel,
-                            shiftYForBounds = looseSupersetShiftY,
-                            collapsedPartIds = uiState.collapsedPartIds,
-                            isSupersetDropTarget = supersetDropTargetId == supersetGroup.id,
-                            pendingRemovalId = pendingRemovalId,
-                        )
-                    }
                 }
             }
         }
@@ -363,12 +349,9 @@ internal fun SessionEditorListItem(
                 part.exercises.firstOrNull { it.id == id }
             }
             if (supersetMembers.size < 2) return
-            val firstId = supersetMembers.first().id
-            val itemHeight = (dragController.frozenExerciseBounds["${part.id}|$firstId"]
-                ?: dragController.exerciseBounds["${part.id}|$firstId"])?.height ?: 88f
-            // ED-A · A3: la lista no se desplaza mientras se arrastra; el destino se ve con su señal.
-            val partSupersetShiftY = 0f
-            val isPartSupersetInsertBefore = exerciseDropTargetPartId == part.id &&
+            val isPartSupersetInsertBefore = canShowExerciseIndicator &&
+                exerciseDropTargetPartId == part.id &&
+                exerciseDropTargetGroupId == null &&
                 exerciseDropTargetIndex == listItem.indexInPart &&
                 draggingExerciseId != null &&
                 supersetMembers.none { it.id == draggingExerciseId }
@@ -378,59 +361,52 @@ internal fun SessionEditorListItem(
                     .fillMaxWidth()
                     .onGloballyPositioned { onPartContentBoundsReport(part.id, it.boundsInWindow()) },
             ) {
-                if (isPartSupersetInsertBefore) {
-                    SessionEditorDropIndicator(
-                        visible = true,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                SessionEditorDropIndicator(visible = isPartSupersetInsertBefore)
+                SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget(part.id), dividerVisible = draggingExerciseId == null) {
+                    PartSupersetItem(
+                        supersetGroup = supersetGroup,
+                        supersetMembers = supersetMembers,
+                        part = part,
+                        index = listItem.indexInPart,
+                        session = session,
+                        exerciseInfoById = exerciseInfoById,
+                        competitionMovementIds = uiState.competitionMovementIds,
+                        programCandidatesList = uiState.allProgramExerciseCandidates,
+                        draggingExerciseId = draggingExerciseId,
+                        exerciseDropTargetKey = exerciseDropTargetKey,
+                        exerciseDropTargetPartId = exerciseDropTargetPartId,
+                        exerciseDropTargetIndex = exerciseDropTargetIndex,
+                        exerciseBounds = dragController.exerciseBounds,
+                        dragController = dragController,
+                        pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
+                        onPendingAutoExpandHandled = onPendingAutoExpandHandled,
+                        beginExerciseDrag = beginExerciseDrag,
+                        updateExerciseDrag = updateExerciseDrag,
+                        endExerciseDrag = endExerciseDrag,
+                        cancelExerciseDrag = cancelExerciseDrag,
+                        projectedShiftFor = projectedShiftFor,
+                        viewModel = viewModel,
+                        shiftYForBounds = 0f,
+                        collapsedPartIds = uiState.collapsedPartIds,
+                        isSupersetDropTarget = canShowExerciseIndicator && supersetDropTargetId == supersetGroup.id,
+                        showMemberDropIndicator = canShowExerciseIndicator && supersetDropTargetId == supersetGroup.id,
+                        pendingRemovalId = pendingRemovalId,
+                        expandedExerciseIds = expandedExerciseIds,
+                        onExerciseExpandedChange = onExerciseExpandedChange,
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { translationY = partSupersetShiftY },
-                ) {
-                    SessionModuleSlot(edge = listItem.edge, highlighted = moduleIsDropTarget(part.id), dividerVisible = draggingExerciseId == null) {
-                        PartSupersetItem(
-                            supersetGroup = supersetGroup,
-                            supersetMembers = supersetMembers,
-                            part = part,
-                            index = listItem.indexInPart,
-                            session = session,
-                            exerciseInfoById = exerciseInfoById,
-                            competitionMovementIds = uiState.competitionMovementIds,
-                            programCandidatesList = uiState.allProgramExerciseCandidates,
-                            draggingExerciseId = draggingExerciseId,
-                            exerciseDropTargetKey = exerciseDropTargetKey,
-                            exerciseDropTargetPartId = exerciseDropTargetPartId,
-                            exerciseDropTargetIndex = exerciseDropTargetIndex,
-                            exerciseBounds = dragController.exerciseBounds,
-                            dragController = dragController,
-                            pendingAutoExpandExerciseId = pendingAutoExpandExerciseId,
-                            onPendingAutoExpandHandled = onPendingAutoExpandHandled,
-                            beginExerciseDrag = beginExerciseDrag,
-                            updateExerciseDrag = updateExerciseDrag,
-                            endExerciseDrag = endExerciseDrag,
-                            cancelExerciseDrag = cancelExerciseDrag,
-                            projectedShiftFor = projectedShiftFor,
-                            viewModel = viewModel,
-                            shiftYForBounds = partSupersetShiftY,
-                            collapsedPartIds = uiState.collapsedPartIds,
-                            isSupersetDropTarget = supersetDropTargetId == supersetGroup.id,
-                            pendingRemovalId = pendingRemovalId,
-                        )
-                    }
                 }
             }
         }
 
         is SessionListItem.LooseEndGap -> {
-            val isDropTargetAtEndOfLoose = exerciseDropTargetPartId == "__loose__" &&
+            val isDropTargetAtEndOfLoose = canShowExerciseIndicator &&
+                exerciseDropTargetPartId == "__loose__" &&
+                exerciseDropTargetGroupId == null &&
                 exerciseDropTargetIndex != null &&
-                exerciseDropTargetIndex >= session.exercises.size &&
-                draggingExerciseId != null
+                exerciseDropTargetIndex >= session.exercises.size
             SessionEditorDropIndicator(
                 visible = isDropTargetAtEndOfLoose,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                modifier = Modifier.padding(vertical = 2.dp),
             )
             // Sin ejercicios sueltos, «Sin grupo» no tiene sitio donde verse: su señal aparece sobre el primer grupo (ED-A · A3).
             SessionEditorOutsideDropZone(
@@ -444,28 +420,20 @@ internal fun SessionEditorListItem(
             val part = groupedParts.firstOrNull { it.id == listItem.partId } ?: return
             val displayName = part.name.trim().ifBlank { "este grupo" }
             val isCardioSpace = part.isCardioPart()
-            val footerShiftY = 0f
-            val isDropTargetAtEnd = exerciseDropTargetPartId == part.id &&
+            val isDropTargetAtEnd = canShowExerciseIndicator &&
+                exerciseDropTargetPartId == part.id &&
+                exerciseDropTargetGroupId == null &&
                 exerciseDropTargetIndex != null &&
-                exerciseDropTargetIndex >= part.exercises.size &&
-                draggingExerciseId != null
-            if (isDropTargetAtEnd) {
-                SessionEditorDropIndicator(
-                    visible = true,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
+                exerciseDropTargetIndex >= part.exercises.size
+            SessionEditorDropIndicator(
+                visible = isDropTargetAtEnd,
+                modifier = Modifier.padding(vertical = 2.dp),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { translationY = footerShiftY }
                     .onGloballyPositioned {
-                        val raw = it.boundsInWindow()
-                        val rect = if (footerShiftY != 0f) {
-                            Rect(raw.left, raw.top - footerShiftY, raw.right, raw.bottom - footerShiftY)
-                        } else {
-                            raw
-                        }
+                        val rect = it.boundsInWindow()
                         dragController.registerPartFooterBounds(part.id, rect)
                         onPartContentBoundsReport(part.id, rect)
                     },
@@ -493,7 +461,7 @@ internal fun SessionEditorListItem(
             if (isDropTargetAfter) {
                 SessionEditorDropIndicator(
                     visible = true,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(vertical = 2.dp),
                 )
             }
         }
@@ -630,18 +598,9 @@ private fun ExerciseRowOrUndo(
     pending: Boolean,
     onUndo: () -> Unit,
     cardio: Boolean = false,
-    /** Lo que la fila se aparta (px) para abrir el hueco de la fila que se arrastra: 260 ms (`.ed-list.drag .ed-ex`, ed-T16). */
-    shiftTarget: Float = 0f,
+    @Suppress("UNUSED_PARAMETER") shiftTarget: Float = 0f,
     row: @Composable () -> Unit,
 ) {
-    // Pulido v1 · EDITOR · A2: el aviso ya no sustituye a la fila: la fila lo gestiona ella misma (sale deslizándose y el aviso cubre su hueco).
-    val reduced = wizardReducedMotion()
-    // pulido:transicion ed-T16 .ed-list.drag .ed-ex transform 0,26 s --ed-ease (las vecinas se apartan)
-    val shift by animateFloatAsState(
-        targetValue = shiftTarget,
-        animationSpec = if (reduced) snap() else tween(260, easing = EdMotion.Standard),
-        label = "edRowShift",
-    )
     CompositionLocalProvider(
         LocalEdRemoval provides EdRemoval(
             pending = pending,
@@ -649,7 +608,7 @@ private fun ExerciseRowOrUndo(
             label = if (cardio) "Cardio eliminado" else "Ejercicio eliminado",
         ),
     ) {
-        Box(modifier = Modifier.graphicsLayer { translationY = shift }) { row() }
+        row()
     }
 }
 
@@ -679,6 +638,8 @@ private fun LooseExerciseItem(
     viewModel: SessionEditorViewModel,
     shiftYForBounds: Float = 0f,
     pendingRemovalId: String? = null,
+    expanded: Boolean = false,
+    onExpandedChange: (Boolean) -> Unit = {},
 ) {
     val partId = "__loose__"
     val accentHex = resolveExerciseAccentHex(session, partColor = null)
@@ -690,7 +651,6 @@ private fun LooseExerciseItem(
             pending = pendingRemovalId == exercise.id,
             onUndo = { viewModel.undoExerciseRemoval() },
             cardio = exercise.cardioDetails != null,
-            shiftTarget = if (draggingExerciseId != null && draggingExerciseId != exercise.id) projectedShiftFor(partId, index, exercise.id) else 0f,
         ) {
             ExerciseEditorCard(
                 exercise = exercise,
@@ -708,16 +668,18 @@ private fun LooseExerciseItem(
                     ) && draggingExerciseId != exercise.id,
                 isPartDropTarget = exerciseDropTargetPartId == partId && draggingExerciseId != exercise.id,
                 onBoundsChange = { rect ->
-                    val key = "$partId|${exercise.id}"
-                    exerciseBounds[key] = rect
-                    if (dragController.isExerciseDragging) {
-                        dragController.registerExerciseBoundsDuringDrag(key, rect, shiftYForBounds)
+                    if (!dragController.isExerciseDragging) {
+                        exerciseBounds["$partId|${exercise.id}"] = rect
                     }
                 },
                 onDragStart = { pointerWindow -> beginExerciseDrag(partId, exercise.id, pointerWindow) },
                 onDrag = updateExerciseDrag,
                 onDragEnd = { endExerciseDrag() },
                 onDragCancel = { cancelExerciseDrag() },
+                expandedOverride = expanded,
+                onExpandedChange = onExpandedChange,
+                gripRegistrationKey = "ex|$partId|${exercise.id}",
+                gripTarget = SessionEditorDragTarget.Exercise(partId, exercise.id, ExerciseDragScope.INDIVIDUAL),
                 onUpdateExercise = { updater -> viewModel.updateExercise(null, exercise.id, updater) },
                 tagOptions = tagsForExercise(exercise),
                 onSaveTag = viewModel::saveWorkoutTag,
@@ -786,6 +748,8 @@ private fun PartExerciseItem(
     viewModel: SessionEditorViewModel,
     shiftYForBounds: Float = 0f,
     pendingRemovalId: String? = null,
+    expanded: Boolean = false,
+    onExpandedChange: (Boolean) -> Unit = {},
 ) {
     val tagsForExercise = rememberTagsForExercise(viewModel)
     key("${part.id}|${exercise.id}") {
@@ -795,7 +759,6 @@ private fun PartExerciseItem(
             pending = pendingRemovalId == exercise.id,
             onUndo = { viewModel.undoExerciseRemoval() },
             cardio = exercise.cardioDetails != null,
-            shiftTarget = if (draggingExerciseId != null && draggingExerciseId != exercise.id) projectedShiftFor(part.id, index, exercise.id) else 0f,
         ) {
             ExerciseEditorCard(
                 exercise = exercise,
@@ -813,16 +776,18 @@ private fun PartExerciseItem(
                     ) && draggingExerciseId != exercise.id,
                 isPartDropTarget = exerciseDropTargetPartId == part.id && draggingExerciseId != exercise.id,
                 onBoundsChange = { rect ->
-                    val key = "${part.id}|${exercise.id}"
-                    exerciseBounds[key] = rect
-                    if (dragController.isExerciseDragging) {
-                        dragController.registerExerciseBoundsDuringDrag(key, rect, shiftYForBounds)
+                    if (!dragController.isExerciseDragging) {
+                        exerciseBounds["${part.id}|${exercise.id}"] = rect
                     }
                 },
                 onDragStart = { pointerWindow -> beginExerciseDrag(part.id, exercise.id, pointerWindow) },
                 onDrag = updateExerciseDrag,
                 onDragEnd = { endExerciseDrag() },
                 onDragCancel = { cancelExerciseDrag() },
+                expandedOverride = expanded,
+                onExpandedChange = onExpandedChange,
+                gripRegistrationKey = "ex|${part.id}|${exercise.id}",
+                gripTarget = SessionEditorDragTarget.Exercise(part.id, exercise.id, ExerciseDragScope.INDIVIDUAL),
                 onUpdateExercise = { updater -> viewModel.updateExercise(part.id, exercise.id, updater) },
                 tagOptions = tagsForExercise(exercise),
                 onSaveTag = viewModel::saveWorkoutTag,
@@ -893,32 +858,36 @@ private fun LooseSupersetItem(
     collapsedPartIds: Set<String> = emptySet(),
     pendingRemovalId: String? = null,
     isSupersetDropTarget: Boolean = false,
+    showMemberDropIndicator: Boolean = false,
+    expandedExerciseIds: Set<String> = emptySet(),
+    onExerciseExpandedChange: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val partId = "__loose__"
     val accentHex = resolveExerciseAccentHex(session, partColor = null)
     val coverAccentHex = resolveCoverAccentId(session.background)
     val firstMember = supersetMembers.first()
     val tagsForExercise = rememberTagsForExercise(viewModel)
+    val firstIndexInLoose = exercises.indexOfFirst { it.id == firstMember.id }
 
     SupersetGroupEditorCard(
         group = supersetGroup,
         exercises = supersetMembers,
         accentHex = accentHex,
         partId = null,
-        isDragging = draggingExerciseId == firstMember.id,
+        isDragging = draggingExerciseId == firstMember.id && dragController.draggingExerciseScope == ExerciseDragScope.BLOCK,
         isDropTarget = isSupersetDropTarget,
         modifier = Modifier,
         onBoundsChange = { rect ->
-            val key = "$partId|${firstMember.id}"
-            exerciseBounds[key] = rect
-            if (dragController.isExerciseDragging) {
-                dragController.registerExerciseBoundsDuringDrag(key, rect, shiftYForBounds)
+            if (!dragController.isExerciseDragging) {
+                exerciseBounds["$partId|${firstMember.id}"] = rect
             }
         },
         onDragStart = { pointerWindow -> beginExerciseDrag(partId, firstMember.id, pointerWindow) },
         onDrag = updateExerciseDrag,
         onDragEnd = { endExerciseDrag() },
         onDragCancel = { cancelExerciseDrag() },
+        blockGripKey = "ss-block|$partId|${supersetGroup.id}",
+        blockGripTarget = SessionEditorDragTarget.Exercise(partId, firstMember.id, ExerciseDragScope.BLOCK),
         onOpenSupersetCreator = viewModel::openSupersetCreator,
         onUpdateSupersetRest = viewModel::updateSupersetRest,
         onUpdateRoundRest = viewModel::updateSupersetRoundRest,
@@ -955,6 +924,11 @@ private fun LooseSupersetItem(
         // complete block, while a member handle can leave/join another group.
         supersetMembers.forEachIndexed { position, member ->
             val memberIndex = exercises.indexOfFirst { it.id == member.id }.takeIf { it >= 0 } ?: index
+            val isInsertBeforeMember = showMemberDropIndicator &&
+                exerciseDropTargetPartId == partId &&
+                exerciseDropTargetIndex == memberIndex &&
+                draggingExerciseId != member.id
+            SessionEditorDropIndicator(visible = isInsertBeforeMember)
             key("loose|${member.id}") {
                 ExerciseRowOrUndo(
                     pending = pendingRemovalId == member.id,
@@ -977,15 +951,21 @@ private fun LooseSupersetItem(
                         isPartDropTarget = exerciseDropTargetPartId == partId && draggingExerciseId != member.id,
                         onBoundsChange = { rect ->
                             val key = "$partId|${member.id}"
-                            exerciseBounds[key] = rect
-                            if (dragController.isExerciseDragging) {
-                                dragController.registerExerciseBoundsDuringDrag(key, rect, shiftYForBounds)
+                            if (dragController.isExerciseDragging &&
+                                dragController.draggingExerciseScope == ExerciseDragScope.INDIVIDUAL
+                            ) {
+                                dragController.registerSupersetMemberBoundsDuringDrag(key, rect)
+                            } else if (!dragController.isExerciseDragging) {
+                                exerciseBounds[key] = rect
                             }
                         },
                         onDragStart = { pointerWindow ->
                             dragController.beginExerciseDrag(
                                 partId = partId,
                                 exerciseId = member.id,
+                                liveBounds = mapOf("$partId|${member.id}" to (exerciseBounds["$partId|${member.id}"] ?: Rect.Zero))
+                                    .filterValues { it != Rect.Zero }
+                                    .takeIf { it.isNotEmpty() },
                                 pointerStartWindow = pointerWindow,
                                 session = session,
                                 collapsedPartIds = collapsedPartIds,
@@ -995,6 +975,10 @@ private fun LooseSupersetItem(
                         onDrag = updateExerciseDrag,
                         onDragEnd = { endExerciseDrag() },
                         onDragCancel = { cancelExerciseDrag() },
+                        expandedOverride = member.id in expandedExerciseIds,
+                        onExpandedChange = { open -> onExerciseExpandedChange(member.id, open) },
+                        gripRegistrationKey = "ss-member|$partId|${member.id}",
+                        gripTarget = SessionEditorDragTarget.Exercise(partId, member.id, ExerciseDragScope.INDIVIDUAL),
                         onUpdateExercise = { updater -> viewModel.updateExercise(null, member.id, updater) },
                         tagOptions = tagsForExercise(member),
                         onSaveTag = viewModel::saveWorkoutTag,
@@ -1035,6 +1019,13 @@ private fun LooseSupersetItem(
             }
             if (position < supersetMembers.lastIndex) SupersetMemberDivider()
         }
+        val appendIndexInLoose = if (firstIndexInLoose >= 0) firstIndexInLoose + supersetMembers.size else index + supersetMembers.size
+        val isInsertAfterLastMember = showMemberDropIndicator &&
+            exerciseDropTargetPartId == partId &&
+            exerciseDropTargetIndex != null &&
+            exerciseDropTargetIndex >= appendIndexInLoose &&
+            draggingExerciseId != supersetMembers.last().id
+        SessionEditorDropIndicator(visible = isInsertAfterLastMember)
     }
 }
 
@@ -1066,31 +1057,35 @@ private fun PartSupersetItem(
     collapsedPartIds: Set<String> = emptySet(),
     pendingRemovalId: String? = null,
     isSupersetDropTarget: Boolean = false,
+    showMemberDropIndicator: Boolean = false,
+    expandedExerciseIds: Set<String> = emptySet(),
+    onExerciseExpandedChange: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val accentHex = resolveExerciseAccentHex(session, part.color)
     val coverAccentHex = resolveCoverAccentId(session.background)
     val firstMember = supersetMembers.first()
     val tagsForExercise = rememberTagsForExercise(viewModel)
+    val firstIndexInPart = part.exercises.indexOfFirst { it.id == firstMember.id }
 
     SupersetGroupEditorCard(
         group = supersetGroup,
         exercises = supersetMembers,
         accentHex = accentHex,
         partId = part.id,
-        isDragging = draggingExerciseId == firstMember.id,
+        isDragging = draggingExerciseId == firstMember.id && dragController.draggingExerciseScope == ExerciseDragScope.BLOCK,
         isDropTarget = isSupersetDropTarget,
         modifier = Modifier,
         onBoundsChange = { rect ->
-            val key = "${part.id}|${firstMember.id}"
-            exerciseBounds[key] = rect
-            if (dragController.isExerciseDragging) {
-                dragController.registerExerciseBoundsDuringDrag(key, rect, shiftYForBounds)
+            if (!dragController.isExerciseDragging) {
+                exerciseBounds["${part.id}|${firstMember.id}"] = rect
             }
         },
         onDragStart = { pointerWindow -> beginExerciseDrag(part.id, firstMember.id, pointerWindow) },
         onDrag = updateExerciseDrag,
         onDragEnd = { endExerciseDrag() },
         onDragCancel = { cancelExerciseDrag() },
+        blockGripKey = "ss-block|${part.id}|${supersetGroup.id}",
+        blockGripTarget = SessionEditorDragTarget.Exercise(part.id, firstMember.id, ExerciseDragScope.BLOCK),
         onOpenSupersetCreator = viewModel::openSupersetCreator,
         onUpdateSupersetRest = viewModel::updateSupersetRest,
         onUpdateRoundRest = viewModel::updateSupersetRoundRest,
@@ -1127,6 +1122,11 @@ private fun PartSupersetItem(
         // an individual move to leave or join another group.
         supersetMembers.forEachIndexed { position, member ->
             val memberIndex = part.exercises.indexOfFirst { it.id == member.id }.takeIf { it >= 0 } ?: index
+            val isInsertBeforeMember = showMemberDropIndicator &&
+                exerciseDropTargetPartId == part.id &&
+                exerciseDropTargetIndex == memberIndex &&
+                draggingExerciseId != member.id
+            SessionEditorDropIndicator(visible = isInsertBeforeMember)
             key("${part.id}|${member.id}") {
                 ExerciseRowOrUndo(
                     pending = pendingRemovalId == member.id,
@@ -1149,15 +1149,21 @@ private fun PartSupersetItem(
                         isPartDropTarget = exerciseDropTargetPartId == part.id && draggingExerciseId != member.id,
                         onBoundsChange = { rect ->
                             val key = "${part.id}|${member.id}"
-                            exerciseBounds[key] = rect
-                            if (dragController.isExerciseDragging) {
-                                dragController.registerExerciseBoundsDuringDrag(key, rect, shiftYForBounds)
+                            if (dragController.isExerciseDragging &&
+                                dragController.draggingExerciseScope == ExerciseDragScope.INDIVIDUAL
+                            ) {
+                                dragController.registerSupersetMemberBoundsDuringDrag(key, rect)
+                            } else if (!dragController.isExerciseDragging) {
+                                exerciseBounds[key] = rect
                             }
                         },
                         onDragStart = { pointerWindow ->
                             dragController.beginExerciseDrag(
                                 partId = part.id,
                                 exerciseId = member.id,
+                                liveBounds = mapOf("${part.id}|${member.id}" to (exerciseBounds["${part.id}|${member.id}"] ?: Rect.Zero))
+                                    .filterValues { it != Rect.Zero }
+                                    .takeIf { it.isNotEmpty() },
                                 pointerStartWindow = pointerWindow,
                                 session = session,
                                 collapsedPartIds = collapsedPartIds,
@@ -1167,6 +1173,10 @@ private fun PartSupersetItem(
                         onDrag = updateExerciseDrag,
                         onDragEnd = { endExerciseDrag() },
                         onDragCancel = { cancelExerciseDrag() },
+                        expandedOverride = member.id in expandedExerciseIds,
+                        onExpandedChange = { open -> onExerciseExpandedChange(member.id, open) },
+                        gripRegistrationKey = "ss-member|${part.id}|${member.id}",
+                        gripTarget = SessionEditorDragTarget.Exercise(part.id, member.id, ExerciseDragScope.INDIVIDUAL),
                         onUpdateExercise = { updater -> viewModel.updateExercise(part.id, member.id, updater) },
                         tagOptions = tagsForExercise(member),
                         onSaveTag = viewModel::saveWorkoutTag,
@@ -1206,6 +1216,13 @@ private fun PartSupersetItem(
             }
             if (position < supersetMembers.lastIndex) SupersetMemberDivider()
         }
+        val appendIndexInPart = if (firstIndexInPart >= 0) firstIndexInPart + supersetMembers.size else index + supersetMembers.size
+        val isInsertAfterLastMember = showMemberDropIndicator &&
+            exerciseDropTargetPartId == part.id &&
+            exerciseDropTargetIndex != null &&
+            exerciseDropTargetIndex >= appendIndexInPart &&
+            draggingExerciseId != supersetMembers.last().id
+        SessionEditorDropIndicator(visible = isInsertAfterLastMember)
     }
 }
 

@@ -4,31 +4,34 @@ import com.example.kpkn.data.models.CompletedExercise
 import com.example.kpkn.data.models.CompletedSet
 import com.example.kpkn.data.models.WorkoutLog
 import com.example.kpkn.data.models.WorkoutTag
-import com.example.kpkn.domain.workout.LoadSuggestionEngine
-import com.example.kpkn.domain.workout.WorkoutTagResolver
+import com.example.kpkn.domain.workout.LiveSetHistoryResolver
 
 internal object WorkoutTagLastLoad {
-    const val EMPTY_LABEL = "—"
+    const val EMPTY_LABEL = "Sin historial"
 
-    fun format(weightKg: Double, reps: Int): String = "${formatWeightKg(weightKg)} kg × $reps"
+    fun format(weightKg: Double, reps: Int): String = "Top set · ${formatWeightKg(weightKg)} kg × $reps"
 
     fun label(
         tagId: String,
         tagName: String,
         currentSessionSetsNewestLast: List<CompletedSet>,
         historicalLogsNewestFirst: List<WorkoutLog>,
-        matchingExercise: (WorkoutLog) -> CompletedExercise?,
         ownsUntaggedHistory: Boolean = false,
         historyResetAtIso: String? = null,
+        allTags: List<WorkoutTag> = emptyList(),
+        activeMachineBrand: String? = null,
+        matchingExercise: (WorkoutLog) -> CompletedExercise?,
     ): String {
         val load = lastWorkingLoad(
             tagId = tagId,
             tagName = tagName,
             currentSessionSetsNewestLast = currentSessionSetsNewestLast,
             historicalLogsNewestFirst = historicalLogsNewestFirst,
-            matchingExercise = matchingExercise,
             ownsUntaggedHistory = ownsUntaggedHistory,
             historyResetAtIso = historyResetAtIso,
+            allTags = allTags,
+            activeMachineBrand = activeMachineBrand,
+            matchingExercise = matchingExercise,
         ) ?: return EMPTY_LABEL
         return format(load.first, load.second)
     }
@@ -37,30 +40,38 @@ internal object WorkoutTagLastLoad {
         tag: WorkoutTag,
         currentSessionSetsNewestLast: List<CompletedSet>,
         historicalLogsNewestFirst: List<WorkoutLog>,
+        allTags: List<WorkoutTag> = listOf(tag),
+        activeMachineBrand: String? = null,
         matchingExercise: (WorkoutLog) -> CompletedExercise?,
     ): String = label(
         tagId = tag.id,
         tagName = tag.name,
         currentSessionSetsNewestLast = currentSessionSetsNewestLast,
         historicalLogsNewestFirst = historicalLogsNewestFirst,
-        matchingExercise = matchingExercise,
         ownsUntaggedHistory = tag.ownsUntaggedHistory,
         historyResetAtIso = tag.historyResetAtIso,
+        allTags = allTags,
+        activeMachineBrand = activeMachineBrand,
+        matchingExercise = matchingExercise,
     )
 
     fun lastWorkingLoad(
         tag: WorkoutTag,
         currentSessionSetsNewestLast: List<CompletedSet>,
         historicalLogsNewestFirst: List<WorkoutLog>,
+        allTags: List<WorkoutTag> = listOf(tag),
+        activeMachineBrand: String? = null,
         matchingExercise: (WorkoutLog) -> CompletedExercise?,
     ): Pair<Double, Int>? = lastWorkingLoad(
         tagId = tag.id,
         tagName = tag.name,
         currentSessionSetsNewestLast = currentSessionSetsNewestLast,
         historicalLogsNewestFirst = historicalLogsNewestFirst,
-        matchingExercise = matchingExercise,
         ownsUntaggedHistory = tag.ownsUntaggedHistory,
         historyResetAtIso = tag.historyResetAtIso,
+        allTags = allTags,
+        activeMachineBrand = activeMachineBrand,
+        matchingExercise = matchingExercise,
     )
 
     fun lastWorkingLoad(
@@ -68,9 +79,11 @@ internal object WorkoutTagLastLoad {
         tagName: String,
         currentSessionSetsNewestLast: List<CompletedSet>,
         historicalLogsNewestFirst: List<WorkoutLog>,
-        matchingExercise: (WorkoutLog) -> CompletedExercise?,
         ownsUntaggedHistory: Boolean = false,
         historyResetAtIso: String? = null,
+        allTags: List<WorkoutTag> = emptyList(),
+        activeMachineBrand: String? = null,
+        matchingExercise: (WorkoutLog) -> CompletedExercise?,
     ): Pair<Double, Int>? {
         val tag = WorkoutTag(
             id = tagId,
@@ -78,23 +91,15 @@ internal object WorkoutTagLastLoad {
             ownsUntaggedHistory = ownsUntaggedHistory,
             historyResetAtIso = historyResetAtIso,
         )
-        lastMatchingWorkingSet(
-            setsNewestFirst = currentSessionSetsNewestLast.asReversed(),
+        val topSet = LiveSetHistoryResolver.topWorkingSetForTag(
             tag = tag,
-            logExerciseTag = null,
-            logExerciseTagId = null,
-        )?.let { return inputLoad(it) to it.reps }
-        for (log in historicalLogsNewestFirst) {
-            if (!WorkoutTagResolver.isAfterReset(log.date, historyResetAtIso)) continue
-            val exercise = matchingExercise(log) ?: continue
-            lastMatchingWorkingSet(
-                setsNewestFirst = exercise.sets.asReversed(),
-                tag = tag,
-                logExerciseTag = WorkoutTagResolver.lookupLogTagName(log, exercise),
-                logExerciseTagId = WorkoutTagResolver.lookupLogTagId(log, exercise),
-            )?.let { return inputLoad(it) to it.reps }
-        }
-        return null
+            allTags = allTags.ifEmpty { listOf(tag) },
+            currentSessionSetsNewestLast = currentSessionSetsNewestLast,
+            historicalLogsNewestFirst = historicalLogsNewestFirst,
+            matchingExercise = matchingExercise,
+            activeMachineBrand = activeMachineBrand,
+        ) ?: return null
+        return LiveSetHistoryResolver.inputLoadKg(topSet) to topSet.reps
     }
 
     fun lastMatchingWorkingSet(
@@ -104,6 +109,8 @@ internal object WorkoutTagLastLoad {
         logExerciseTag: String?,
         logExerciseTagId: String? = null,
         ownsUntaggedHistory: Boolean = false,
+        allTags: List<WorkoutTag> = emptyList(),
+        activeMachineBrand: String? = null,
     ): CompletedSet? = lastMatchingWorkingSet(
         setsNewestFirst = setsNewestFirst,
         tag = WorkoutTag(
@@ -113,6 +120,8 @@ internal object WorkoutTagLastLoad {
         ),
         logExerciseTag = logExerciseTag,
         logExerciseTagId = logExerciseTagId,
+        allTags = allTags,
+        activeMachineBrand = activeMachineBrand,
     )
 
     fun lastMatchingWorkingSet(
@@ -120,40 +129,21 @@ internal object WorkoutTagLastLoad {
         tag: WorkoutTag,
         logExerciseTag: String?,
         logExerciseTagId: String?,
+        allTags: List<WorkoutTag> = listOf(tag),
+        activeMachineBrand: String? = null,
     ): CompletedSet? {
-        val bySetTag = setsNewestFirst.firstOrNull { set ->
-            isWorkingLoad(set) && WorkoutTagResolver.setMatchesTag(
-                set = set,
-                tag = tag,
-                logExerciseTag = null,
-                logExerciseTagId = null,
-            ) && (!set.tagId.isNullOrBlank() || !set.tagName.isNullOrBlank())
-        }
-        if (bySetTag != null) return bySetTag
-        val logMatches = WorkoutTagResolver.setMatchesTag(
-            set = CompletedSet(id = "probe"),
-            tag = tag,
-            logExerciseTag = logExerciseTag,
-            logExerciseTagId = logExerciseTagId,
-        )
-        if (!logMatches) return null
         return setsNewestFirst.firstOrNull { set ->
-            isWorkingLoad(set) && (
-                set.tagId.isNullOrBlank() && set.tagName.isNullOrBlank() ||
-                    WorkoutTagResolver.setMatchesTag(set, tag, logExerciseTag, logExerciseTagId)
+            LiveSetHistoryResolver.isWorkingLoadSet(set) &&
+                LiveSetHistoryResolver.setMatchesTagStrict(
+                    set = set,
+                    tag = tag,
+                    allTags = allTags.ifEmpty { listOf(tag) },
+                    logExerciseTag = logExerciseTag,
+                    logExerciseTagId = logExerciseTagId,
+                    activeMachineBrand = activeMachineBrand,
                 )
         }
     }
-
-    private fun isWorkingLoad(set: CompletedSet): Boolean =
-        !set.isWarmup &&
-            !set.skipped &&
-            set.reps > 0 &&
-            com.example.kpkn.domain.workout.CompletedSetLoadSemantics.mode(set) != com.example.kpkn.data.models.LoadModeV2.BODYWEIGHT &&
-            inputLoad(set) > 0.0
-
-    private fun inputLoad(set: CompletedSet): Double =
-        LoadSuggestionEngine.inputLoad(set, LoadSuggestionEngine.resolvedLoadMode(set))
 
     private fun formatWeightKg(weightKg: Double): String {
         val rounded = kotlin.math.round(weightKg * 10.0) / 10.0

@@ -110,11 +110,13 @@ internal fun RestLiveCard(
         RestTimerKind.BETWEEN_SIDES -> "DESCANSO · LADOS"
         RestTimerKind.STANDARD, null -> "DESCANSO"
     }
+    val suggestedReason = pendingRestSuggestion?.reason ?: restState?.suggestedReason
     val suggestion = restSuggestionLine(
         plannedSeconds = restState?.plannedSeconds ?: 0,
         totalSeconds = safeTotal,
         suggestedSeconds = pendingRestSuggestion?.adaptiveSeconds?.takeIf { onUseAdaptive != null },
         adaptiveActive = isAdaptiveActive,
+        suggestedReason = suggestedReason,
     )
     // Tarjeta del descanso ↔ juegos dentro de la misma tarjeta: se funden entre sí en vez de cambiar de golpe.
     Crossfade(targetState = playing, modifier = modifier, animationSpec = liveSpec(wizardReducedMotion(), 240), label = "rest-card-games-swap") { showGames ->
@@ -148,7 +150,10 @@ internal fun RestLiveCard(
                     onIncrease = onIncrease,
                     nextTitle = nextSet?.let { restRef02NextTitle(it, restState?.exerciseName.orEmpty(), card = true) },
                     nextDose = nextSet?.let { if (it.cardio) it.durationSeconds?.let { s -> "${s / 60} min" } else it.doseText() },
-                    nextNote = if (nextSet?.cardio == true) "Al terminar el descanso pasas al espacio de cardio" else null,
+                    nextNote = when {
+                        nextSet?.cardio == true -> "Al terminar el descanso pasas al espacio de cardio"
+                        else -> nextSet?.adjustmentNote
+                    },
                     suggestion = suggestion,
                     onOpenSuggestion = { suggestionOpen = true },
                 )
@@ -164,6 +169,7 @@ internal fun RestLiveCard(
             elapsedSeconds = safeTotal - safeRemaining,
             onApply = onUseAdaptive,
             onDismiss = { suggestionOpen = false },
+            reason = pending.reason ?: restState?.suggestedReason,
         )
     }
 }

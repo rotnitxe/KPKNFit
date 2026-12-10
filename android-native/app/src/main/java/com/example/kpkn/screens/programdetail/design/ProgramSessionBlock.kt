@@ -26,7 +26,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.kpkn.data.exercises.catalogExerciseIndex
-import com.example.kpkn.data.models.isCardio
+import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.domain.exercises.exerciseDisplayName
 import com.example.kpkn.domain.training.VariantLoadEstimates
 import com.example.kpkn.screens.onboarding.design.WizardColors
@@ -39,7 +39,7 @@ import com.example.kpkn.ui.tour.TourAnchors
 import com.example.kpkn.ui.tour.tourAnchor
 
 /**
- * El cuerpo de una sesión desplegada en la agenda (s-open): sus ejercicios (`.ex`: el nombre, la dosis debajo y «Cambiar ejercicio» a la
+ * El cuerpo de una sesión desplegada en la agenda (s-open): sus ejercicios (`.ex`: el nombre, la dosis debajo y «Ver ficha» a la
  * derecha, con un filete entre uno y otro), «Sesión personalizada» con «Restaurar» si aplica y las acciones (`.sess-acts`): «Empezar» y
  * «Editar», a partes iguales. El nombre, la línea de datos y ⋯ los pone la tarjeta. Sin estado: los menús y los diálogos viven en la
  * pantalla.
@@ -52,7 +52,7 @@ internal fun ProgramSessionBlock(
     onRestore: (() -> Unit)?,
     modifier: Modifier = Modifier,
     startAnchor: Boolean = false,
-    onSwapExercise: ((String) -> Unit)? = null,
+    onOpenExerciseFicha: ((Exercise) -> Unit)? = null,
 ) {
     val session = ui.session
     val exerciseLookup = remember { catalogExerciseIndex() }
@@ -91,12 +91,12 @@ internal fun ProgramSessionBlock(
                         )
                     }
                 }
-                if (onSwapExercise != null && !exercise.isCardio && !exercise.catalogConfigurationId.isNullOrBlank() && exercise.sets.isNotEmpty()) {
+                if (onOpenExerciseFicha != null) {
                     Spacer(Modifier.width(10.dp))
                     ProgramRoundButton(
-                        icon = KpknLineIcons.Swap,
-                        contentDescription = "Cambiar ejercicio: $name",
-                        onClick = { onSwapExercise(exercise.id) },
+                        icon = KpknLineIcons.Info,
+                        contentDescription = "Ver ficha de $name",
+                        onClick = { onOpenExerciseFicha(exercise) },
                         iconSize = 18.dp,
                         tint = WizardColors.textFaint,
                     )

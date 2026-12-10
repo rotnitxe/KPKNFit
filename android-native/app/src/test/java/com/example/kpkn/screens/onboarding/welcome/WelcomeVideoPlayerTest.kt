@@ -36,10 +36,10 @@ class WelcomeVideoPlayerTest {
     val rule = createComposeRule()
 
     @Test
-    fun `cada pagina tiene su par de nombres y la de recuperacion usa welcome_entreno`() {
+    fun `cada pagina tiene su par de nombres para video y poster`() {
         assertEquals("welcome_entreno" to "welcome_entreno_poster", welcomeVideoNamesOf(WelcomePageIds.Entreno))
         assertEquals("welcome_nutricion" to "welcome_nutricion_poster", welcomeVideoNamesOf(WelcomePageIds.Nutricion))
-        assertNull(welcomeVideoNamesOf(WelcomePageIds.Resultados))
+        assertEquals("welcome_resultados" to "welcome_resultados_poster", welcomeVideoNamesOf(WelcomePageIds.Resultados))
         assertNull(welcomeVideoNamesOf("desconocida"))
     }
 
@@ -53,7 +53,7 @@ class WelcomeVideoPlayerTest {
     @Test
     fun `con los recursos de la app las tres paginas tienen video y poster`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        WelcomePages.filter { it.id != WelcomePageIds.Resultados }.forEach { page ->
+        WelcomePages.forEach { page ->
             val assets = welcomeVideoAssetsOf(page.id) { name, type ->
                 context.resources.getIdentifier(name, type, context.packageName)
             }

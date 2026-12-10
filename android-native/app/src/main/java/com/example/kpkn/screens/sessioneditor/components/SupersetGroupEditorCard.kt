@@ -1,6 +1,7 @@
 package com.example.kpkn.screens.sessioneditor.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,7 +70,10 @@ import com.example.kpkn.data.models.ExerciseSet
 import com.example.kpkn.data.models.SupersetGroup
 import com.example.kpkn.data.models.WorkoutTag
 import com.example.kpkn.screens.onboarding.design.WizardColors
+import com.example.kpkn.screens.onboarding.design.wizardReducedMotion
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
+import com.example.kpkn.screens.sessioneditor.SessionEditorDragTarget
+import com.example.kpkn.screens.sessioneditor.registerSessionEditorGrip
 import com.example.kpkn.screens.sessioneditor.restoreExerciseSetAtRound
 import com.example.kpkn.ui.components.KpknAlertConfirmButton
 import com.example.kpkn.ui.components.KpknAlertDismissButton
@@ -129,9 +134,16 @@ internal fun SupersetGroupEditorCard(
     onDeleteGroup: (String) -> Unit = {},
     onAddRound: () -> Unit,
     onReorderMembers: (List<String>) -> Unit = {},
+    blockGripKey: String? = null,
+    blockGripTarget: SessionEditorDragTarget.Exercise? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     var roundsOpen by rememberSaveable(group.id) { mutableStateOf(false) }
+    val listDragging = LocalEdListDragging.current
+    val reducedMotion = wizardReducedMotion()
+    LaunchedEffect(listDragging) {
+        if (listDragging && roundsOpen) roundsOpen = false
+    }
     var configExerciseId by rememberSaveable(group.id) { mutableStateOf<String?>(null) }
     var showOptionalInfo by rememberSaveable(group.id) { mutableStateOf(false) }
     var pendingRemovalExerciseId by rememberSaveable(group.id) { mutableStateOf<String?>(null) }
@@ -167,7 +179,10 @@ internal fun SupersetGroupEditorCard(
             .fillMaxWidth()
             .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp)
             .testTag("session_superset_frame")
-            .background(SupersetFrameFill, SupersetFrameShape)
+            .background(
+                color = if (isDropTarget) SymbolPalette.mente.copy(alpha = 0.08f) else SupersetFrameFill,
+                shape = SupersetFrameShape,
+            )
             .border(
                 width = if (isDropTarget) 2.dp else 1.dp,
                 color = if (isDropTarget) SymbolPalette.mente else SymbolPalette.mente.copy(alpha = 0.22f),
@@ -183,9 +198,13 @@ internal fun SupersetGroupEditorCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             var handleWindowOrigin by remember(group.id) { mutableStateOf(Offset.Zero) }
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
+            val gripModifier = if (blockGripTarget != null && blockGripKey != null) {
+                Modifier.registerSessionEditorGrip(
+                    key = blockGripKey,
+                    target = blockGripTarget,
+                )
+            } else {
+                Modifier
                     .onGloballyPositioned { coords ->
                         val b = coords.boundsInWindow()
                         handleWindowOrigin = Offset(b.left, b.top)
@@ -209,7 +228,12 @@ internal fun SupersetGroupEditorCard(
                                 latestOnDrag.value(Offset(dragAmount.x, dragAmount.y))
                             },
                         )
-                    },
+                    }
+            }
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .then(gripModifier),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -308,7 +332,7 @@ internal fun SupersetGroupEditorCard(
         AnimatedVisibility(
             visible = roundsOpen,
             enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut(),
+            exit = if (listDragging || reducedMotion) ExitTransition.None else shrinkVertically() + fadeOut(),
         ) {
             Column(
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),

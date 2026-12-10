@@ -16,7 +16,7 @@ object LoadRounding {
     const val DEFAULT_INCREMENT_KG: Double = 2.5
     const val DEFAULT_INCREMENT_LB: Double = 5.0
 
-    val KG_INCREMENT_OPTIONS: List<Double> = listOf(5.0, 2.5, 1.25, 0.5, 0.25)
+    val KG_INCREMENT_OPTIONS: List<Double> = listOf(0.25, 0.5, 1.0, 1.25, 2.0, 2.5, 5.0)
     val LB_INCREMENT_OPTIONS: List<Double> = listOf(10.0, 5.0, 2.5, 1.25)
 
     fun roundToStep(

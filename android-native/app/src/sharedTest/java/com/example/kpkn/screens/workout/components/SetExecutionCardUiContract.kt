@@ -320,6 +320,7 @@ abstract class SetExecutionCardUiContract {
         composeRule.onNodeWithContentDescription("Modo visual").assertIsDisplayed()
         composeRule.onNodeWithText("Confirma las 3 reps de esta mini-serie.").assertDoesNotExist()
         composeRule.onNodeWithText("Terminar técnica con lo realizado").assertDoesNotExist()
+        composeRule.onNodeWithText("Omitir resto").assertDoesNotExist()
     }
 
     @Test
@@ -472,7 +473,7 @@ abstract class SetExecutionCardUiContract {
         if (skipOnFirstAttempt) {
             // Terminar la técnica conserva lo ya realizado, así que el panel
             // pide una confirmación explícita antes de enviar ese commit.
-            composeRule.onNodeWithText("Terminar técnica con lo realizado").performClick()
+            composeRule.onNodeWithText("Omitir resto").performClick()
             composeRule.onNodeWithText("Guardar lo realizado").performClick()
         } else {
             composeRule.runOnIdle { holder.action?.invoke() }

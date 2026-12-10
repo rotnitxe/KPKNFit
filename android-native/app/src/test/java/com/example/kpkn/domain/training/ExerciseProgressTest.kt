@@ -181,4 +181,28 @@ class ExerciseProgressTest {
         assertFalse(ExerciseProgressMetric.VOLUME in bwVolume.available)
         assertNotEquals(ExerciseProgressMetric.VOLUME, bwVolume.metric)
     }
+
+    @Test
+    fun romMetricAggregatesSessionAveragesAndSetLogsExposeRomLabel() {
+        val setWithNumericRom = set(weight = 60.0, reps = 8).copy(id = "s1", rom = 80)
+        val setWithDegreesRom = set(weight = 60.0, reps = 8).copy(
+            id = "s2",
+            rom = 100,
+            recordedRomTarget = PlannedRomTarget(mode = RomScaleMode.DEGREES, numericValue = 90),
+        )
+        val logs = listOf(
+            log("r1", "2026-10-01", listOf(setWithNumericRom, setWithDegreesRom)),
+        )
+        val romReport = report(logs, ExerciseProgressMetric.ROM)
+        assertTrue(ExerciseProgressMetric.ROM in romReport.available)
+        // 80 % + 90° (~64 % en RomTargetCatalog) => promedio 72 %.
+        assertEquals(72.0, romReport.points.single().value, 0.01)
+        assertFalse(romReport.records.any { it.metric == ExerciseProgressMetric.ROM })
+
+        val sessionSets = romReport.sessionLogs.single().sets
+        assertEquals("80%", sessionSets[0].romLabel)
+        assertTrue(sessionSets[0].displayLine.contains("ROM 80%"))
+        assertEquals("90°", sessionSets[1].romLabel)
+        assertTrue(sessionSets[1].displayLine.contains("ROM 90°"))
+    }
 }

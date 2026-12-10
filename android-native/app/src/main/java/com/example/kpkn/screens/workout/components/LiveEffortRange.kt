@@ -100,6 +100,7 @@ internal fun LiveEffortRange(
     /** Falso (tarjeta fuera de pantalla, fotograma fijado): sin bucle de cuadros, como con movimiento reducido. */
     animate: Boolean = true,
     onClear: (() -> Unit)? = null,
+    onSwitchScale: ((com.example.kpkn.data.models.IntensityMode) -> Unit)? = null,
 ) {
     val items = scale.items
     if (items.isEmpty()) return
@@ -301,7 +302,14 @@ internal fun LiveEffortRange(
         }
     }
     if (sheetOpen) {
-        EffortScaleSheet(scale = scale, selectedIndex = chosen, onSelect = { select(it) }, onClear = onClear, onDismiss = { sheetOpen = false })
+        EffortScaleSheet(
+            scale = scale,
+            selectedIndex = chosen,
+            onSelect = { select(it) },
+            onClear = onClear,
+            onDismiss = { sheetOpen = false },
+            onSwitchScale = onSwitchScale,
+        )
     }
 }
 

@@ -8,6 +8,7 @@ import com.example.kpkn.data.models.UnilateralSideOrder
 import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.data.models.isCardio
 import com.example.kpkn.data.models.supersetGroupRefOrLegacyId
+import com.example.kpkn.domain.workout.expectedSideNamesForSetIndex
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -403,6 +404,8 @@ class WorkoutStepNavigator(
                 showPostExerciseSheet = false,
                 postExerciseTargetIdx = -1,
                 pendingPostExerciseIdx = -1,
+                pendingPostExerciseId = null,
+                pendingPostExerciseTargetStepKey = null,
                 showFinishSheet = false,
                 editingState = ports.buildEditingStateForPosition(it.completedSets, targetExercise, targetSetIdx),
                 continuityTransitionTarget = null,
@@ -414,10 +417,15 @@ class WorkoutStepNavigator(
         ports.speakCurrentStepAnnouncementIfEnabled()
     }
 
-    fun nextSet(stopRest: Boolean = true) {
+    fun nextSet(
+        stopRest: Boolean = true,
+        expectedOriginExerciseId: String? = null,
+        expandActiveRest: Boolean = false,
+    ) {
         val state = getState()
         val allExercises = ports.visibleExercises(state)
         val currentEx = allExercises.getOrNull(state.currentExerciseIdx) ?: return
+        if (expectedOriginExerciseId != null && currentEx.id != expectedOriginExerciseId) return
         val nextStep = nextIncompleteStepAfter(state)
         // A unilateral set may advance to its pending side, but never past
         // the set until both sides are complete (or skipSet explicitly marks
@@ -450,6 +458,8 @@ class WorkoutStepNavigator(
                     postExerciseTargetIdx = state.currentExerciseIdx,
                     postExerciseFeedbackTarget = feedbackTarget.takeIf { shouldShowFeedback },
                     pendingPostExerciseIdx = -2,
+                    pendingPostExerciseId = null,
+                    pendingPostExerciseTargetStepKey = null,
                     showFinishSheet = !shouldShowFeedback,
                     editingState = if (shouldShowFeedback) it.editingState else null,
                     continuityTransitionTarget = null,
@@ -495,6 +505,8 @@ class WorkoutStepNavigator(
                         postExerciseTargetIdx = state.currentExerciseIdx,
                         postExerciseFeedbackTarget = feedbackTarget,
                         pendingPostExerciseIdx = nextExerciseIdx,
+                        pendingPostExerciseId = nextExercise.id,
+                        pendingPostExerciseTargetStepKey = nextStep.stepKey,
                         continuityTransitionTarget = transitionTarget,
                         continuityFeedbackExerciseId = null,
                     )
@@ -507,14 +519,18 @@ class WorkoutStepNavigator(
             } else {
                 if (nextExercise.isCardio) ports.stopRestTimer()
                 updateState {
+                    val shouldExpandRest = expandActiveRest && !stopRest && it.isRestTimerRunning && !nextExercise.isCardio
                     it.copy(
                         currentExerciseIdx = nextExerciseIdx,
                         currentSetIdx = nextSetIdx,
                         activeStepKey = nextStep.stepKey,
                         showPostExerciseSheet = false,
+                        isRestMinimized = if (shouldExpandRest) false else it.isRestMinimized,
                         postExerciseTargetIdx = -1,
                         postExerciseFeedbackTarget = null,
                         pendingPostExerciseIdx = -1,
+                        pendingPostExerciseId = null,
+                        pendingPostExerciseTargetStepKey = null,
                         editingState = ports.buildEditingStateForPosition(it.completedSets, nextExercise, nextSetIdx),
                         continuityTransitionTarget = null,
                         continuityFeedbackExerciseId = null,
@@ -524,14 +540,18 @@ class WorkoutStepNavigator(
         } else {
             if (nextExercise.isCardio) ports.stopRestTimer()
             updateState {
+                val shouldExpandRest = expandActiveRest && !stopRest && it.isRestTimerRunning && !nextExercise.isCardio
                 it.copy(
                     currentExerciseIdx = nextExerciseIdx,
                     currentSetIdx = nextSetIdx,
                     activeStepKey = nextStep.stepKey,
                     showPostExerciseSheet = false,
+                    isRestMinimized = if (shouldExpandRest) false else it.isRestMinimized,
                     postExerciseTargetIdx = -1,
                     postExerciseFeedbackTarget = null,
                     pendingPostExerciseIdx = -1,
+                    pendingPostExerciseId = null,
+                    pendingPostExerciseTargetStepKey = null,
                     editingState = ports.buildEditingStateForPosition(it.completedSets, nextExercise, nextSetIdx),
                     continuityTransitionTarget = null,
                     continuityFeedbackExerciseId = null,
@@ -580,6 +600,8 @@ class WorkoutStepNavigator(
                 postExerciseTargetIdx = -1,
                 postExerciseFeedbackTarget = null,
                 pendingPostExerciseIdx = -1,
+                pendingPostExerciseId = null,
+                pendingPostExerciseTargetStepKey = null,
                 showFinishSheet = false,
                 currentAutoRegulation = null,
                 pendingRestSuggestion = null,
@@ -629,6 +651,8 @@ class WorkoutStepNavigator(
                 postExerciseTargetIdx = -1,
                 postExerciseFeedbackTarget = null,
                 pendingPostExerciseIdx = -1,
+                pendingPostExerciseId = null,
+                pendingPostExerciseTargetStepKey = null,
                 showFinishSheet = false,
                 currentAutoRegulation = null,
                 pendingRestSuggestion = if (isReviewDuringActiveRest) it.pendingRestSuggestion else null,
@@ -1034,18 +1058,7 @@ class WorkoutStepNavigator(
 
     private fun Exercise.expectedSidesForSet(setIndex: Int): List<String?> {
         if (!isEffectivelyUnilateral()) return listOf(null)
-        val set = sets.getOrNull(setIndex) ?: return when (unilateralSideOrder) {
-            UnilateralSideOrder.LEFT_RIGHT -> listOf("left", "right")
-            UnilateralSideOrder.RIGHT_LEFT -> listOf("right", "left")
-        }
-        val hasLeftOnly = set.leftTarget != null && set.rightTarget == null
-        val hasRightOnly = set.rightTarget != null && set.leftTarget == null
-        return when {
-            hasLeftOnly -> listOf("left")
-            hasRightOnly -> listOf("right")
-            unilateralSideOrder == UnilateralSideOrder.LEFT_RIGHT -> listOf("left", "right")
-            else -> listOf("right", "left")
-        }
+        return expectedSideNamesForSetIndex(setIndex)
     }
 
     private fun buildCompletedSetKey(exerciseId: String, setIdx: Int, side: String?): String = when (side) {

@@ -25,6 +25,8 @@ internal data class MonthSlide(
     val bigValue: String? = null,
     val bigUnit: String? = null,
     val body: String? = null,
+    val effortRpeMean: Double? = null,
+    val effortPlannedRpe: Double? = null,
 )
 
 /** Hasta este día del mes (incluido) se avisa en Inicio del resumen del mes anterior. */
@@ -51,7 +53,12 @@ internal fun monthlySummarySlides(report: MonthlyReport, programName: String?, p
         report.bestMark?.let(::bestMarkSlide),
         musclesSlide(report),
         report.rirMean?.let { effortSlide(it, plannedRir) },
-        MonthSlide(kind = MonthSlideKind.SHARE, eyebrow = "Tu $month"),
+        MonthSlide(
+            kind = MonthSlideKind.SHARE,
+            eyebrow = "Tu $month",
+            headline = "Tu resumen listo",
+            body = "Comparte tus logros del mes o explora tu evolución por ejercicio.",
+        ),
     )
 }
 
@@ -99,24 +106,41 @@ private fun coverSlide(report: MonthlyReport, month: String, programName: String
     body = "Un mes de entreno. Esto es lo que pasó.",
 )
 
-private fun consistencySlide(report: MonthlyReport): MonthSlide = MonthSlide(
-    kind = MonthSlideKind.CONSISTENCY,
-    eyebrow = "Constancia",
-    bigValue = report.sessions.toString(),
-    bigUnit = if (report.sessions == 1) "sesión" else "sesiones",
-    body = buildString {
-        append("${trainingTimeText(report.minutes)} entrenando.")
-        if (report.longestStreak >= 2) append(" Tu racha más larga: ${report.longestStreak} sesiones seguidas.")
-    },
-)
+private fun consistencySlide(report: MonthlyReport): MonthSlide {
+    val headline = when {
+        report.longestStreak >= 6 || report.sessions >= 12 -> "Ritmo constante todo el mes"
+        report.longestStreak >= 3 || report.sessions >= 6 -> "Hábito firme semana a semana"
+        report.sessions >= 2 -> "Base activa en construcción"
+        else -> "Primer paso del mes"
+    }
+    return MonthSlide(
+        kind = MonthSlideKind.CONSISTENCY,
+        eyebrow = "Constancia",
+        headline = headline,
+        bigValue = report.sessions.toString(),
+        bigUnit = if (report.sessions == 1) "sesión" else "sesiones",
+        body = buildString {
+            append("${trainingTimeText(report.minutes)} entrenando.")
+            if (report.longestStreak >= 2) append(" Tu racha más larga: ${report.longestStreak} sesiones seguidas.")
+        },
+    )
+}
 
 private fun workSlide(report: MonthlyReport, previousMonth: String): MonthSlide {
     val sets = countText(report.hardSets, "serie dura", "series duras")
     val reps = countText(report.reps, "repetición", "repeticiones")
-    val comparison = report.tonnageVsPreviousPct?.let { comparisonText(it, previousMonth) } ?: ""
+    val pct = report.tonnageVsPreviousPct
+    val comparison = pct?.let { comparisonText(it, previousMonth) } ?: ""
+    val headline = when {
+        pct == null -> "Volumen sólido acumulado"
+        pct > 0 -> "Superaste el volumen de $previousMonth"
+        pct < 0 -> "Mes más controlado que $previousMonth"
+        else -> "Mismo volumen que en $previousMonth"
+    }
     return MonthSlide(
         kind = MonthSlideKind.WORK,
         eyebrow = "Trabajo total",
+        headline = headline,
         bigValue = oneDecimal(report.tonnageKg / 1000.0),
         bigUnit = "toneladas",
         body = "$sets y $reps.$comparison",
@@ -149,30 +173,59 @@ private fun musclesSlide(report: MonthlyReport): MonthSlide? {
     if (report.muscles.isEmpty()) return null
     val top = report.muscles.maxBy { it.sets }
     val untrained = report.untrainedMuscles.map { it.lowercase() }
+    val body = untrained.takeIf { it.isNotEmpty() }
+        ?.let { "Sin trabajo directo de ${spanishList(it)} en todo el mes." }
+        ?: "Reparto equilibrado entre los grupos musculares principales."
     return MonthSlide(
         kind = MonthSlideKind.MUSCLES,
         eyebrow = "Lo que más trabajaste",
         headline = "${countText(top.sets, "serie", "series")} de ${top.muscle.lowercase()}",
-        body = untrained.takeIf { it.isNotEmpty() }?.let { "Sin trabajo directo de ${spanishList(it)} en todo el mes." },
+        body = body,
     )
 }
 
-private fun effortSlide(rirMean: Double, plannedRir: Double?): MonthSlide = MonthSlide(
-    kind = MonthSlideKind.EFFORT,
-    eyebrow = "Esfuerzo",
-    bigValue = oneDecimal(rirMean),
-    bigUnit = "RIR medio",
-    headline = plannedRir?.let { effortHeadline(rirMean, it) },
-    body = plannedRir?.let { "El plan pedía ${atMostOneDecimal(it)}." },
-)
+private fun effortSlide(rirMean: Double, plannedRir: Double?): MonthSlide {
+    val rpeMean = (10.0 - rirMean).coerceIn(1.0, 10.0)
+    val plannedRpe = plannedRir?.let { (10.0 - it).coerceIn(1.0, 10.0) }
+    val (headline, body) = if (plannedRpe != null) {
+        val comparisonHeadline = effortHeadline(rpeMean, plannedRpe)
+        val comparisonBody = when {
+            rpeMean >= 9.0 -> "El plan pedía RPE ${atMostOneDecimal(plannedRpe)}. Vigila tu recuperación para sostener este pico."
+            rpeMean >= 8.0 -> "El plan pedía RPE ${atMostOneDecimal(plannedRpe)}. Estímulo productivo con fatiga controlable."
+            else -> "El plan pedía RPE ${atMostOneDecimal(plannedRpe)}."
+        }
+        comparisonHeadline to comparisonBody
+    } else {
+        when {
+            rpeMean >= 9.0 -> "Al límite en cada serie" to
+                "Entrenaste muy cerca del fallo casi todo el mes. Vigila la recuperación para sostener este nivel."
+            rpeMean >= 8.0 -> "Zona óptima de estímulo" to
+                "Buen equilibrio entre estímulo efectivo y fatiga controlable durante todo el mes."
+            rpeMean >= 7.0 -> "Esfuerzo controlado y sólido" to
+                "Mantuviste margen técnico estable y una exigencia muy sostenible semana a semana."
+            else -> "Mes de técnica y consolidación" to
+                "Terminaste las series con margen disponible para progresar cargas el próximo mes."
+        }
+    }
+    return MonthSlide(
+        kind = MonthSlideKind.EFFORT,
+        eyebrow = "Esfuerzo",
+        headline = headline,
+        bigValue = oneDecimal(rpeMean),
+        bigUnit = "RPE medio",
+        body = body,
+        effortRpeMean = rpeMean,
+        effortPlannedRpe = plannedRpe,
+    )
+}
 
-/** Titular de Esfuerzo frente al RIR que pedía el plan. La diferencia se mide en décimas: 0,5 exacto cuenta como cerca. */
-private fun effortHeadline(rirMean: Double, plannedRir: Double): String {
-    val mean = (rirMean * 10).roundToLong()
-    val planned = (plannedRir * 10).roundToLong()
+/** Titular de Esfuerzo frente al RPE que pedía el plan. La diferencia se mide en décimas: 0,5 exacto cuenta como cerca. */
+private fun effortHeadline(rpeMean: Double, plannedRpe: Double): String {
+    val mean = (rpeMean * 10).roundToLong()
+    val planned = (plannedRpe * 10).roundToLong()
     return when {
         abs(mean - planned) <= 5L -> "Cerca de lo que pedía el plan"
-        mean < planned -> "Más cerca del fallo de lo pedido"
+        mean > planned -> "Más cerca del fallo de lo pedido"
         else -> "Más lejos del fallo de lo pedido"
     }
 }

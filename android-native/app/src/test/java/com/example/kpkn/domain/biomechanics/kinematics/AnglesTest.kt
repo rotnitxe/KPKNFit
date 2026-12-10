@@ -55,4 +55,13 @@ class AnglesTest {
         assertEquals(90.0, Angles.trunkLean(Vec2(0.9, 0.6), hip, 1), 1e-9)
         assertEquals(90.0, Angles.trunkLean(Vec2(0.1, 0.6), hip, -1), 1e-9)
     }
+
+    @Test
+    fun included3dMeasuresThreeDimensionalAnglesIncludingZDepth() {
+        val b = Vec3(0.0, 0.0, 0.0)
+        assertEquals(90.0, Angles.included3d(Vec3(1.0, 0.0, 0.0), b, Vec3(0.0, 0.0, 1.0)), 1e-9)
+        assertEquals(180.0, Angles.included3d(Vec3(0.0, 1.0, 1.0), b, Vec3(0.0, -1.0, -1.0)), 1e-9)
+        assertEquals(60.0, Angles.included3d(Vec3(1.0, 0.0, 0.0), b, Vec3(0.5, 0.0, kotlin.math.sqrt(0.75))), 1e-6)
+        assertTrue(Angles.included3d(b, b, Vec3(1.0, 0.0, 0.0)).isNaN())
+    }
 }

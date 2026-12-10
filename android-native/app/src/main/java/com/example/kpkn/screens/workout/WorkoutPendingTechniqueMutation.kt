@@ -27,15 +27,36 @@ internal fun pendingTechniqueMutation(
                     if (index !in eligible) set else set.copy(loadModeV2 = resolvePersistedLoadModeForSet(
                         ex.id, index, state.exerciseTags[ex.id], state.persistedLoadModeBySet, state.persistedLoadModeByExercise) ?: set.loadModeV2)
                 }
-                val groups = mutableListOf<MutableList<Int>>()
-                for (index in eligible.sorted()) {
-                    val group = groups.lastOrNull()
-                    if (group != null && group.last() == index - 1) group.add(index) else groups.add(mutableListOf(index))
+                val recordedLoad: (Int) -> Double? = { idx ->
+                    ex.completionKeysForSet(idx)
+                        .firstNotNullOfOrNull { key -> state.completedSets[key]?.weight?.takeIf { it > 0.0 } }
                 }
-                for (group in groups) {
-                    sets = if (group.size == 1 || technique == SeriesTechnique.NORMAL) sets.mapIndexed { index, set ->
-                        if (index in group) set.withTechnique(technique) else set
-                    } else applyMarkedSeriesTechnique(sets, group.drop(1).toSet(), technique)
+                sets = when {
+                    technique == SeriesTechnique.NORMAL -> {
+                        applyMarkedSeriesTechnique(sets, eligible, SeriesTechnique.NORMAL)
+                    }
+                    eligible == setOf(0) -> {
+                        sets.mapIndexed { index, set ->
+                            if (index == 0) set.withTechnique(technique) else set
+                        }
+                    }
+                    else -> {
+                        val groups = mutableListOf<MutableList<Int>>()
+                        for (index in eligible.filter { it > 0 }.sorted()) {
+                            val group = groups.lastOrNull()
+                            if (group != null && group.last() == index - 1) group.add(index) else groups.add(mutableListOf(index))
+                        }
+                        var chained = sets
+                        for (group in groups) {
+                            chained = applyMarkedSeriesTechnique(
+                                sets = chained,
+                                selectedIndices = group.toSet(),
+                                technique = technique,
+                                recordedLoadForIndex = recordedLoad,
+                            )
+                        }
+                        chained
+                    }
                 }
                 ex.copy(sets = sets)
             }

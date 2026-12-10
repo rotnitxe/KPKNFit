@@ -58,7 +58,7 @@ class LiveStoryEntryTest {
                         var menu by remember { mutableStateOf<LiveSessionDestination?>(LiveSessionDestination.MENU) }
                         LiveSessionSheetsHost(menu, { menu = it }, onOpenStory = { menu = null; open = true })
                         if (open) RecordedSessionFinishSheet(name="Pierna A",completedExercises=listOf(CompletedExercise("e","Press",sets=listOf(CompletedSet("s",weight=50.0,reps=5,rir=1)))),durationMinutes=1,
-                            initialNotes="",saving=false,onNotes={},onAlbum={},onConfirm={_,_->confirmed++},onDismiss={open=false})
+                            initialNotes="",saving=false,openStoryOnStart=true,onNotes={},onAlbum={},onConfirm={_,_->confirmed++},onDismiss={open=false})
 
                         if (host.entries.isNotEmpty()) Box(Modifier.fillMaxSize().zIndex(400f)) { KpknOverlayHostContent(host) }
                     }
@@ -66,7 +66,6 @@ class LiveStoryEntryTest {
             }
         }
         rule.onNodeWithTag("workout-story-header").performScrollTo().performClick()
-        rule.onNodeWithText("Preparar historia").performScrollTo().performClick()
         rule.onNodeWithTag("story-sheet", useUnmergedTree = true).assertIsDisplayed()
         val viewport = rule.onNodeWithTag("story-viewport").fetchSemanticsNode().boundsInRoot
         listOf("story-templates", "story-save-image", "story-share").forEach { tag ->
@@ -106,7 +105,6 @@ class LiveStoryEntryTest {
         rule.runOnIdle { assertEquals(0, confirmed) }
         saveLiveQaRender(rule, view, "lv-af-story-$height-${(font * 100).toInt()}")
         rule.onNodeWithContentDescription("Volver al resumen").performClick()
-        rule.onNodeWithText("Preparar historia").assertExists()
-        rule.runOnIdle { assertEquals(0, confirmed) }
+        rule.runOnIdle { assertFalse(open); assertEquals(0, confirmed) }
     }
 }

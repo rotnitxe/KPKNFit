@@ -2,6 +2,7 @@ package com.example.kpkn.screens.onboarding
 
 import android.app.Application
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -138,23 +140,24 @@ class NutritionWeighInsComposeTest {
     }
 
     @Test
-    fun `omitir del dock aparece solo cuando se pasa y llama a su accion`() {
-        var skipped = 0
+    fun `el dock muestra nota opcional y confirma con el check central sin omitir suelto`() {
+        var confirmed = 0
         rule.setContent {
             WizardDock(
                 enabled = true,
                 label = "Continuar",
-                onClick = {},
-                secondaryLabel = "Omitir",
-                onSecondary = { skipped++ },
+                note = "Opcional: toca ✓ para omitir y continuar.",
+                onClick = { confirmed++ },
             )
         }
-        rule.onNodeWithTag("setup-dock-secondary").performClick()
-        assertEquals(1, skipped)
+        rule.onNodeWithText("Opcional: toca ✓ para omitir y continuar.").assertIsDisplayed()
+        rule.onNodeWithTag("setup-dock-secondary").assertDoesNotExist()
+        rule.onNodeWithTag("setup-continue").performClick()
+        assertEquals(1, confirmed)
     }
 
     @Test
-    fun `sin accion secundaria el dock no muestra omitir`() {
+    fun `sin nota el dock tampoco muestra boton secundario`() {
         rule.setContent {
             WizardDock(enabled = true, label = "Continuar", onClick = {})
         }

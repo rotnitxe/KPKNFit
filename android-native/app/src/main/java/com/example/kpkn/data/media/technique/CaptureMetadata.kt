@@ -47,6 +47,11 @@ data class CaptureMetadata(
     /** The user explicitly chose to continue without a clear framing verdict. */
     val framingGateBypassed: Boolean? = null,
     val framingWarning: String? = null,
+    /** Optional pre-REC tap-to-track target kind ("plate" | "object" | "athlete"). */
+    val tapTargetKind: String? = null,
+    val tapTargetX: Float? = null,
+    val tapTargetY: Float? = null,
+    val tapTargetRadiusNorm: Float? = null,
 ) {
     companion object {
         const val KEY_ANALYSIS_REQUESTED = "analysisRequestedForCapture"
@@ -54,6 +59,10 @@ data class CaptureMetadata(
         const val KEY_MANUAL_ANALYSIS_REQUEST_MODE = "manualAnalysisRequestMode"
         const val KEY_FRAMING_BYPASSED = "framingGateBypassed"
         const val KEY_FRAMING_WARNING = "framingWarning"
+        const val KEY_TAP_TARGET_KIND = "tapTargetKind"
+        const val KEY_TAP_TARGET_X = "tapTargetX"
+        const val KEY_TAP_TARGET_Y = "tapTargetY"
+        const val KEY_TAP_TARGET_RADIUS_NORM = "tapTargetRadiusNorm"
         const val KEY_REQUESTED_FPS = "requestedFps"
         const val KEY_GRANTED_FPS = "grantedFps"
         const val KEY_ROLL = "gravityRollDeg"
@@ -110,6 +119,10 @@ object CaptureMetadataFile {
             merged.setOrRemove(CaptureMetadata.KEY_MANUAL_ANALYSIS_REQUEST_MODE, next.manualAnalysisRequestMode?.takeIf(String::isNotBlank)?.let { JsonPrimitive(it) })
             merged.setOrRemove(CaptureMetadata.KEY_FRAMING_BYPASSED, next.framingGateBypassed?.let { JsonPrimitive(it) })
             merged.setOrRemove(CaptureMetadata.KEY_FRAMING_WARNING, next.framingWarning?.let { JsonPrimitive(it) })
+            merged.setOrRemove(CaptureMetadata.KEY_TAP_TARGET_KIND, next.tapTargetKind?.takeIf(String::isNotBlank)?.let { JsonPrimitive(it) })
+            merged.setOrRemove(CaptureMetadata.KEY_TAP_TARGET_X, next.tapTargetX?.finiteOrNull()?.let { JsonPrimitive(it) })
+            merged.setOrRemove(CaptureMetadata.KEY_TAP_TARGET_Y, next.tapTargetY?.finiteOrNull()?.let { JsonPrimitive(it) })
+            merged.setOrRemove(CaptureMetadata.KEY_TAP_TARGET_RADIUS_NORM, next.tapTargetRadiusNorm?.finiteOrNull()?.let { JsonPrimitive(it) })
             TechniqueSidecars.writeAtomically(file, JsonObject(merged).toString().toByteArray(Charsets.UTF_8))
         }
     }
@@ -155,6 +168,10 @@ object CaptureMetadataFile {
         framingGateBypassed = (obj[CaptureMetadata.KEY_FRAMING_BYPASSED] as? JsonPrimitive)
             ?.takeIf { !it.isString }?.booleanOrNull,
         framingWarning = obj.text(CaptureMetadata.KEY_FRAMING_WARNING),
+        tapTargetKind = obj.text(CaptureMetadata.KEY_TAP_TARGET_KIND),
+        tapTargetX = obj.float(CaptureMetadata.KEY_TAP_TARGET_X),
+        tapTargetY = obj.float(CaptureMetadata.KEY_TAP_TARGET_Y),
+        tapTargetRadiusNorm = obj.float(CaptureMetadata.KEY_TAP_TARGET_RADIUS_NORM),
     )
 
     /** Un número finito; un texto, un `null` o un valor que no es un número vale «sin dato». */

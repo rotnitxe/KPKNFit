@@ -235,7 +235,7 @@ class LiveSessionTechniqueRenderSheetTest {
             1f,
             420,
             accion = {
-                rule.onNodeWithText("Terminar técnica con lo realizado").performClick()
+                rule.onNodeWithText("Omitir resto").performClick()
                 rule.waitForIdle()
             },
         ) {

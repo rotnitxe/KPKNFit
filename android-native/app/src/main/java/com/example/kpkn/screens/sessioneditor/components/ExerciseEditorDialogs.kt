@@ -470,7 +470,7 @@ EditorSheetDialog(
                                 val defaultRom = if (checked) {
                                     exercise.plannedRom
                                         ?: exercise.prFor1RM?.romTarget
-                                        ?: com.example.kpkn.domain.workout.RomTargetCatalog.defaultForMode(RomScaleMode.QUALITATIVE)
+                                        ?: com.example.kpkn.domain.workout.RomTargetCatalog.defaultForMode(RomScaleMode.PERCENT)
                                 } else {
                                     null
                                 }

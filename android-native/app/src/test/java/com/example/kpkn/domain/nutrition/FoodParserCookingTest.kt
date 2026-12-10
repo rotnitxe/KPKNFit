@@ -142,4 +142,12 @@ class FoodParserCookingTest {
         assertEquals(CookingMethod.PLANCHA, pollo!!.cookingMethod)
         assertEquals(CookingMethod.COCIDO, arroz!!.cookingMethod)
     }
+
+    @Test
+    fun `detects salteado when cocido also appears`() {
+        val result = parseMealDescription("550g de fideos cocidos salteados")
+        assertEquals(1, result.items.size)
+        assertEquals(550.0, result.items[0].amountGrams!!, 0.1)
+        assertEquals(CookingMethod.SALTEADO, result.items[0].cookingMethod)
+    }
 }

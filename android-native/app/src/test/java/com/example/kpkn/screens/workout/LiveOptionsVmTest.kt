@@ -2,9 +2,15 @@ package com.example.kpkn.screens.workout
 
 import com.example.kpkn.data.db.KpknDatabase
 import com.example.kpkn.data.models.Exercise
+import com.example.kpkn.data.models.ExerciseSet
+import com.example.kpkn.data.models.LoadModeV2
 import com.example.kpkn.data.models.Session
+import com.example.kpkn.data.models.UnitModeV2
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.domain.sessionassistant.SeriesTechnique
+import com.example.kpkn.domain.workout.SetTechniqueScope
+import com.example.kpkn.domain.workout.isInlineEditorScheduledTechnique
+import com.example.kpkn.domain.workout.techniqueScope
 import com.example.kpkn.testsupport.RoomTestRule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -305,5 +311,134 @@ class LiveOptionsVmTest {
 
         assertEquals(listOf("a", "b", "c", "d"), vm.uiState.value.liveOrder())
         assertEquals(listOf("a", "b", "c", "d"), vm.stepExerciseOrder())
+    }
+
+    @Test
+    fun convertingS2While180sRestRunsStopsTimerForDropSetAndShrinksTo15sForRestPause() = runBlocking {
+        fun threeSetSession(id: String) = Session(
+            id = id,
+            name = "Live",
+            exercises = listOf(
+                Exercise(
+                    id = "a",
+                    name = "Press",
+                    restTime = 180,
+                    sets = List(3) { i ->
+                        ExerciseSet(id = "a-set$i", targetReps = 10, weight = 60.0, restAfterSeconds = 180)
+                    },
+                ),
+            ),
+        )
+
+        val fxDrop = LiveSessionVmFixture(threeSetSession("live-sync-ds")).prepare().also { fixture = it }
+        val vmDrop = fxDrop.open()
+        val dropLog = vmDrop.recordSetV2(
+            weight = 60.0,
+            value = 10.0,
+            intensity = 8.0,
+            loadMode = LoadModeV2.LOAD,
+            unitMode = UnitModeV2.REPS,
+        )
+        assertTrue(dropLog is RecordSetResult.Created)
+        assertTrue(vmDrop.uiState.value.isRestTimerRunning)
+        assertEquals(1, vmDrop.uiState.value.currentSetIdx)
+        assertTrue(vmDrop.restTimerRemaining.value > 15)
+
+        vmDrop.updatePlannedSeriesTechnique("a", 1, 1, SeriesTechnique.DROPSET, selectedIndices = setOf(1))
+        vmDrop.awaitPendingLiveMutation()
+        assertFalse(vmDrop.uiState.value.isRestTimerRunning)
+        assertEquals(0, vmDrop.restTimerRemaining.value)
+
+        fxDrop.close()
+        LiveSessionVmFixture.resetTrainingObservationRepository()
+        ProgramRepository.closeInstance()
+        KpknDatabase.closeInstance()
+        fixture = null
+
+        val fxRp = LiveSessionVmFixture(threeSetSession("live-sync-rp")).prepare().also { fixture = it }
+        val vmRp = fxRp.open()
+        val rpLog = vmRp.recordSetV2(
+            weight = 60.0,
+            value = 10.0,
+            intensity = 8.0,
+            loadMode = LoadModeV2.LOAD,
+            unitMode = UnitModeV2.REPS,
+        )
+        assertTrue(rpLog is RecordSetResult.Created)
+        assertTrue(vmRp.uiState.value.isRestTimerRunning)
+        assertEquals(1, vmRp.uiState.value.currentSetIdx)
+        assertTrue(vmRp.restTimerRemaining.value > 15)
+
+        vmRp.updatePlannedSeriesTechnique("a", 1, 1, SeriesTechnique.REST_PAUSE, selectedIndices = setOf(1))
+        vmRp.awaitPendingLiveMutation()
+        assertTrue(vmRp.uiState.value.isRestTimerRunning)
+        assertTrue("Expected rest timer <= 15s, was ${vmRp.restTimerRemaining.value}", vmRp.restTimerRemaining.value in 1..15)
+        assertEquals(15, vmRp.uiState.value.restModalState?.activeSeconds)
+    }
+
+    @Test
+    fun completingNormalS1BeforeChainedDropSetSkipsRestTimerAndOverridesS2Load() = runBlocking {
+        val exercise = Exercise(
+            id = "a",
+            name = "Curl",
+            restTime = 180,
+            sets = List(3) { i ->
+                ExerciseSet(id = "a-set$i", targetReps = 10, weight = 60.0, restAfterSeconds = 180)
+            },
+        )
+        val vm = LiveSessionVmFixture(Session("live-chained-ds", "Live", exercises = listOf(exercise)))
+            .prepare()
+            .also { fixture = it }
+            .open()
+
+        vm.updatePlannedSeriesTechnique("a", 1, 1, SeriesTechnique.DROPSET, selectedIndices = setOf(1))
+        vm.awaitPendingLiveMutation()
+        assertEquals(SetTechniqueScope.VOLUME_REPLACED, vm.exercise("a").sets[1].techniqueScope())
+
+        val res = vm.recordSetV2(
+            weight = 60.0,
+            value = 10.0,
+            intensity = 8.0,
+            loadMode = LoadModeV2.LOAD,
+            unitMode = UnitModeV2.REPS,
+        )
+        assertTrue(res is RecordSetResult.Created)
+        assertFalse(vm.uiState.value.isRestTimerRunning)
+        assertEquals(0, vm.restTimerRemaining.value)
+        assertEquals(55.0, vm.uiState.value.manualLoadOverrides["a_1"]!!, 0.01)
+    }
+
+    @Test
+    fun completingNormalS1BeforeChainedRestPauseWithPrior180sRestStarts15sTimer() = runBlocking {
+        val exercise = Exercise(
+            id = "a",
+            name = "Remo",
+            restTime = 180,
+            sets = List(3) { i ->
+                ExerciseSet(id = "a-set$i", targetReps = 10, weight = 70.0, restAfterSeconds = 180)
+            },
+        )
+        val vm = LiveSessionVmFixture(Session("live-chained-rp", "Live", exercises = listOf(exercise)))
+            .prepare()
+            .also { fixture = it }
+            .open()
+
+        vm.updatePlannedSeriesTechnique("a", 1, 1, SeriesTechnique.REST_PAUSE, selectedIndices = setOf(1))
+        vm.awaitPendingLiveMutation()
+        val convertedS2 = vm.exercise("a").sets[1]
+        assertEquals(SetTechniqueScope.VOLUME_REPLACED, convertedS2.techniqueScope())
+        assertFalse(convertedS2.isInlineEditorScheduledTechnique())
+
+        val res = vm.recordSetV2(
+            weight = 70.0,
+            value = 10.0,
+            intensity = 8.0,
+            loadMode = LoadModeV2.LOAD,
+            unitMode = UnitModeV2.REPS,
+        )
+        assertTrue(res is RecordSetResult.Created)
+        assertTrue(vm.uiState.value.isRestTimerRunning)
+        assertEquals(15, vm.uiState.value.restModalState?.activeSeconds)
+        assertTrue(vm.restTimerRemaining.value in 1..15)
     }
 }

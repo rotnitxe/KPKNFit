@@ -8,7 +8,7 @@ enum class AliasKind { ES, EN, TYPO }
 enum class SizeV2 { S, M, L }
 
 /** Estados de cocción del examen (`EXAMEN.md`). */
-enum class FoodStateV2 { RAW, COOKED, FRIED, GRILLED, BAKED, STEAMED }
+enum class FoodStateV2 { RAW, COOKED, SAUTEED, FRIED, GRILLED, BAKED, STEAMED }
 
 /** Formas del alimento del examen (`EXAMEN.md`). */
 enum class FoodFormV2 {

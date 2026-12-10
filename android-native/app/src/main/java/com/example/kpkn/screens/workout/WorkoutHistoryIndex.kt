@@ -1,6 +1,8 @@
 package com.example.kpkn.screens.workout
 
 import com.example.kpkn.data.models.WorkoutLog
+import com.example.kpkn.domain.workout.LiveSetHistoryResolver
+import java.util.Locale
 
 /**
  * Builds a lookup of workout logs by exercise identity keys (newest first).
@@ -22,7 +24,7 @@ internal fun buildWorkoutHistoryIndexByExerciseDbId(
         }
     }
     return index.mapValues { (_, entries) ->
-        entries.sortedByDescending { it.date }
+        LiveSetHistoryResolver.sortLogsNewestFirst(entries)
     }
 }
 
@@ -34,9 +36,10 @@ internal fun mergeWorkoutLogsForKeys(
     val seen = linkedSetOf<String>()
     val merged = mutableListOf<WorkoutLog>()
     for (key in keys) {
-        for (log in index[key].orEmpty()) {
+        val normalized = key.trim().lowercase(Locale.ROOT)
+        for (log in index[key].orEmpty() + if (normalized != key) index[normalized].orEmpty() else emptyList()) {
             if (seen.add(log.id)) merged.add(log)
         }
     }
-    return merged.sortedByDescending { it.date }
+    return LiveSetHistoryResolver.sortLogsNewestFirst(merged)
 }

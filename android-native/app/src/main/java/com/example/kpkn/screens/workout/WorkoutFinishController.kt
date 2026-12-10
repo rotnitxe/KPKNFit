@@ -10,16 +10,21 @@ import com.example.kpkn.data.models.ExerciseMuscleInfo
 import com.example.kpkn.data.models.MuscleAdvance
 import com.example.kpkn.data.models.MuscleRole
 import com.example.kpkn.data.models.OmittedExercise
+import com.example.kpkn.data.models.Program
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.data.models.WeekVariant
 import com.example.kpkn.data.models.WorkoutLog
 import com.example.kpkn.data.models.discomfortLabel
 import com.example.kpkn.domain.exercises.normalizedIdentityFields
+import com.example.kpkn.domain.exercises.resolvedCanonicalExerciseId
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.data.diagnostics.KpknDiagnosticLogger
 import com.example.kpkn.domain.exercises.ExerciseMuscleResolver
 import com.example.kpkn.domain.training.ProgramCalendarEngine
+import com.example.kpkn.domain.training.ProgramProgressEngine
 import com.example.kpkn.domain.training.VolumeCalculator
+import com.example.kpkn.domain.workout.WorkoutStructuralEditor
+import com.example.kpkn.domain.workout.WorkoutTagResolver
 import com.example.kpkn.services.workout.ActiveWorkoutHolder
 import com.example.kpkn.services.workout.WorkoutRestAlertManager
 import kotlinx.coroutines.CancellationException
@@ -92,6 +97,7 @@ class WorkoutFinishController(
     private val onEmptySession: () -> Unit = {},
     /** Test seam; production supplies WorkoutRecordingGate.awaitIdle. */
     private val awaitRecordingIdle: suspend (Long) -> Boolean = { true },
+    private val awaitStructuralPersistence: suspend () -> Unit = {},
     private val persistOngoing: suspend () -> Unit = {},
     private val workoutMediaRepository: com.example.kpkn.data.repository.WorkoutMediaRepository? = null,
     private val mediaSessionKey: () -> String = { "" },
@@ -102,6 +108,7 @@ class WorkoutFinishController(
         notes: String,
         fatigueLevel: Int,
         closingFeedback: SessionClosingFeedback,
+        deferCompletionForStory: Boolean = false,
         onComplete: () -> Unit = {},
         onFailure: (Exception) -> Unit = {},
     ) {
@@ -109,6 +116,8 @@ class WorkoutFinishController(
         if (!initialState.logAlreadyWrittenId.isNullOrBlank()) {
             if (initialState.showVolumeAdvanceModal && initialState.pendingVolumeAdvances.isNotEmpty()) {
                 updateState { it.copy(isFinishingWorkout = false, showFinishSheet = false) }
+            } else if (deferCompletionForStory && initialState.finishSessionSaved) {
+                updateState { it.copy(isFinishingWorkout = false, showFinishSheet = true) }
             } else {
                 updateState { it.copy(isFinishingWorkout = false) }
             }
@@ -146,8 +155,10 @@ class WorkoutFinishController(
                     return@launch
                 }
 
-                // Read the state only after the recorder is idle so the final
-                // in-flight set is included and no new set can enter the log.
+                awaitStructuralPersistence()
+
+                // Read the state only after the recorder and structural persistence are idle
+                // so the final in-flight set and queued structure changes are included.
                 val state = getState()
                 val session = state.session ?: run {
                     updateState { it.copy(isFinishingWorkout = false) }
@@ -334,6 +345,10 @@ class WorkoutFinishController(
                 committedVolumeAdvances = volumeDeltas
                 val mediaKey = mediaSessionKey().takeIf { it.isNotBlank() }
                 withContext(NonCancellable) {
+                    if (programId.isNotBlank()) {
+                        runCatching { syncChangedActiveTagsToProgram(state, System.currentTimeMillis()) }
+                    }
+                    runCatching { repository.flushPendingWrites() }
                     repository.finalizeWorkout(
                         log,
                         clearOngoing = !retainOngoingForVolume,
@@ -365,6 +380,18 @@ class WorkoutFinishController(
                             pendingVolumeAdvances = volumeDeltas,
                             showVolumeAdvanceModal = true,
                             showFinishSheet = false,
+                            finishSessionSaved = false,
+                            isFinishingWorkout = false,
+                            finishResumeSnapshot = null,
+                            logAlreadyWrittenId = log.id,
+                        )
+                    }
+                } else if (deferCompletionForStory) {
+                    runPostCommitSafely(log.id, "defer_story_completion") { deferOnComplete(onComplete) }
+                    updateState {
+                        it.copy(
+                            finishSessionSaved = true,
+                            showFinishSheet = true,
                             isFinishingWorkout = false,
                             finishResumeSnapshot = null,
                             logAlreadyWrittenId = log.id,
@@ -377,7 +404,7 @@ class WorkoutFinishController(
                         it.copy(
                             isComplete = true,
                             showFinishSheet = false,
-                                    isFinishingWorkout = false,
+                            isFinishingWorkout = false,
                             finishResumeSnapshot = null,
                             logAlreadyWrittenId = log.id,
                         )
@@ -415,8 +442,10 @@ class WorkoutFinishController(
 
                 runPostCommitSafely(log.id, "prepare_voice_diagnostics") { prepareVoiceDiagnosticExport() }
                 runPostCommitSafely(log.id, "clear_active_workout") { clearActiveWorkout() }
-                onCompleteAttempted = true
-                runPostCommitSafely(log.id, "completion_callback") { onComplete() }
+                if (!deferCompletionForStory) {
+                    onCompleteAttempted = true
+                    runPostCommitSafely(log.id, "completion_callback") { onComplete() }
+                }
             } catch (error: Exception) {
                 val savedLogId = durableLogId
                 if (error is CancellationException && savedLogId == null) {
@@ -448,6 +477,15 @@ class WorkoutFinishController(
                                     pendingVolumeAdvances = committedVolumeAdvances,
                                     showVolumeAdvanceModal = true,
                                     showFinishSheet = false,
+                                    finishSessionSaved = false,
+                                    isFinishingWorkout = false,
+                                    finishResumeSnapshot = null,
+                                    logAlreadyWrittenId = savedLogId,
+                                )
+                            } else if (deferCompletionForStory) {
+                                it.copy(
+                                    finishSessionSaved = true,
+                                    showFinishSheet = true,
                                     isFinishingWorkout = false,
                                     finishResumeSnapshot = null,
                                     logAlreadyWrittenId = savedLogId,
@@ -465,7 +503,7 @@ class WorkoutFinishController(
                     }
                     if (!retainedVolumeModal) {
                         runPostCommitSafely(savedLogId, "clear_active_workout_recovery") { clearActiveWorkout() }
-                        if (!onCompleteAttempted) {
+                        if (!deferCompletionForStory && !onCompleteAttempted) {
                             onCompleteAttempted = true
                             runPostCommitSafely(savedLogId, "completion_callback_recovery") { onComplete() }
                         }
@@ -613,6 +651,144 @@ class WorkoutFinishController(
         if (!explicit.isNullOrBlank()) return explicit
         val start = runCatching { LocalDate.parse(week.startDate) }.getOrNull() ?: return null
         return day?.let { start.plusDays((it - 1).toLong()).toString() } ?: week.startDate
+    }
+
+    private suspend fun syncChangedActiveTagsToProgram(state: WorkoutUiState, nowMs: Long) {
+        val liveSession = state.session ?: return
+        val modeSession = sessionForActiveMode(liveSession, state.activeMode)
+        data class DesiredTagUpdate(
+            val identity: LiveExerciseSlotIdentity,
+            val targetTagId: String,
+        )
+        val desiredUpdates = modeSession.allExercises().mapNotNull { ex ->
+            val activeTagId = state.activeTagsByExercise[ex.id]?.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            if (activeTagId == ex.workoutTagId) return@mapNotNull null
+            val exKey = canonicalExerciseKey(ex)
+            val activeTag = state.userCreatedTags[exKey]?.firstOrNull { it.id == activeTagId }
+            val activeTagName = activeTag?.name ?: state.exerciseTags[ex.id]
+            // Avoid pinning Default onto an exercise that intentionally had no explicit tag.
+            if (ex.workoutTagId == null && (activeTag?.isDefault == true || WorkoutTagResolver.isDefaultName(activeTagName))) {
+                return@mapNotNull null
+            }
+            DesiredTagUpdate(
+                identity = LiveExerciseSlotIdentity.from(ex, modeSession),
+                targetTagId = activeTagId,
+            )
+        }
+        if (desiredUpdates.isEmpty()) return
+
+        val snapshot = repository.getProgramById(programId) ?: return
+        val effectiveWeekId = ProgramProgressEngine.templateWeekIdFromInstance(state.weekId)
+            ?.takeIf { state.weekId.isNotBlank() }
+            ?: state.weekId
+        if (effectiveWeekId.isBlank()) return
+
+        var sourceWeekOrdinal = -1
+        var sourceVariant: WeekVariant? = null
+        var sourceLineage: String? = null
+        var sourceMesoLocal = state.mesoIndex
+        var sourceMacro = state.macroIndex
+        var sourceMesoGlobal = state.mesoIndex
+        var ordinal = 0
+        snapshot.macrocycles.forEachIndexed { mIdx, macro ->
+            var mesoOffset = 0
+            macro.blocks.forEach { block ->
+                block.mesocycles.forEachIndexed { localMeso, meso ->
+                    val globalMeso = mesoOffset + localMeso
+                    meso.weeks.forEach { week ->
+                        val weekOrd = ordinal++
+                        val matchesWeek = week.id == effectiveWeekId || week.id == state.weekId
+                        if (matchesWeek) {
+                            val matchSession = week.sessions.firstOrNull { it.id == sessionId }
+                            if (matchSession != null) {
+                                sourceWeekOrdinal = weekOrd
+                                sourceVariant = week.variant
+                                sourceLineage = matchSession.logicalLineageId
+                                sourceMacro = mIdx
+                                sourceMesoLocal = localMeso
+                                sourceMesoGlobal = globalMeso
+                            }
+                        }
+                    }
+                }
+                mesoOffset += block.mesocycles.size
+            }
+        }
+        if (sourceWeekOrdinal < 0) return
+
+        fun sameLineage(expected: String?, candidate: String?): Boolean {
+            if (expected == null || candidate == null) return false
+            if (expected == candidate) return true
+            if (expected.startsWith("plan:") && candidate.startsWith("plan:")) {
+                val pattern = Regex(":b\\d+:")
+                return expected.replace(pattern, ":b*:") == candidate.replace(pattern, ":b*:")
+            }
+            return false
+        }
+
+        val opId = "finish-tag-sync:$programId:$effectiveWeekId:$sessionId:${state.activeMode.name}:${state.startTimeMs}"
+        repository.commitLiveProgramLineageEditNow(
+            programId = programId,
+            weekId = effectiveWeekId,
+            macroIndex = sourceMacro,
+            mesoIndex = sourceMesoGlobal,
+            sessionId = sessionId,
+            variant = state.activeMode,
+            operationId = opId,
+            reason = "Sincronizó etiquetas activas al finalizar sesión",
+            transform = { latestProgram ->
+                var ord = 0
+                var anyChanged = false
+                val updatedProgram = latestProgram.copy(
+                    macrocycles = latestProgram.macrocycles.mapIndexed { mIdx, macro ->
+                        macro.copy(blocks = macro.blocks.map { block ->
+                            block.copy(mesocycles = block.mesocycles.mapIndexed { lMeso, meso ->
+                                meso.copy(weeks = meso.weeks.map { week ->
+                                    val weekOrd = ord++
+                                    val isSourceWeek = mIdx == sourceMacro && lMeso == sourceMesoLocal &&
+                                        (week.id == effectiveWeekId || week.id == state.weekId)
+                                    val isFutureVariantWeek = weekOrd > sourceWeekOrdinal &&
+                                        (week.variant ?: WeekVariant.A) == (sourceVariant ?: WeekVariant.A)
+                                    if (!isSourceWeek && !isFutureVariantWeek) return@map week
+                                    val updatedSessions = week.sessions.map { candidateSession ->
+                                        val isSource = isSourceWeek && candidateSession.id == sessionId
+                                        val isFutureSameLineage = isFutureVariantWeek &&
+                                            sameLineage(sourceLineage, candidateSession.logicalLineageId)
+                                        if (!isSource && !isFutureSameLineage) return@map candidateSession
+                                        val nextSession = WorkoutStructuralEditor.withModeSession(candidateSession, state.activeMode) { targetMode ->
+                                            var changedMode = targetMode
+                                            desiredUpdates.forEach { upd ->
+                                                val allEx = changedMode.allExercises()
+                                                val matchEx = allEx.filter(upd.identity::matches).singleOrNull()
+                                                    ?: if (isSource) allEx.firstOrNull { it.id == upd.identity.exerciseId } else null
+                                                        ?: if (!upd.identity.hasStableRecipeSlot && !upd.identity.canonicalExerciseKey.isNullOrBlank()) {
+                                                            allEx.filter {
+                                                                it.resolvedCanonicalExerciseId().equals(upd.identity.canonicalExerciseKey, ignoreCase = true)
+                                                            }.singleOrNull()
+                                                        } else null
+                                                if (matchEx != null && matchEx.workoutTagId != upd.targetTagId) {
+                                                    changedMode = WorkoutStructuralEditor.replaceExerciseById(changedMode, matchEx.id) {
+                                                        it.copy(workoutTagId = upd.targetTagId)
+                                                    }
+                                                }
+                                            }
+                                            changedMode
+                                        }
+                                        if (nextSession != candidateSession) {
+                                            anyChanged = true
+                                            nextSession.copy(lastModifiedAtMs = nowMs)
+                                        } else candidateSession
+                                    }
+                                    if (updatedSessions == week.sessions) week else week.copy(sessions = updatedSessions)
+                                })
+                            })
+                        })
+                    },
+                )
+                if (anyChanged) updatedProgram else null
+            },
+        )
     }
 }
 

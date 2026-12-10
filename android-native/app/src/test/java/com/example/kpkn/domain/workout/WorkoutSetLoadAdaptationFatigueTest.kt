@@ -6,34 +6,38 @@ import com.example.kpkn.data.models.LoadModeV2
 import com.example.kpkn.data.models.RecordedTechniqueStatus
 import com.example.kpkn.data.models.UnitModeV2
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkoutSetLoadAdaptationFatigueTest {
     @Test
-    fun `series pesadas seguidas reducen la sugerencia por fatiga acumulada sin repetir exacto`() {
+    fun `series rectas que cumplen objetivo mantienen exactamente el peso levantado`() {
         val target = ExerciseSet("s", targetReps = 5, targetRIR = 2)
         val afterSet1 = WorkoutSetLoadAdaptation.suggestNextSetLoad(
-            priorSetsInSession = listOf(CompletedSet("s0", weight = 100.0, reps = 5, rir = 2)),
+            priorSetsInSession = listOf(CompletedSet("s0", weight = 170.0, reps = 5, rir = 1)),
             nextSet = target,
             stepKg = 2.5,
         )
         assertNotNull(afterSet1)
-        assertEquals(97.5, afterSet1!!.weightKg, 0.0)
-        assertTrue(afterSet1.isAdjusted)
+        assertEquals(170.0, afterSet1!!.weightKg, 0.0)
+        assertFalse(afterSet1.isDownwardAdjustment)
+    }
 
-        val afterSet2 = WorkoutSetLoadAdaptation.suggestNextSetLoad(
-            priorSetsInSession = listOf(
-                CompletedSet("s0", weight = 100.0, reps = 5, rir = 2),
-                CompletedSet("s1", weight = 97.5, reps = 5, rir = 1),
-            ),
+    @Test
+    fun `exceso significativo de esfuerzo sugiere ajuste descendente`() {
+        val target = ExerciseSet("s", targetReps = 5, targetRIR = 3)
+        val afterSet = WorkoutSetLoadAdaptation.suggestNextSetLoad(
+            priorSetsInSession = listOf(CompletedSet("s0", weight = 100.0, reps = 5, rir = 1)),
             nextSet = target,
             stepKg = 2.5,
         )
-        assertNotNull(afterSet2)
-        assertTrue(afterSet2!!.weightKg < 97.5)
-        assertTrue(afterSet2.weightKg % 2.5 == 0.0)
+        assertNotNull(afterSet)
+        assertTrue(afterSet!!.weightKg < 100.0)
+        assertTrue(afterSet.isAdjusted)
+        assertTrue(afterSet.isDownwardAdjustment)
+        assertEquals(100.0, afterSet.referenceLoadKg ?: 0.0, 0.0)
     }
 
     @Test
@@ -59,7 +63,7 @@ class WorkoutSetLoadAdaptationFatigueTest {
                     techniqueStatus = RecordedTechniqueStatus.COMPLETED,
                 ),
             ),
-            nextSet = ExerciseSet("s1", targetReps = 5, targetRIR = 2),
+            nextSet = ExerciseSet("s1", targetReps = 5, targetRIR = 3),
             stepKg = 2.5,
         )
         assertNotNull(suggestion)

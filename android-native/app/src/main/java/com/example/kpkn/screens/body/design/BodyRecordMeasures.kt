@@ -35,7 +35,15 @@ internal fun bodyMeasureLabel(metric: BodyMetric): String = when (metric) {
     BodyMetric.HIP -> "Cadera"
     BodyMetric.CHEST -> "Pecho"
     BodyMetric.ARM -> "Brazo"
+    BodyMetric.ARM_LEFT -> "Brazo izq."
+    BodyMetric.ARM_RIGHT -> "Brazo der."
+    BodyMetric.FOREARM_LEFT -> "Antebrazo izq."
+    BodyMetric.FOREARM_RIGHT -> "Antebrazo der."
     BodyMetric.THIGH -> "Muslo"
+    BodyMetric.THIGH_LEFT -> "Muslo izq."
+    BodyMetric.THIGH_RIGHT -> "Muslo der."
+    BodyMetric.CALF_LEFT -> "Pantorrilla izq."
+    BodyMetric.CALF_RIGHT -> "Pantorrilla der."
     BodyMetric.NECK -> "Cuello"
     else -> metric.name
 }

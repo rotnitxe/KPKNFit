@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import com.example.kpkn.data.models.IntensityMetric
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
@@ -101,6 +102,8 @@ internal fun ajFormatTime(h: Int, m: Int): String = "%02d:%02d".format(((h % 24)
 
 private fun unitLabel(unit: WeightUnit) = if (unit == WeightUnit.KG) "kg" else "lb"
 
+private fun intensityMetricLabel(metric: IntensityMetric) = if (metric == IntensityMetric.RPE) "RPE" else "RIR"
+
 /* ------------------------------------------------------------------------------------------------------------------------------ */
 /* Pantallas                                                                                                                       */
 /* ------------------------------------------------------------------------------------------------------------------------------ */
@@ -122,11 +125,14 @@ internal fun AjMainScreen(
     enter: com.example.kpkn.ui.design.motion.KpknAnimation? = null,
     loadIncrementLabel: String = "2,5 kg",
     onLoadIncrement: () -> Unit = {},
+    intensityMetric: IntensityMetric = IntensityMetric.RIR,
+    onIntensityMetric: () -> Unit = {},
 ) {
     AjPage("Ajustes", onBack, enter = enter) {
         AjGroup("Preferencias")
         AjRow(AjIcons.Ruler, "Unidades", onUnits, value = unitLabel(unit), modifier = Modifier.testTag("aj-row-units"))
         AjRow(AjIcons.Gym, "Incremento de carga", onLoadIncrement, value = loadIncrementLabel, modifier = Modifier.testTag("aj-row-load-increment"))
+        AjRow(AjIcons.Ruler, "Escala de esfuerzo", onIntensityMetric, value = intensityMetricLabel(intensityMetric), modifier = Modifier.testTag("aj-row-intensity-metric"))
         AjRow(
             AjIcons.Bell, "Recordatorios", onReminders,
             value = if (activeReminders > 0) "$activeReminders ${if (activeReminders == 1) "activo" else "activos"}" else "Sin activar",
@@ -351,13 +357,40 @@ internal fun ColumnScope.AjUnitsContent(unit: WeightUnit, onPick: (WeightUnit) -
 }
 
 @Composable
+internal fun AjIntensityMetricSheet(metric: IntensityMetric, onPick: (IntensityMetric) -> Unit, onDismiss: () -> Unit) {
+    AjSheet(onDismiss) { AjIntensityMetricContent(metric, onPick) }
+}
+
+@Composable
+internal fun ColumnScope.AjIntensityMetricContent(metric: IntensityMetric, onPick: (IntensityMetric) -> Unit) {
+    run {
+        AjSheetTitle("Escala de esfuerzo")
+        AjSheetSub("Escala por defecto al registrar tu esfuerzo durante la sesión en vivo.")
+        Column {
+            AjOption("RIR", metric == IntensityMetric.RIR, { onPick(IntensityMetric.RIR) }, sub = "Repeticiones en reserva", divider = false, tag = "aj-intensity-rir")
+            AjOption("RPE", metric == IntensityMetric.RPE, { onPick(IntensityMetric.RPE) }, sub = "Esfuerzo percibido (6–10)", tag = "aj-intensity-rpe")
+        }
+    }
+}
+
+@Composable
 internal fun AjLoadIncrementSheet(
     unit: WeightUnit,
     selectedStep: Double,
     onPick: (Double) -> Unit,
     onDismiss: () -> Unit,
+    customExerciseIncrementCount: Int = 0,
+    onResetExerciseIncrements: (() -> Unit)? = null,
 ) {
-    AjSheet(onDismiss) { AjLoadIncrementContent(unit, selectedStep, onPick) }
+    AjSheet(onDismiss) {
+        AjLoadIncrementContent(
+            unit = unit,
+            selectedStep = selectedStep,
+            onPick = onPick,
+            customExerciseIncrementCount = customExerciseIncrementCount,
+            onResetExerciseIncrements = onResetExerciseIncrements,
+        )
+    }
 }
 
 @Composable
@@ -365,6 +398,8 @@ internal fun ColumnScope.AjLoadIncrementContent(
     unit: WeightUnit,
     selectedStep: Double,
     onPick: (Double) -> Unit,
+    customExerciseIncrementCount: Int = 0,
+    onResetExerciseIncrements: (() -> Unit)? = null,
 ) {
     val options = if (unit == WeightUnit.LBS) LoadRounding.LB_INCREMENT_OPTIONS else LoadRounding.KG_INCREMENT_OPTIONS
     val defaultOption = if (unit == WeightUnit.LBS) LoadRounding.DEFAULT_INCREMENT_LB else LoadRounding.DEFAULT_INCREMENT_KG
@@ -384,6 +419,16 @@ internal fun ColumnScope.AjLoadIncrementContent(
                     tag = "aj-load-increment-$index",
                 )
             }
+        }
+        if (customExerciseIncrementCount > 0 && onResetExerciseIncrements != null) {
+            AjButton(
+                text = "Restablecer incrementos por ejercicio ($customExerciseIncrementCount)",
+                onClick = onResetExerciseIncrements,
+                modifier = Modifier.padding(top = 10.dp),
+                tone = AjButtonTone.Line,
+                fill = true,
+                tag = "aj-reset-exercise-increments",
+            )
         }
     }
 }

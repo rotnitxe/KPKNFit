@@ -9,6 +9,8 @@ import com.example.kpkn.screens.workout.components.liveContentSwap
 import com.example.kpkn.screens.workout.components.liveEnter
 import com.example.kpkn.screens.workout.components.liveExit
 import com.example.kpkn.screens.onboarding.design.wizardReducedMotion
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +49,9 @@ import com.example.kpkn.data.models.MobilitySeries
 import com.example.kpkn.data.models.WarmupSetDefinition
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.example.kpkn.domain.calibration.CalibrationDecisionType
+import com.example.kpkn.ui.design.KpknPrimaryPill
+import com.example.kpkn.ui.design.KpknSecondaryPill
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
@@ -94,6 +99,8 @@ import com.example.kpkn.data.models.RecordedTechniqueStatus
 import com.example.kpkn.data.models.resolvedDistanceKm
 import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseSet
+import com.example.kpkn.data.models.effectiveRepRangeForSide
+import com.example.kpkn.data.models.effectiveTargetRepsForSide
 import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.data.models.IntensityMode
 import com.example.kpkn.data.models.SetPurpose
@@ -260,6 +267,7 @@ internal fun LiveSessionListView(
 ) {
     val settings by viewModel.settings.collectAsState()
     var expandedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var collapsedApreKeys by rememberSaveable { mutableStateOf<Set<String>>(emptySet()) }
     var recordRequest by remember { mutableIntStateOf(0) }
     // Un toque en ✓ de una fila cerrada la abre y registra a la vez; tocar el esfuerzo abre su escala.
     var autoRecordKey by remember { mutableStateOf<String?>(null) }
@@ -461,10 +469,31 @@ internal fun LiveSessionListView(
         if (exerciseId in collapsed) collapsed = collapsed - exerciseId
     }
 
+    fun hasUnresolvedApreProposalForRow(row: ListSetRow): Boolean {
+        val state = viewModel.uiState.value
+        val completed = state.completedSets[row.key]
+            ?: state.completedSets[workoutSetKey(row.exercise.id, row.setIndex, row.side)]
+            ?: row.completed
+            ?: return false
+        return viewModel.calibrationForSet(completed)?.let {
+            it.apre != null && it.status == CalibrationStatus.PROPOSED
+        } == true
+    }
+
     /** Tras registrar algo, el acordeón salta a lo siguiente pendiente en el orden de la lista (`adjacent(1)` del prototipo). */
     fun advanceFrom(key: String, selectStep: Boolean) {
         val index = stepOrder.indexOfFirst { it.key == key }
         val next = stepOrder.drop(index + 1).firstOrNull { it.isPendingStep() }
+        val currentRow = (stepOrder.getOrNull(index) as? ListEntry.SetRow)?.row
+        if (currentRow != null && next is ListEntry.SetRow && next.row.exercise.id == currentRow.exercise.id &&
+            hasUnresolvedApreProposalForRow(currentRow)
+        ) {
+            expandedKey = null
+            if (selectStep) {
+                viewModel.selectWorkoutStep(WorkoutStepRules.workingStepKey(next.row.exercise.id, next.row.setIndex, next.row.side))
+            }
+            return
+        }
         when (next) {
             is ListEntry.SetRow -> {
                 expandedKey = next.key
@@ -635,13 +664,23 @@ internal fun LiveSessionListView(
                     is ListEntry.Intro -> ListIntro("REGISTRO DE LA SESIÓN", entry.count)
                     is ListEntry.Header -> {
                         val activeTagIds = uiState.activeTagsByExercise[entry.exercise.id].orEmpty()
-                        val activeTagNames = viewModel.tagsForExercise(entry.exercise.id)
+                        val exTags = viewModel.tagsForExercise(entry.exercise.id)
+                        val exProfiles = viewModel.profilesForExercise(entry.exercise)
+                        val activeTagLabels = exTags
                             .filter { it.id in activeTagIds }
-                            .map { it.name }
+                            .mapNotNull { tag ->
+                                val sameNameCount = exTags.count {
+                                    com.example.kpkn.domain.workout.WorkoutTagResolver.namesMatch(it.name, tag.name)
+                                }
+                                val brand = exProfiles.firstOrNull { it.tagId == tag.id }?.machineBrand
+                                    ?: exProfiles.takeIf { sameNameCount <= 1 }
+                                        ?.firstOrNull { it.tagId == tag.name }?.machineBrand
+                                workoutTagDisplayTitle(tag.name, brand).takeIf { it.isNotBlank() }
+                            }
                         ExerciseListHeader(
                             exercise = entry.exercise,
                             summary = entry.summary,
-                            tagLabel = activeTagNames.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Default",
+                            tagLabel = activeTagLabels.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: "Default",
                             collapsed = entry.collapsed,
                             done = entry.done,
                             onToggleCollapse = {
@@ -670,6 +709,7 @@ internal fun LiveSessionListView(
                     is ListEntry.Warmup -> ListWarmupItem(
                         entry = entry,
                         expanded = expandedKey == entry.key,
+                        loadStepKg = resolveExerciseLoadIncrementKg(entry.exercise, settings),
                         onOpen = { openWarmup(entry) },
                         onQuickRegister = {
                             // ✓ en una pendiente: se registra con la carga sugerida y las reps previstas; ya hecha, abre su editor.
@@ -705,12 +745,29 @@ internal fun LiveSessionListView(
                                     openPanel = panelOpen?.takeIf { it.first == row.key }?.second, onPanelConsumed = { panelOpen = null },
                                      supersetColumns = entry.superset, media = media,
                                      onOpenTechnique = { openTechnique(row) })
-                                ListApreProposal(
+                                LiveListApreStrip(
                                     row = row,
                                     uiState = uiState,
                                     viewModel = viewModel,
-                                    onContinue = { advanceFrom(row.key, selectStep = true) },
-                                    onEdit = { open(row) },
+                                    isEditing = expandedKey == row.key,
+                                    isCollapsed = row.key in collapsedApreKeys,
+                                    onCollapse = { collapsedApreKeys = collapsedApreKeys + row.key },
+                                    onToggleCollapse = {
+                                        collapsedApreKeys = if (row.key in collapsedApreKeys) {
+                                            collapsedApreKeys - row.key
+                                        } else {
+                                            collapsedApreKeys + row.key
+                                        }
+                                    },
+                                    onContinue = {
+                                        collapsedApreKeys = collapsedApreKeys + row.key
+                                        advanceFrom(row.key, selectStep = true)
+                                    },
+                                    onEdit = {
+                                        unfold(row.exercise.id)
+                                        expandedKey = row.key
+                                        viewModel.selectWorkoutStep(WorkoutStepRules.workingStepKey(row.exercise.id, row.setIndex, row.side))
+                                    },
                                 )
                             }
                         }
@@ -739,6 +796,7 @@ internal fun LiveSessionListView(
 private fun ListWarmupItem(
     entry: ListEntry.Warmup,
     expanded: Boolean,
+    loadStepKg: Double = 2.5,
     onOpen: () -> Unit,
     onQuickRegister: () -> Unit,
     onRegister: (Double?, Int) -> Unit,
@@ -777,6 +835,7 @@ private fun ListWarmupItem(
                 recorded = entry.recorded,
                 done = entry.done,
                 hint = hint,
+                loadStepKg = loadStepKg,
                 onRegister = onRegister,
                 onMarkPending = onMarkPending,
             )
@@ -907,9 +966,13 @@ private fun ListRowWithEditor(
     var quickKeyboardField by rememberSaveable(row.key, activeTagIds) { mutableStateOf<String?>(null) }
     val activeDraft = viewModel.getSetDraft(row.exercise.id, row.setIndex, row.side)
     val openTechnique = row.completed?.techniqueStatus == RecordedTechniqueStatus.OPEN
+    val resolvedDisplayedLoadKg = if (displayedRow.completed == null) {
+        viewModel.resolveDisplayedSetLoad(displayedRow.exercise, displayedRow.setIndex, displayedRow.side).weightKg
+    } else null
     Column(Modifier.fillMaxWidth().animateContentSize()) {
         SetListRow(displayedRow, uiState, active = expanded || isCurrent, onOpen = onOpen, onRegister = onRegister,
             onEffort = onEffort, supersetColumns = supersetColumns, draft = activeDraft,
+            resolvedDisplayedLoadKg = resolvedDisplayedLoadKg,
             onEditWeight = { if (displayedRow.completed != null) onOpen() else quickKeyboardField = "weight" },
             onEditValue = { if (displayedRow.completed != null) onOpen() else quickKeyboardField = "value" })
         // El editor de la serie se despliega y se pliega animado (fundido + alto), no a saltos.
@@ -931,13 +994,29 @@ private fun ListRowWithEditor(
             val editingWeight = field == "weight"
             val unit = liveSetUnitMode(displayedRow.exercise, displayedRow.planned)
             val loadStepKey = exerciseLoadIncrementKey(displayedRow.exercise)
-            val exerciseLoadStep = calibrationIncrement(
+            val exerciseLoadStep = resolveExerciseLoadIncrementKg(
                 exercise = displayedRow.exercise,
+                settings = settings,
                 set = displayedRow.planned,
-                inventory = settings.resolvedEquipmentInventory(),
-                customIncrementsKg = settings.exerciseLoadIncrementsKg,
-                defaultStepKg = com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(settings),
             )
+            val activeTagId = activeTagIds.firstOrNull()
+            val rowHistory = remember(
+                displayedRow.exercise.id,
+                displayedRow.setIndex,
+                displayedRow.side,
+                activeTagId,
+                uiState.exerciseTags[displayedRow.exercise.id],
+                uiState.userCreatedTags,
+            ) {
+                viewModel.getGhostForSet(
+                    exerciseId = displayedRow.exercise.id,
+                    setIdx = displayedRow.setIndex,
+                    exerciseDbId = displayedRow.exercise.exerciseDbId ?: displayedRow.exercise.exerciseId,
+                    activeTag = uiState.exerciseTags[displayedRow.exercise.id],
+                    side = displayedRow.side,
+                    activeTagId = activeTagId,
+                )
+            }
             val sessionPriorWeight = uiState.loadSuggestions[row.key]?.suggestedWeight?.takeIf { it > 0.0 }
                 ?: uiState.completedSets.entries.mapNotNull { (k, completed) ->
                     val parsed = parseCompletedSetKey(k) ?: return@mapNotNull null
@@ -946,6 +1025,12 @@ private fun ListRowWithEditor(
                     if (completed.isWarmup || completed.skipped || completed.weight <= 0.0) return@mapNotNull null
                     parsed.setIdx to (completed.originalLoad ?: completed.weight)
                 }.maxByOrNull { it.first }?.second
+            val histPrevWeight = rowHistory?.let {
+                com.example.kpkn.domain.workout.CompletedSetLoadSemantics.externalLoadKg(it) ?: it.weight
+            }?.takeIf { it > 0.0 }
+            val histPrevQty = rowHistory?.let {
+                completedLiveQuantity(it, unit)?.toLiveNumberString()
+            }?.takeIf { it.isNotBlank() }
             val resolvedInitialWeight = initialWeight(displayedRow).ifBlank {
                 sessionPriorWeight?.let {
                     listNumber(com.example.kpkn.domain.calculations.LoadRounding.roundToStep(it, exerciseLoadStep))
@@ -963,8 +1048,7 @@ private fun ListRowWithEditor(
                     initialValue = currentWeight,
                     allowDecimal = true,
                     kind = LiveInputFieldKind.WEIGHT,
-                    previousValue = displayedRow.planned.weight?.takeIf { it > 0.0 }?.let(::listNumber)
-                        ?: sessionPriorWeight?.let(::listNumber),
+                    previousValue = histPrevWeight?.let(::listNumber),
                     stepDelta = exerciseLoadStep,
                 ),
                 WorkoutKeyboardField(
@@ -976,7 +1060,7 @@ private fun ListRowWithEditor(
                     kind = if (unit == UnitModeV2.TIME) LiveInputFieldKind.TIME_MM_SS
                            else if (unit == UnitModeV2.REPS) LiveInputFieldKind.REPS
                            else LiveInputFieldKind.QUANTITY,
-                    previousValue = listRowQuantity(displayedRow).first.takeIf { it != "—" && it.isNotBlank() },
+                    previousValue = histPrevQty,
                 ),
             )
             WorkoutNumericKeyboardDialog(
@@ -1048,9 +1132,9 @@ private fun ListRowWithEditor(
                     }
                     val base = viewModel.getSetDraft(displayedRow.exercise.id, displayedRow.setIndex, displayedRow.side) ?: WorkoutSetDraft()
                     val update = if (editingWeight) {
-                        base.copy(weightText = staged, loadMode = nextLoadMode, weightManuallyFixed = true)
+                        base.copy(weightText = staged, loadMode = nextLoadMode, weightManuallyFixed = true, isDirty = true)
                     } else {
-                        base.copy(valueText = staged)
+                        base.copy(valueText = staged, isDirty = true)
                     }
                     viewModel.updateSetDraftFromExercise(displayedRow.exercise, displayedRow.setIndex, displayedRow.side,
                         update.copy(isDirty = true))
@@ -1068,33 +1152,271 @@ private fun ListRowWithEditor(
  * sigue pasando por la misma validación idempotente del ViewModel.
  */
 @Composable
-private fun ListApreProposal(
+private fun LiveListApreStrip(
     row: ListSetRow,
     uiState: WorkoutUiState,
     viewModel: WorkoutViewModel,
+    isEditing: Boolean,
+    isCollapsed: Boolean,
+    onCollapse: () -> Unit,
+    onToggleCollapse: () -> Unit,
     onContinue: () -> Unit,
     onEdit: () -> Unit,
 ) {
+    if (isEditing) return
     val completed = row.completed ?: return
     if (completed.performedPurpose() != SetPurpose.AMRAP) return
     val record = viewModel.calibrationForSet(completed)
         ?.takeIf { it.apre != null && it.status != CalibrationStatus.SUPERSEDED }
     if (record == null && completed.apreXrm == null) return
-    Box(
-        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp)
-            .heightIn(min = 320.dp, max = 460.dp)
+
+    val busy = uiState.calibrationActionId != null || uiState.recordingSetKey != null
+    val program = viewModel.amrapProgramPreview(row.exercise, row.setIndex, completed)
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF151515))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
             .testTag("live-list-apre-proposal-${row.key}"),
     ) {
-        LiveCalibrationResult(
-            state = uiState,
-            exercise = row.exercise,
-            completed = completed,
-            record = record,
-            program = viewModel.amrapProgramPreview(row.exercise, row.setIndex, completed),
-            onResolve = viewModel::resolveCalibrationDecision,
-            onContinue = onContinue,
-            onEdit = onEdit,
-        )
+        if (record == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleCollapse() }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val msg = program.message.ifBlank {
+                    "APRE ${completed.apreXrm}RM · ${completed.reps} reps × ${listNumber(completed.weight)} kg"
+                }
+                Text(
+                    text = if (isCollapsed) "APRE · S4 completada" else "APRE · $msg",
+                    style = Body.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    color = WizardColors.textMuted,
+                    maxLines = if (isCollapsed) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (isCollapsed) KpknLineIcons.ChevronDown else KpknLineIcons.ChevronUp,
+                    contentDescription = null,
+                    tint = WizardColors.textFaint,
+                    modifier = Modifier.size(14.dp).padding(start = 6.dp),
+                )
+            }
+            return@Column
+        }
+
+        val d = record.decision
+        val apreContract = validateApreApplicationContract(uiState, row.exercise, record)
+        val proposalKg = record.apre?.set4LoadKg ?: d.capacityKg
+        val isHoldProposal = proposalKg != null && kotlin.math.abs(proposalKg - completed.weight) <= 0.05
+        val isResolved = record.status != CalibrationStatus.PROPOSED
+        val resolvedWeightKg = if (record.status == CalibrationStatus.APPLIED && proposalKg != null) proposalKg else completed.weight
+        val resolutionText = when (record.status) {
+            CalibrationStatus.APPLIED -> if (record.appliedSetIds.isEmpty()) "APRE · S4 se conserva" else "APRE · carga de S4 aplicada"
+            CalibrationStatus.KEPT -> "Conservaste las cargas del plan"
+            CalibrationStatus.REVERTED -> "Revertida · cargas pendientes restauradas"
+            else -> ""
+        }
+
+        if (isResolved && isCollapsed) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 38.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${listNumber(resolvedWeightKg)} kg",
+                    style = Body.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    color = if (record.status == CalibrationStatus.APPLIED) Color(0xFF5CE1B8) else WizardColors.text,
+                    modifier = Modifier.testTag("apre-set4-result"),
+                )
+                Text(
+                    text = resolutionText.ifBlank { "APRE · S4" },
+                    style = Body.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                    color = if (record.status == CalibrationStatus.APPLIED) Color(0xFF5CE1B8) else WizardColors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("calibration-resolution")
+                        .clickable { onToggleCollapse() },
+                )
+                if (record.status == CalibrationStatus.APPLIED) {
+                    com.example.kpkn.ui.design.KpknTextAction(
+                        text = "Deshacer",
+                        onClick = { viewModel.resolveCalibrationDecision(record.id, CalibrationStatus.REVERTED) },
+                    )
+                }
+                Icon(
+                    KpknLineIcons.ChevronDown,
+                    contentDescription = "Expandir APRE",
+                    tint = WizardColors.textFaint,
+                    modifier = Modifier.size(16.dp).clickable { onToggleCollapse() },
+                )
+            }
+            return@Column
+        }
+
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                val effortLabel = completed.rir?.let { " · RIR $it" }
+                    ?: completed.rpe?.let { " · RPE ${listNumber(it)}" }
+                    ?: if (completed.isFailure || completed.actualIntensityMode == IntensityMode.FAILURE) " · Fallo" else ""
+                Text(
+                    text = "APRE · S3: ${completed.reps} reps × ${listNumber(completed.weight)} kg$effortLabel",
+                    style = Body.copy(fontSize = 11.sp),
+                    color = WizardColors.textFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                com.example.kpkn.ui.design.KpknTextAction(text = "Corregir", onClick = onEdit)
+                if (isResolved) {
+                    Icon(
+                        KpknLineIcons.ChevronUp,
+                        contentDescription = "Plegar APRE",
+                        tint = WizardColors.textFaint,
+                        modifier = Modifier.padding(start = 4.dp).size(16.dp).clickable { onCollapse() },
+                    )
+                }
+            }
+            if (record.status == CalibrationStatus.PROPOSED) {
+                if (!apreContract.canApply) {
+                    Text(
+                        text = apreContract.reviewReason ?: "Revisa las cargas de APRE antes de aplicar S4.",
+                        style = Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                        color = Color(0xFFFFB5AD),
+                        modifier = Modifier.testTag("calibration-resolution"),
+                    )
+                    KpknPrimaryPill(
+                        text = "Revisar APRE",
+                        onClick = onEdit,
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("calibration-review"),
+                    )
+                } else if (d.type == CalibrationDecisionType.NOT_APPLIED || isHoldProposal || proposalKg == null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = "Mantener para S4:",
+                            style = Body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            color = WizardColors.text,
+                        )
+                        Text(
+                            text = "${listNumber(proposalKg ?: completed.weight)} kg",
+                            style = Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                            color = WizardColors.text,
+                            modifier = Modifier.testTag("apre-set4-result"),
+                        )
+                    }
+                    KpknPrimaryPill(
+                        text = "Continuar a S4 · ${listNumber(completed.weight)} kg",
+                        onClick = {
+                            viewModel.resolveCalibrationDecision(
+                                record.id,
+                                if (isHoldProposal) CalibrationStatus.APPLIED else CalibrationStatus.KEPT,
+                            )
+                            onContinue()
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().testTag("calibration-continue"),
+                    )
+                } else {
+                    val delta = proposalKg - completed.weight
+                    val sign = if (delta >= 0.0) "+" else ""
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = "S4 propuesta:",
+                            style = Body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            color = if (delta > 0.0) Color(0xFF5CE1B8) else WizardColors.text,
+                        )
+                        Text(
+                            text = "${listNumber(proposalKg)} kg",
+                            style = Body.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                            color = if (delta > 0.0) Color(0xFF5CE1B8) else WizardColors.text,
+                            modifier = Modifier.testTag("apre-set4-result"),
+                        )
+                        Text(
+                            text = "($sign${listNumber(delta)} kg)",
+                            style = Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                            color = if (delta > 0.0) Color(0xFF5CE1B8) else WizardColors.textMuted,
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KpknSecondaryPill(
+                            text = "Mantener ${listNumber(completed.weight)} kg",
+                            onClick = {
+                                viewModel.resolveCalibrationDecision(record.id, CalibrationStatus.KEPT)
+                                onContinue()
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f).testTag("calibration-keep"),
+                        )
+                        KpknPrimaryPill(
+                            text = "Aplicar ${listNumber(proposalKg)} kg",
+                            onClick = {
+                                viewModel.resolveCalibrationDecision(record.id, CalibrationStatus.APPLIED)
+                                onContinue()
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f).testTag("calibration-apply"),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "${listNumber(resolvedWeightKg)} kg",
+                        style = Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold),
+                        color = WizardColors.text,
+                        modifier = Modifier.testTag("apre-set4-result"),
+                    )
+                    Text(
+                        text = resolutionText,
+                        style = Body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+                        color = WizardColors.textMuted,
+                        modifier = Modifier.testTag("calibration-resolution"),
+                    )
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (record.status == CalibrationStatus.APPLIED) {
+                        KpknSecondaryPill(
+                            text = "Revertir",
+                            onClick = { viewModel.resolveCalibrationDecision(record.id, CalibrationStatus.REVERTED) },
+                            enabled = !busy,
+                            modifier = Modifier.weight(1f).testTag("calibration-revert"),
+                        )
+                    }
+                    KpknPrimaryPill(
+                        text = "Continuar a S4",
+                        onClick = onContinue,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).testTag("calibration-continue"),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1229,15 +1551,23 @@ private fun ExerciseListHeader(
             )
             Text(summary, Modifier.padding(top = 3.dp), style = Body.copy(fontSize = 12.sp), color = WizardColors.textFaint, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
-            Text(
-                "Etiqueta · $tagLabel  ⌄",
-                Modifier.padding(top = 3.dp).clickable(role = Role.Button, onClick = onOpenTags)
+            Box(
+                Modifier.padding(top = 2.dp)
+                    .heightIn(min = 36.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(role = Role.Button, onClick = onOpenTags)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
                     .testTag("live-list-active-tag-${exercise.id}"),
-                style = Body.copy(fontSize = 11.sp),
-                color = WizardColors.textMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    "Etiqueta · $tagLabel  ⌄",
+                    style = Body.copy(fontSize = 11.sp),
+                    color = WizardColors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (done) {
             Box(Modifier.size(22.dp).clip(RoundedCornerShape(11.dp)).background(Color(0x1FFFFFFF)), contentAlignment = Alignment.Center) {
@@ -1400,6 +1730,7 @@ private fun SetListRow(
     onEffort: () -> Unit = onOpen,
     supersetColumns: Boolean = false,
     draft: WorkoutSetDraft? = null,
+    resolvedDisplayedLoadKg: Double? = null,
     onEditWeight: () -> Unit = {},
     onEditValue: () -> Unit = {},
 ) {
@@ -1433,18 +1764,37 @@ private fun SetListRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(row.label, Modifier.width(indexWidth), style = Body.copy(fontSize = 12.sp), color = WizardColors.textFaint, textAlign = TextAlign.Center)
+        val laggingMatch = row.side != null &&
+            uiState.unilateralImbalance?.exerciseId == row.exercise.id &&
+            uiState.unilateralImbalance.laggingSide.sideKey == row.side
+        Row(
+            modifier = Modifier.width(indexWidth),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(row.label, style = Body.copy(fontSize = 12.sp), color = WizardColors.textFaint, textAlign = TextAlign.Center)
+            if (laggingMatch) {
+                Spacer(Modifier.width(2.dp))
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = uiState.unilateralImbalance?.sideSymbolTooltip,
+                    tint = Color(0xFFF49A6E),
+                    modifier = Modifier.size(10.dp).testTag("live-list-imbalance-badge-${row.key}"),
+                )
+            }
+        }
         Text(apreLabel ?: rowType(row.planned), Modifier.weight(1f), style = Body.copy(fontSize = 12.sp),
             color = if (active) WizardColors.text else WizardColors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         // La cifra siempre con su unidad («100 kg × 8») y coma decimal; la columna crece o se divide en 2 líneas si hay muchos dígitos.
         BoxWithConstraints(Modifier.widthIn(min = valueWidth, max = 180.dp)) {
             val density = LocalDensity.current
+            val activeTagId = uiState.activeTagsByExercise[row.exercise.id]?.firstOrNull()
             val effectiveRowLoadMode = row.completed?.loadMode
                 ?: draft?.loadMode
                 ?: resolvePersistedLoadModeForSet(
                     exerciseId = row.exercise.id,
                     setIdx = row.setIndex,
-                    tagId = uiState.exerciseTags[row.exercise.id],
+                    tagId = activeTagId ?: uiState.exerciseTags[row.exercise.id],
                     persistedLoadModeBySet = uiState.persistedLoadModeBySet,
                     persistedLoadModeByExercise = uiState.persistedLoadModeByExercise,
                 )
@@ -1452,12 +1802,19 @@ private fun SetListRow(
                 ?: inferDefaultLoadModeFromCatalog(row.exercise)
             val isBodyweight = effectiveRowLoadMode == com.example.kpkn.data.models.LoadModeV2.BODYWEIGHT &&
                 (row.completed?.weight ?: 0.0) <= 0.0 && (draft?.weightText?.toDoubleOrNull() ?: 0.0) <= 0.0
+            val displayedRow = liveListDisplayedRow(row, uiState)
+            val resolvedDisplayLoad = if (row.completed == null && !isBodyweight) {
+                resolvedDisplayedLoadKg
+            } else null
             val shownLoad = if (isBodyweight) {
                 "Peso corporal"
             } else if (row.completed == null) draft?.takeIf { it.weightManuallyFixed == true }?.weightText?.takeIf { it.isNotBlank() }
-                ?: liveListDisplayedRow(row, uiState).planned.weight?.takeIf { it > 0.0 }?.let(::listNumber)
+                ?: displayedRow.takeIf { it.planned !== row.planned }?.planned?.weight?.takeIf { it > 0.0 }?.let(::listNumber)
+                ?: resolvedDisplayLoad?.takeIf { it > 0.0 }?.let(::listNumber)
                 ?: draft?.weightText?.takeIf { it.isNotBlank() }
-                ?: row.planned.weight?.takeIf { it > 0.0 }?.let(::listNumber) else row.completed.weight.takeIf { it > 0.0 }?.let(::listNumber)
+                ?: null
+            else (com.example.kpkn.domain.workout.CompletedSetLoadSemantics.externalLoadKg(row.completed) ?: row.completed.weight)
+                ?.takeIf { it > 0.0 }?.let(::listNumber)
             val quantity = listRowQuantity(row)
             val shownQuantity = if (row.completed == null) draft?.valueText?.takeIf { it.isNotBlank() } ?: quantity.first else quantity.first
             val shownUnit = quantity.second
@@ -1590,10 +1947,31 @@ private fun InlineSetEditor(
     }
     // La escala puede cambiarse entre RIR y RPE en «Esfuerzo realizado».
     val effectivePlannedRom = row.planned.plannedRom ?: row.exercise.plannedRom
+    val defaultRomTarget = effectivePlannedRom
+        ?: com.example.kpkn.domain.workout.RomTargetCatalog.defaultForMode(com.example.kpkn.data.models.RomScaleMode.PERCENT)
     val defaultPlannedRomPercent = effectivePlannedRom?.let {
         com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(it).coerceIn(10, 100)
     } ?: 100
-    var mode by rememberSaveable(row.key) { mutableStateOf(savedDraft?.effortMode ?: row.completed?.actualIntensityMode?.takeIf { it == IntensityMode.RPE || it == IntensityMode.RIR } ?: if (row.completed?.rpe != null) IntensityMode.RPE else if (row.completed?.rir != null) IntensityMode.RIR else effortModeOf(row.planned)) }
+    val settings by viewModel.settings.collectAsState()
+    val preferredEffortMode = resolvePreferredEffortMode(
+        set = row.planned,
+        exerciseOverride = uiState.exerciseEffortMetricOverrides[row.exercise.id],
+        settingsMetric = settings.intensityMetric,
+    )
+    var mode by rememberSaveable(row.key) {
+        mutableStateOf(
+            savedDraft?.effortMode?.takeIf { it == IntensityMode.RPE || it == IntensityMode.RIR }
+                ?: row.completed?.actualIntensityMode?.takeIf { it == IntensityMode.RPE || it == IntensityMode.RIR }
+                ?: if (row.completed?.rpe != null) IntensityMode.RPE
+                else if (row.completed?.rir != null) IntensityMode.RIR
+                else preferredEffortMode,
+        )
+    }
+    LaunchedEffect(row.planned, preferredEffortMode) {
+        if (row.completed == null && savedDraft?.effortMode !in setOf(IntensityMode.RPE, IntensityMode.RIR)) {
+            mode = preferredEffortMode
+        }
+    }
     val inlineFallbackWeight = remember(row.key, uiState.completedSets, uiState.loadSuggestions) {
         uiState.loadSuggestions[row.key]?.suggestedWeight?.takeIf { it > 0.0 }?.let(::listNumber)
             ?: uiState.completedSets.entries.mapNotNull { (k, completed) ->
@@ -1612,6 +1990,30 @@ private fun InlineSetEditor(
         )
     }
     var valueText by rememberSaveable(row.key) { mutableStateOf(savedDraft?.valueText ?: initialValue(row)) }
+    LaunchedEffect(savedDraft?.weightText, savedDraft?.valueText) {
+        if (row.completed != null) return@LaunchedEffect
+        val nextW = savedDraft?.weightText
+        if (nextW != null && nextW != weightText) {
+            weightText = nextW
+        }
+        val nextV = savedDraft?.valueText
+        if (nextV != null && nextV != valueText) {
+            valueText = nextV
+        }
+    }
+    var seenPlannedValue by remember(row.key) { mutableStateOf(initialValue(row)) }
+    LaunchedEffect(row.planned) {
+        if (row.completed != null) return@LaunchedEffect
+        val nextValue = initialValue(row)
+        if (nextValue != seenPlannedValue && (valueText == seenPlannedValue || valueText.isBlank())) {
+            valueText = nextValue
+        }
+        seenPlannedValue = nextValue
+        if (savedDraft?.weightManuallyFixed != true) {
+            val nextWeight = initialWeight(row).ifBlank { inlineFallbackWeight }
+            if (nextWeight.isNotBlank()) weightText = nextWeight
+        }
+    }
     var effort by rememberSaveable(row.key) {
         mutableStateOf(savedDraft?.intensityText?.let(::parseDecimal) ?: initialEffortValue(row, mode))
     }
@@ -1623,7 +2025,7 @@ private fun InlineSetEditor(
         mutableStateOf(savedDraft?.rom ?: row.completed?.rom ?: (if (row.exercise.trackRom) defaultPlannedRomPercent else null))
     }
     var recordedRomTarget by remember(row.key) {
-        mutableStateOf(savedDraft?.recordedRomTarget ?: row.completed?.recordedRomTarget ?: (if (row.exercise.trackRom) effectivePlannedRom else null))
+        mutableStateOf(savedDraft?.recordedRomTarget ?: row.completed?.recordedRomTarget ?: (if (row.exercise.trackRom) defaultRomTarget else null))
     }
     var note by rememberSaveable(row.key) { mutableStateOf(savedDraft?.notes ?: row.completed?.notes.orEmpty()) }
     // El ROM sigue a `Exercise.trackRom` (la única verdad): si el editor, la tarjeta o la hoja de otra serie lo cambian, esta fila también.
@@ -1633,7 +2035,7 @@ private fun InlineSetEditor(
         if (on != seenTracksRom) {
             seenTracksRom = on
             rom = if (on) rom ?: defaultPlannedRomPercent else if (row.completed?.rom != null) rom else null
-            recordedRomTarget = if (on) recordedRomTarget ?: effectivePlannedRom else if (row.completed?.recordedRomTarget != null) recordedRomTarget else null
+            recordedRomTarget = if (on) recordedRomTarget ?: defaultRomTarget else if (row.completed?.recordedRomTarget != null) recordedRomTarget else null
         }
     }
     var saveRomToProgram by remember(row.exercise.id) { mutableStateOf(false) }
@@ -1671,7 +2073,7 @@ private fun InlineSetEditor(
         viewModel.uiState.value.activeTagsByExercise[row.exercise.id].orEmpty() ==
             uiState.activeTagsByExercise[row.exercise.id].orEmpty()
 
-    fun persist() {
+    fun persist(weightModified: Boolean = false) {
         if (!hasCurrentTags()) return
         val base = viewModel.getSetDraft(row.exercise.id, row.setIndex, row.side) ?: WorkoutSetDraft()
         viewModel.updateSetDraftFromExercise(
@@ -1680,7 +2082,7 @@ private fun InlineSetEditor(
                 weightText = weightText,
                 valueText = valueText,
                 intensityText = effort?.let(::formatDecimal),
-                effortMode = mode,
+                effortMode = sanitizeEffortMode(mode, preferredEffortMode),
                 inlineDropSets = drops,
                 inlineRestPauses = pauses,
                 inlineTechniqueEditor = techniqueEditor,
@@ -1693,6 +2095,7 @@ private fun InlineSetEditor(
                 timedSetAccumulatedMs = timedClock.accumulatedMs,
                 timedSetStartedAtElapsedMs = timedClock.startedAtMs,
                 timedSetBootCount = bootCount,
+                weightManuallyFixed = if (weightModified) true else base.weightManuallyFixed,
                 isDirty = true,
             ),
         )
@@ -1752,7 +2155,7 @@ private fun InlineSetEditor(
     fun stepWeight(delta: Double) {
         val current = parseDecimal(weightText) ?: (row.planned.weight ?: 0.0)
         weightText = listNumber((current + delta).coerceAtLeast(0.0))
-        persist()
+        persist(weightModified = true)
     }
 
     fun record() {
@@ -1772,7 +2175,8 @@ private fun InlineSetEditor(
             return
         }
         val performed = weightOrPlanned(row, weightText)
-        val performedEffort = if (failure) (if (mode == IntensityMode.RPE) 10.0 else 0.0) else effort
+        val normalizedMode = sanitizeEffortMode(mode, preferredEffortMode)
+        val performedEffort = if (failure) (if (normalizedMode == IntensityMode.RPE) 10.0 else 0.0) else effort
         busy = true
         error = null
         viewModel.launchWorkoutCommand {
@@ -1786,7 +2190,7 @@ private fun InlineSetEditor(
                     value = value,
                     intensity = performedEffort,
                     advanced = SetAdvancedFeedback(
-                        rir = performedEffort?.toInt()?.takeIf { mode == IntensityMode.RIR },
+                        rir = performedEffort?.toInt()?.takeIf { normalizedMode == IntensityMode.RIR && !failure },
                         reachedFailure = failure,
                         isFailedSet = failedSet,
                         failureReason = row.completed?.failureReason,
@@ -1795,7 +2199,7 @@ private fun InlineSetEditor(
                         superSetWithExerciseId = row.completed?.superSetWithExerciseId,
                         dropSets = drops,
                         restPauses = pauses,
-                        actualIntensityMode = if (failure) IntensityMode.FAILURE else mode,
+                        actualIntensityMode = if (failure) IntensityMode.FAILURE else normalizedMode,
                         actualIntensityValue = performedEffort,
                         intensityAdjusted = true,
                         partialReps = partials.takeIf { it > 0 },
@@ -1808,7 +2212,8 @@ private fun InlineSetEditor(
                     unitMode = unit,
                     bodyWeight = viewModel.currentBodyWeight(),
                     side = row.side,
-                    tagId = uiState.exerciseTags[row.exercise.id],
+                    tagId = uiState.activeTagsByExercise[row.exercise.id]?.firstOrNull()
+                        ?: uiState.exerciseTags[row.exercise.id],
                     setupId = row.planned.setupId,
                     machineBrand = row.planned.machineBrand,
                     setIdxOverride = row.setIndex,
@@ -1842,9 +2247,38 @@ private fun InlineSetEditor(
         }
         if (openPanel != null) onPanelConsumed()
     }
-    val history = remember(row.key, uiState.exerciseTags[row.exercise.id]) {
-        viewModel.getGhostForSet(row.exercise.id, row.setIndex, row.exercise.exerciseDbId ?: row.exercise.exerciseId,
-            uiState.exerciseTags[row.exercise.id])
+    val activeTagId = uiState.activeTagsByExercise[row.exercise.id]?.firstOrNull()
+    val history = remember(
+        row.key,
+        row.side,
+        uiState.exerciseTags[row.exercise.id],
+        activeTagId,
+        uiState.userCreatedTags,
+        uiState.completedSets,
+    ) {
+        viewModel.getGhostForSet(
+            exerciseId = row.exercise.id,
+            setIdx = row.setIndex,
+            exerciseDbId = row.exercise.exerciseDbId ?: row.exercise.exerciseId,
+            activeTag = uiState.exerciseTags[row.exercise.id],
+            side = row.side,
+            activeTagId = activeTagId,
+        )
+    }
+    val thisSessionPrev = remember(
+        row.key,
+        uiState.completedSets,
+        uiState.exerciseTags[row.exercise.id],
+        uiState.activeTagsByExercise[row.exercise.id],
+    ) {
+        resolveThisSessionPreviousSet(
+            completedSets = uiState.completedSets,
+            exerciseId = row.exercise.id,
+            activeSetIndex = row.setIndex,
+            cardSide = row.side,
+            activeTagToken = uiState.exerciseTags[row.exercise.id],
+            activeTagId = uiState.activeTagsByExercise[row.exercise.id]?.firstOrNull(),
+        )
     }
 
     val status = error ?: when {
@@ -1892,6 +2326,7 @@ private fun InlineSetEditor(
                     initialDropEnabled = drops.isNotEmpty(),
                     initialRestPauseEnabled = pauses.isNotEmpty(),
                     setNumber = row.setIndex + 1,
+                    loadStepKg = resolveExerciseLoadIncrementKg(row.exercise, settings, row.planned),
                     loadMode = activeLoadMode,
                 )
             }
@@ -1991,18 +2426,21 @@ private fun InlineSetEditor(
                 }
             }
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val settings by viewModel.settings.collectAsState()
                 val fontScale = LocalDensity.current.fontScale
-                val split = maxWidth < 340.dp || fontScale >= 1.35f
+                val split = maxWidth < 245.dp || fontScale >= 1.35f
                 val qtyLabel = if (unit == UnitModeV2.REPS) "REPS" else unitLabel(unit).uppercase()
                 val loadStepKey = exerciseLoadIncrementKey(row.exercise)
-                val exerciseLoadStep = calibrationIncrement(
+                val exerciseLoadStep = resolveExerciseLoadIncrementKg(
                     exercise = row.exercise,
+                    settings = settings,
                     set = row.planned,
-                    inventory = settings.resolvedEquipmentInventory(),
-                    customIncrementsKg = settings.exerciseLoadIncrementsKg,
-                    defaultStepKg = com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(settings),
                 )
+                val histPrevWeight = history?.let {
+                    com.example.kpkn.domain.workout.CompletedSetLoadSemantics.externalLoadKg(it) ?: it.weight
+                }?.takeIf { it > 0.0 }
+                val histPrevQty = history?.let {
+                    completedLiveQuantity(it, unit)?.toLiveNumberString()
+                }?.takeIf { it.isNotBlank() }
                 val editorFields = listOf(
                     WorkoutKeyboardField(
                         label = "KG",
@@ -2011,7 +2449,7 @@ private fun InlineSetEditor(
                         allowDecimal = true,
                         stepDelta = exerciseLoadStep,
                         kind = LiveInputFieldKind.WEIGHT,
-                        previousValue = row.planned.weight?.takeIf { it > 0.0 }?.let(::listNumber),
+                        previousValue = histPrevWeight?.let(::listNumber),
                     ),
                     WorkoutKeyboardField(
                         label = qtyLabel,
@@ -2024,12 +2462,22 @@ private fun InlineSetEditor(
                             UnitModeV2.REPS -> LiveInputFieldKind.REPS
                             else -> LiveInputFieldKind.QUANTITY
                         },
-                        previousValue = listRowQuantity(row).first.takeIf { it != "—" && it.isNotBlank() },
+                        previousValue = histPrevQty,
                     ),
                 )
                 val applyEditorFields: (List<String>) -> Unit = { values ->
-                    weightText = values.getOrElse(0) { weightText }
-                    updateTimedValue(values.getOrElse(1) { valueText })
+                    val nextW = values.getOrElse(0) { weightText }
+                    val nextV = values.getOrElse(1) { valueText }
+                    val weightChanged = nextW != weightText
+                    weightText = nextW
+                    valueText = nextV
+                    if (unit == UnitModeV2.TIME && !timedClock.running) {
+                        parseLiveDurationSeconds(nextV)?.let { seconds ->
+                            timedClock = LiveSetClockState(accumulatedMs = seconds * 1_000L)
+                            timedNowMs = android.os.SystemClock.elapsedRealtime()
+                        }
+                    }
+                    persist(weightModified = weightChanged)
                 }
                 val onStepChange: (Double) -> Unit = { step ->
                     viewModel.setExerciseLoadIncrementKg(loadStepKey, step)
@@ -2074,7 +2522,7 @@ private fun InlineSetEditor(
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Row(verticalAlignment = Alignment.Bottom) {
-                                ListMetricField(weightText, { weightText = it; persist() }, metric.copy(fontSize = 28.sp, lineHeight = 34.sp),
+                                ListMetricField(weightText, { weightText = it; persist(weightModified = true) }, metric.copy(fontSize = 28.sp, lineHeight = 34.sp),
                                     Modifier.widthIn(min = 44.dp).width(IntrinsicSize.Max), "live-list-weight-${row.key}", "Carga en kg", !busy, placeholder = "—",
                                     fields = editorFields, activeContextIndex = 0, onApplyFields = applyEditorFields,
                                     allowCustomLoadStep = true, loadStepKg = exerciseLoadStep, onLoadStepKgChange = onStepChange,
@@ -2088,8 +2536,8 @@ private fun InlineSetEditor(
                                 MiniStep(KpknLineIcons.Plus, "Aumentar carga", !busy, "live-list-weight-plus-${row.key}") { stepWeight(exerciseLoadStep) }
                             }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.Bottom) {
-                            ListMetricField(valueText, ::updateTimedValue, metric.copy(fontSize = 24.sp, lineHeight = 30.sp, textAlign = TextAlign.End),
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.Bottom) {
+                            ListMetricField(valueText, ::updateTimedValue, metric.copy(fontSize = 24.sp, lineHeight = 30.sp, textAlign = TextAlign.Start),
                                 Modifier.widthIn(min = 44.dp).width(IntrinsicSize.Max), "live-list-value-${row.key}", "Cantidad realizada", !busy && !timedClockRunning,
                                 decimal = unit != UnitModeV2.REPS, allowColon = unit == UnitModeV2.TIME,
                                 fields = editorFields, activeContextIndex = 1, onApplyFields = applyEditorFields,
@@ -2104,7 +2552,7 @@ private fun InlineSetEditor(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         // La carga lleva más sitio que la cantidad: «102,5 kg» cabe sin que «kg» se parta en dos líneas.
                         Row(Modifier.weight(1.15f), verticalAlignment = Alignment.Bottom) {
-                            ListMetricField(weightText, { weightText = it; persist() }, metric.copy(fontSize = 28.sp, lineHeight = 34.sp),
+                            ListMetricField(weightText, { weightText = it; persist(weightModified = true) }, metric.copy(fontSize = 28.sp, lineHeight = 34.sp),
                                 Modifier.widthIn(min = 44.dp).width(IntrinsicSize.Max), "live-list-weight-${row.key}", "Carga en kg", !busy, placeholder = "—",
                                 fields = editorFields, activeContextIndex = 0, onApplyFields = applyEditorFields,
                                 allowCustomLoadStep = true, loadStepKg = exerciseLoadStep, onLoadStepKgChange = onStepChange,
@@ -2133,15 +2581,12 @@ private fun InlineSetEditor(
             }
             Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                // La referencia del prototipo: el historial anterior de esa serie, o «Sin historial».
+                // La referencia del prototipo: el historial anterior de esa serie, o el registrado en esta sesión, o «Sin historial».
                 Text(
                     history?.let { previous ->
-                        buildString {
-                            append("Anterior · ")
-                            if (previous.weight > 0.0) append("${listNumber(previous.weight)} kg × ")
-                            append(previous.reps)
-                            previous.rir?.let { append(" · RIR $it") } ?: previous.rpe?.let { append(" · RPE ${listNumber(it)}") }
-                        }
+                        formatPreviousSetReference("Anterior", previous, includeKgUnit = true)
+                    } ?: thisSessionPrev?.let { previous ->
+                        formatPreviousSetReference(previous.label, previous.set, includeKgUnit = true)
                     } ?: "Sin historial",
                     Modifier.weight(1f).testTag("live-list-reference-${row.key}"),
                     style = Body.copy(fontSize = 12.sp), color = WizardColors.textFaint,
@@ -2152,13 +2597,32 @@ private fun InlineSetEditor(
                     // (ROM y valor, deslizador de 10 a 100 % y «Detalle ›», con un punto si hay parciales o ayuda).
                     RomBand(
                         value = rom ?: 100,
-                        onValueChange = { rom = it; persist() },
+                        onValueChange = { next ->
+                            val clamped = next.coerceIn(10, 100)
+                            rom = clamped
+                            if ((recordedRomTarget ?: defaultRomTarget).mode == com.example.kpkn.data.models.RomScaleMode.PERCENT) {
+                                recordedRomTarget = com.example.kpkn.data.models.PlannedRomTarget(
+                                    mode = com.example.kpkn.data.models.RomScaleMode.PERCENT,
+                                    numericValue = clamped,
+                                )
+                            }
+                            persist()
+                        },
                         hasDetail = partials > 0 || assisted > 0,
                         onOpenDetail = { showDetail = true },
                         modifier = Modifier.weight(1.6f).padding(start = 8.dp),
-                        plannedRom = row.planned.plannedRom ?: row.exercise.plannedRom,
+                        plannedRom = effectivePlannedRom,
                         recordedRomTarget = recordedRomTarget,
-                        onRecordedRomTargetChange = { recordedRomTarget = it; persist() },
+                        onRecordedRomTargetChange = { nextTarget ->
+                            val previousMode = (recordedRomTarget ?: effectivePlannedRom)?.mode
+                                ?: com.example.kpkn.data.models.RomScaleMode.PERCENT
+                            recordedRomTarget = nextTarget
+                            rom = com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(nextTarget).coerceIn(10, 100)
+                            persist()
+                            if (nextTarget.mode != previousMode) {
+                                viewModel.setExerciseTrackRom(row.exercise.id, true, saveRomToProgram, plannedRom = nextTarget)
+                            }
+                        },
                     )
                 } else {
                     Text(
@@ -2277,12 +2741,22 @@ private fun InlineSetEditor(
             rom = rom,
             onRomToggle = { on ->
                 rom = if (on) (rom ?: defaultPlannedRomPercent) else null
-                recordedRomTarget = if (on) (recordedRomTarget ?: effectivePlannedRom) else null
+                recordedRomTarget = if (on) (recordedRomTarget ?: defaultRomTarget) else null
                 persist()
                 // Igual que en la tarjeta: el ejercicio registra ROM como si el editor lo dijera, para el resto de la sesión.
                 if (on != row.exercise.trackRom) viewModel.setExerciseTrackRom(row.exercise.id, on, saveRomToProgram)
             },
-            onRom = { rom = com.example.kpkn.domain.workout.LiveRom.fromTyped(it); persist() },
+            onRom = { next ->
+                val typed = com.example.kpkn.domain.workout.LiveRom.fromTyped(next)
+                rom = typed
+                if ((recordedRomTarget ?: defaultRomTarget).mode == com.example.kpkn.data.models.RomScaleMode.PERCENT) {
+                    recordedRomTarget = com.example.kpkn.data.models.PlannedRomTarget(
+                        mode = com.example.kpkn.data.models.RomScaleMode.PERCENT,
+                        numericValue = typed,
+                    )
+                }
+                persist()
+            },
             saveToProgram = saveRomToProgram,
             onSaveToProgramChange = { toProgram ->
                 saveRomToProgram = toProgram
@@ -2294,10 +2768,15 @@ private fun InlineSetEditor(
             showCompleteReps = unit == UnitModeV2.REPS,
             plannedRom = effectivePlannedRom,
             recordedRomTarget = recordedRomTarget,
-            onRecordedRomTargetChange = {
-                recordedRomTarget = it
-                rom = com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(it).coerceIn(10, 100)
+            onRecordedRomTargetChange = { nextTarget ->
+                val previousMode = (recordedRomTarget ?: effectivePlannedRom)?.mode
+                    ?: com.example.kpkn.data.models.RomScaleMode.PERCENT
+                recordedRomTarget = nextTarget
+                rom = com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(nextTarget).coerceIn(10, 100)
                 persist()
+                if (nextTarget.mode != previousMode) {
+                    viewModel.setExerciseTrackRom(row.exercise.id, true, saveRomToProgram, plannedRom = nextTarget)
+                }
             },
             availableSubTags = rowAvailableSubTags,
             activeSubTagIds = uiState.activeSubTagsBySetKey[rowSubTagSetKey].orEmpty(),
@@ -2314,7 +2793,10 @@ private fun InlineSetEditor(
         LiveSheet(title = "Esfuerzo realizado", onDismiss = { showScale = false }, tag = "live-list-effort-sheet") {
             LiveSheetSubtitle("El objetivo del plan es una referencia. Selecciona lo que hiciste.")
             LiveSheetSegmented(listOf(IntensityMode.RIR to "RIR", IntensityMode.RPE to "RPE"), mode, { picked ->
-                if (picked != mode) { mode = picked; effort = null; failure = false; persist() }
+                if (picked != mode) {
+                    mode = picked; effort = null; failure = false; persist()
+                    viewModel.setExerciseEffortMetricOverride(row.exercise.id, picked)
+                }
             })
             LiveSheetNumberGrid(values.map { it to listNumber(it) }, { !failure && effort == it }, { picked ->
                 failure = false; effort = picked; error = null; persist()
@@ -2489,7 +2971,7 @@ private fun listRowQuantity(row: ListSetRow): Pair<String, String?> {
         UnitModeV2.DISTANCE -> (set.plannedTargetV2?.takeIf { it > 0.0 }?.let(::listNumber) ?: "—") to "m"
         UnitModeV2.CUSTOM -> (set.plannedTargetV2?.takeIf { it > 0.0 }?.let(::listNumber) ?: "—") to row.exercise.customUnit?.takeIf { it.isNotBlank() }
         UnitModeV2.REPS -> (if (apre != null && apre.ordinal in 3..4) "${apre.xrmReps}+"
-            else set.targetReps?.toString() ?: set.plannedTargetV2?.let(::listNumber) ?: "—") to null
+            else set.effectiveRepRangeForSide(row.side)?.format() ?: set.plannedTargetV2?.let(::listNumber) ?: "—") to null
     }
 }
 
@@ -2531,7 +3013,7 @@ private fun initialValue(row: ListSetRow): String {
     return row.completed?.let { completedLiveQuantity(it, unit)?.toLiveNumberString() }
         ?: when (unit) {
             UnitModeV2.TIME -> row.planned.targetDuration?.toString() ?: row.planned.plannedTargetV2?.toLiveNumberString()
-            UnitModeV2.REPS -> row.planned.targetReps?.toString() ?: row.planned.plannedTargetV2?.toLiveNumberString()
+            UnitModeV2.REPS -> row.planned.effectiveTargetRepsForSide(row.side)?.toString() ?: row.planned.plannedTargetV2?.toLiveNumberString()
             else -> row.planned.plannedTargetV2?.toLiveNumberString()
         }.orEmpty()
 }
@@ -2539,11 +3021,11 @@ private fun initialValue(row: ListSetRow): String {
 private fun weightOrPlanned(row: ListSetRow, weightText: String): Double =
     parseDecimal(weightText) ?: row.planned.weight ?: 0.0
 
-private fun planSummary(set: ExerciseSet): String {
+private fun planSummary(set: ExerciseSet, side: String? = null): String {
     val value = when (set.unitModeV2) {
         UnitModeV2.TIME -> set.targetDuration?.let { "$it s" } ?: set.plannedTargetV2?.let { "${formatDecimal(it)} s" }
         UnitModeV2.DISTANCE -> set.plannedTargetV2?.let { "${formatDecimal(it)} m" } ?: set.targetDuration?.let { "$it s" }
-        else -> set.targetReps?.let { "$it reps" } ?: set.plannedTargetV2?.let(::formatDecimal)
+        else -> set.effectiveRepRangeForSide(side)?.let { "${it.format()} reps" } ?: set.plannedTargetV2?.let(::formatDecimal)
     }
     val effort = set.targetRIR?.let { " · RIR $it" } ?: set.targetRPE?.let { " · RPE ${formatDecimal(it)}" } ?: ""
     return when {

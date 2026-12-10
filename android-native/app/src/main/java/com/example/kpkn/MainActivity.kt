@@ -914,7 +914,7 @@ fun KPKNApp(
             MeasuredKpknBottomDock(
                 hazeState = hazeState,
                 onMeasuredHeightChanged = { bottomBarHeightPx = it },
-                modifier = Modifier.align(Alignment.BottomCenter).testTag("main_measured_bottom_dock"),
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(50f).testTag("main_measured_bottom_dock"),
             ) {
                 KpknBottomBar(
                     items = bottomBarItems,
@@ -922,10 +922,17 @@ fun KPKNApp(
                     onSelect = { route ->
                         when (route) {
                             KpknRoute.Home.route -> {
-                                navController.navigate(KpknRoute.Home.route) {
-                                    popUpTo(KpknRoute.Home.route) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
+                                val popped = navController.popBackStack(
+                                    route = KpknRoute.Home.route,
+                                    inclusive = false,
+                                    saveState = true,
+                                )
+                                if (!popped) {
+                                    navController.navigate(KpknRoute.Home.route) {
+                                        popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                        launchSingleTop = true
+                                        restoreState = true
+                                    }
                                 }
                             }
                             KpknRoute.Training.route -> {
@@ -1051,7 +1058,14 @@ private fun KPKNNavGraph(
     onHomeModalOverlayChange: HomeGlassOverlayChange = { _, _ -> },
     onHomeOnboardingOverlayChange: HomeGlassOverlayChange = { _, _ -> },
 ) {
-    NavHost(navController = navController, startDestination = KpknRoute.SetupEntry.route) {
+    NavHost(
+        navController = navController,
+        startDestination = KpknRoute.SetupEntry.route,
+        enterTransition = { fadeIn(tween(140)) },
+        exitTransition = { fadeOut(tween(110)) },
+        popEnterTransition = { fadeIn(tween(140)) },
+        popExitTransition = { fadeOut(tween(110)) },
+    ) {
         composable(KpknRoute.SetupEntry.route) {
             com.example.kpkn.screens.onboarding.SetupEntryScreen(
                 onStart = { mode, draftId ->
@@ -1141,7 +1155,11 @@ private fun KPKNNavGraph(
                         // Remediation 4: retired destination — no-op.
                         "training-metrics" -> Unit
                         "body-progress", "ffmi", "imc", "fat", "muscle" -> {
-                            navController.navigate(KpknRoute.BodyProgress.route) { launchSingleTop = true }
+                            navController.navigate(KpknRoute.BodyProgress.route) {
+                                popUpTo(KpknRoute.Home.route) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
                         }
                         "star-targets", "relative-strength", "history", "ipf-gl" -> {
                             val programId = primaryProgramId
@@ -1196,9 +1214,15 @@ private fun KPKNNavGraph(
                         }
                         "concepts", "wiki-concepts", "wiki-concept", "wiki-concept-detail", "wikilab/concepts" ->
                             navController.navigate(KpknRoute.Concepts.create())
-                        "nutrition" -> navController.navigate(KpknRoute.Nutrition.route)
+                        "nutrition" -> navController.navigate(KpknRoute.Nutrition.route) {
+                            popUpTo(KpknRoute.Home.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                         "settings/notifications", "settings/auge", "settings/general", "settings/nutrition", "settings/training", "settings/data", "settings/diagnostics" -> navController.navigate(KpknRoute.Settings.route)
-                        "learn", "cursos", "wiki-home", "wikilab", "wikilab/" -> navController.navigate(KpknRoute.Home.route)
+                        "learn", "cursos", "wiki-home", "wikilab", "wikilab/" -> {
+                            navController.popBackStack(KpknRoute.Home.route, inclusive = false, saveState = true)
+                        }
                         "powerlifter-corner" -> {
                             navController.navigate(KpknRoute.Profile.route)
                         }
@@ -1279,7 +1303,13 @@ private fun KPKNNavGraph(
                 onStartFlow = { id, mode, discipline ->
                     navController.navigate(KpknRoute.CompetitionFlow.create(id, mode, discipline)) { launchSingleTop = true }
                 },
-                onOpenBodyweight = { navController.navigate(KpknRoute.BodyProgress.route) { launchSingleTop = true } },
+                onOpenBodyweight = {
+                    navController.navigate(KpknRoute.BodyProgress.route) {
+                        popUpTo(KpknRoute.Home.route) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
             )
         }
         composable(KpknRoute.CompetitionDetail.route) { backStack ->
@@ -1294,7 +1324,13 @@ private fun KPKNNavGraph(
                     onStartFlow = { id, mode, discipline ->
                         navController.navigate(KpknRoute.CompetitionFlow.create(id, mode, discipline)) { launchSingleTop = true }
                     },
-                    onOpenBodyweight = { navController.navigate(KpknRoute.BodyProgress.route) { launchSingleTop = true } },
+                    onOpenBodyweight = {
+                        navController.navigate(KpknRoute.BodyProgress.route) {
+                            popUpTo(KpknRoute.Home.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    },
                 )
             } else {
                 var sharingId by remember { mutableStateOf<String?>(null) }
@@ -1687,10 +1723,12 @@ private fun KPKNNavGraph(
         }
         composable(KpknRoute.ProgramDetail.route) { backStack ->
             val id = backStack.arguments?.getString(KpknRoute.ProgramDetail.ARG_PROGRAM_ID) ?: ""
-            // Arreglos v1 (p-progress): la tarjeta «Tus últimas 4 semanas» de Progreso abre su página (antes, el panel de volumen).
             CompositionLocalProvider(
                 com.example.kpkn.screens.progress.LocalMuscleVolumePanelOpener provides { volumeProgramId ->
-                    navController.navigate(KpknRoute.ProgramFourWeeks.create(volumeProgramId ?: id)) { launchSingleTop = true }
+                    navController.navigate(KpknRoute.MuscleVolumePanel.create(volumeProgramId ?: id)) { launchSingleTop = true }
+                },
+                com.example.kpkn.screens.progress.LocalProgramFourWeeksOpener provides { fourWeeksProgramId ->
+                    navController.navigate(KpknRoute.ProgramFourWeeks.create(fourWeeksProgramId ?: id)) { launchSingleTop = true }
                 },
                 com.example.kpkn.screens.progress.LocalExerciseProgressOpener provides { exerciseId ->
                     navController.navigate(KpknRoute.ExerciseProgress.create(exerciseId = exerciseId, programId = id)) { launchSingleTop = true }

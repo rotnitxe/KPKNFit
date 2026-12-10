@@ -101,17 +101,41 @@ class ExerciseOptionsBarComposeTest {
     fun salirDeApreEsUnaAccionExplicitaQueConservaLasCuatroSeries() {
         var confirmed = false
         setEditorContent {
+            var selected by androidx.compose.runtime.remember { mutableStateOf<TrainingMode?>(null) }
             ExerciseModeSheetBody(
                 current = TrainingMode.REPS,
-                onSelect = {},
+                selected = selected,
+                onSelect = { selected = it },
                 onConfirm = { confirmed = true },
                 hasApreBlock = true,
                 onSelectApre = {},
             )
         }
+        rule.onNodeWithText("Vista previa: se conservan las cuatro series", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Listo").assertIsDisplayed()
+        rule.onNodeWithText("Reps").performClick()
         rule.onNodeWithText("Vista previa: se conservan las cuatro series", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Salir de APRE y conservar las cuatro series").assertIsDisplayed().performClick()
         assertTrue(confirmed)
+    }
+
+    @Test
+    fun modoApreSoloMarcaApreAlAbrirYDesmarcaAlElegirReps() {
+        setEditorContent {
+            var selected by androidx.compose.runtime.remember { mutableStateOf<TrainingMode?>(null) }
+            ExerciseModeSheetBody(
+                current = TrainingMode.REPS,
+                selected = selected,
+                onSelect = { selected = it },
+                hasApreBlock = true,
+                onSelectApre = {},
+            )
+        }
+        rule.onNodeWithContentDescription("APRE activo").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Reps").assertIsDisplayed()
+        rule.onNodeWithText("Reps").performClick()
+        rule.onNodeWithContentDescription("Reps, modo elegido").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Elegir el modo de series APRE").assertIsDisplayed()
     }
 
     @Test
@@ -149,6 +173,8 @@ class ExerciseOptionsBarComposeTest {
         rule.mainClock.advanceTimeBy(3_000)
         rule.waitForIdle()
         val preview = invalid.apreExitPreview().summary
+        rule.onNodeWithText(preview, substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Reps").performClick()
         rule.onNodeWithText(preview, substring = true).assertIsDisplayed()
         rule.onNodeWithText("Salir de APRE con esta previsualización").performClick()
         rule.mainClock.advanceTimeBy(3_000)

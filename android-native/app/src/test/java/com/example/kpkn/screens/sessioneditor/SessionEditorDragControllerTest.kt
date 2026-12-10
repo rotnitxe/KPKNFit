@@ -1300,4 +1300,110 @@ class SessionEditorDragControllerTest {
         controller.updateExerciseDrag(Offset(0f, 280f), session)
         assertEquals(4, controller.exerciseDropTargetIndex)
     }
+
+    @Test
+    fun freezeExerciseDropForSettle_ignoresSubsequentScrollAndRecomputeBeforeCommit() {
+        val controller = SessionEditorDragController()
+        val session = Session(
+            id = "s1",
+            name = "Test",
+            exercises = listOf(
+                Exercise(id = "e1", name = "A"),
+                Exercise(id = "e2", name = "B"),
+                Exercise(id = "e3", name = "C"),
+            ),
+        )
+        controller.looseContentBounds = Rect(0f, 0f, 300f, 300f)
+        controller.exerciseBounds["__loose__|e1"] = Rect(0f, 0f, 300f, 100f)
+        controller.exerciseBounds["__loose__|e2"] = Rect(0f, 100f, 300f, 200f)
+        controller.exerciseBounds["__loose__|e3"] = Rect(0f, 200f, 300f, 300f)
+
+        controller.beginExerciseDrag("__loose__", "e1", pointerStartWindow = Offset(50f, 50f), session = session)
+        // Pointer moves down to y=160 (above e3 midpoint 250, below e2 midpoint 150) -> targetIndex = 2 (after e2)
+        controller.updateExerciseDrag(Offset(0f, 110f), session)
+        assertEquals(2, controller.exerciseDropTargetIndex)
+
+        val frozen = controller.freezeExerciseDropForSettle()
+        assertEquals(2, frozen?.targetIndex)
+
+        // Simulate edge auto-scroll drifting 200px during settle before commit:
+        controller.applyScrollDelta(200f)
+        controller.recomputeExerciseDropTarget()
+
+        var committedIndex: Int? = null
+        val result = controller.commitFrozenExerciseDrag(session) { _, _, _, toIndex ->
+            committedIndex = toIndex
+        }
+        assertEquals(ExerciseDragEndResult.Moved, result)
+        assertEquals(2, committedIndex)
+        assertNull(controller.draggingExerciseId)
+    }
+
+    @Test
+    fun freezePartDropForSettle_commitsFrozenPartIndex() {
+        val controller = SessionEditorDragController()
+        val parts = listOf(
+            SessionPart(id = "p1", name = "A"),
+            SessionPart(id = "p2", name = "B"),
+            SessionPart(id = "p3", name = "C"),
+        )
+        controller.partBounds["p1"] = Rect(0f, 0f, 300f, 60f)
+        controller.partBounds["p2"] = Rect(0f, 100f, 300f, 160f)
+        controller.partBounds["p3"] = Rect(0f, 200f, 300f, 260f)
+
+        assertTrue(controller.beginPartDrag("p1", pointerStartWindow = Offset(50f, 30f), groupedParts = parts))
+        controller.updatePartDrag(110f, parts) // pointerY=140 -> after p2 (130), before p3 (230) -> targetIndex = 1
+        val frozen = controller.freezePartDropForSettle()
+        assertEquals(1, frozen?.targetIndex)
+
+        // Simulate auto-scroll shifting all headers upward before commit:
+        controller.applyScrollDelta(200f)
+        controller.recomputePartDropTarget()
+
+        var movedIndex: Int? = null
+        controller.commitFrozenPartDrag(parts) { _, toIndex ->
+            movedIndex = toIndex
+        }
+        assertEquals(1, movedIndex)
+        assertNull(controller.draggingPartId)
+    }
+
+    @Test
+    fun registerSupersetMemberBoundsDuringDrag_keepsIndividualRectInsteadOfBlockRect() {
+        val controller = SessionEditorDragController()
+        val session = Session(
+            id = "s1",
+            name = "T",
+            exercises = listOf(
+                Exercise(id = "m1", name = "M1", supersetGroupRef = "ss"),
+                Exercise(id = "m2", name = "M2", supersetGroupRef = "ss"),
+                Exercise(id = "solo", name = "Solo"),
+            ),
+            supersetGroups = listOf(SupersetGroup(id = "ss", exerciseOrder = listOf("m1", "m2"))),
+        )
+        controller.exerciseBounds["__loose__|m1"] = Rect(0f, 100f, 300f, 180f)
+        controller.exerciseBounds["__loose__|m2"] = Rect(0f, 180f, 300f, 260f)
+        controller.exerciseBounds["__loose__|solo"] = Rect(0f, 280f, 300f, 360f)
+
+        assertTrue(
+            controller.beginExerciseDrag(
+                partId = "__loose__",
+                exerciseId = "solo",
+                pointerStartWindow = Offset(20f, 320f),
+                session = session,
+                dragScope = ExerciseDragScope.INDIVIDUAL,
+            ),
+        )
+        // LayoutInfo reports the outer superset container via superset_block|...; individual m1 rect must stay intact.
+        controller.refreshVisibleGeometryDuringDrag(
+            mapOf(
+                "superset_block|__loose__|m1" to Rect(0f, 50f, 300f, 270f),
+                "__loose__|solo" to Rect(0f, 280f, 300f, 360f),
+            ),
+        )
+        assertEquals(Rect(0f, 100f, 300f, 180f), controller.frozenExerciseBounds["__loose__|m1"])
+
+        controller.registerSupersetMemberBoundsDuringDrag("__loose__|m1", Rect(0f, 104f, 300f, 184f))
+        assertEquals(Rect(0f, 104f, 300f, 184f), controller.frozenExerciseBounds["__loose__|m1"])
+    }
 }

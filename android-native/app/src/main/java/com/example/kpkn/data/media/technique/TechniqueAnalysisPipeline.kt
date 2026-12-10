@@ -35,6 +35,7 @@ import com.example.kpkn.domain.biomechanics.bar.BarTrackCodec
 import com.example.kpkn.domain.biomechanics.bar.PlateSeed
 import com.example.kpkn.domain.biomechanics.kinematics.BodyScaleEstimator
 import com.example.kpkn.domain.biomechanics.kinematics.FrameGeometry
+import com.example.kpkn.domain.biomechanics.kinematics.Vec2
 import com.example.kpkn.domain.biomechanics.metrics.AnalysisFlag
 import com.example.kpkn.domain.biomechanics.metrics.AnalysisTuning
 import com.example.kpkn.domain.biomechanics.metrics.CountConfidence
@@ -45,10 +46,14 @@ import com.example.kpkn.domain.biomechanics.pose.PoseLandmark
 import com.example.kpkn.domain.biomechanics.pose.PoseTrackCodec
 import com.example.kpkn.domain.biomechanics.pose.PoseTrackV2
 import com.example.kpkn.domain.biomechanics.profiles.AnalysisProfile
+import com.example.kpkn.domain.biomechanics.profiles.AnalysisProfileId
 import com.example.kpkn.domain.biomechanics.profiles.AnalysisProfileResolver
+import com.example.kpkn.domain.biomechanics.profiles.CountSignal
 import com.example.kpkn.domain.biomechanics.profiles.ExerciseRef
 import com.example.kpkn.domain.biomechanics.profiles.ProfileResolution
 import com.example.kpkn.domain.biomechanics.vision.LumaFrame
+import com.example.kpkn.domain.biomechanics.vision.MultiFramePlateConsensus
+import com.example.kpkn.domain.biomechanics.vision.ObjectRegionTracker
 import com.example.kpkn.domain.biomechanics.vision.PlateDetector
 import com.example.kpkn.domain.biomechanics.vision.PlateTracker
 import com.example.kpkn.domain.biomechanics.vision.PlateTrackerConfig
@@ -271,6 +276,7 @@ class TechniqueAnalysisPipeline internal constructor(
         private val video: File = request.videoFile
         private var lastPercent = -1
         private lateinit var profile: AnalysisProfile
+        private var captureMeta: CaptureMetadata = CaptureMetadata()
         private var pass: FullPass? = null
         private var plateRunOutcome: PlateOnlyOutcome? = null
         private var engineMs = 0L
@@ -327,18 +333,45 @@ class TechniqueAnalysisPipeline internal constructor(
         }
 
         suspend fun execute(): TechniqueAnalysisOutcome {
+            captureMeta = withContext(Dispatchers.IO) { CaptureMetadataFile.read(TechniqueSidecars.captureFile(video)) }
             val ref = withContext(Dispatchers.IO) { completeExercise() }
             completedExercise = ref
-            when (val resolution = AnalysisProfileResolver.resolve(ref)) {
+            val resolved = when (val resolution = AnalysisProfileResolver.resolve(ref)) {
                 is ProfileResolution.Unsupported -> return TechniqueAnalysisOutcome.Unsupported(resolution.reason)
                 is ProfileResolution.NeedsUserChoice -> return TechniqueAnalysisOutcome.NeedsProfile(resolution.guess)
-                is ProfileResolution.Supported -> profile = resolution.profile
+                is ProfileResolution.Supported -> resolution.profile
+            }
+            profile = if (!resolved.usesPlate && isObjectTapActive()) {
+                resolved.copy(
+                    usesPlate = true,
+                    plateSignal = resolved.plateSignal ?: defaultObjectCountSignal(resolved.id),
+                )
+            } else {
+                resolved
             }
             return when (request.mode) {
                 AnalysisMode.FULL -> full()
                 AnalysisMode.RECOMPUTE -> recompute()
                 AnalysisMode.PLATE_ONLY -> plateOnly()
             }
+        }
+
+        private fun isObjectTapActive(): Boolean =
+            captureMeta.tapTargetKind == TAP_KIND_OBJECT &&
+                captureMeta.tapTargetX?.isFinite() == true &&
+                captureMeta.tapTargetY?.isFinite() == true
+
+        private fun defaultObjectCountSignal(id: AnalysisProfileId): CountSignal = when (id) {
+            AnalysisProfileId.SQUAT,
+            AnalysisProfileId.LUNGE,
+            AnalysisProfileId.STEP_UP,
+            AnalysisProfileId.MACHINE_SQUAT,
+            AnalysisProfileId.BACK_EXTENSION,
+            AnalysisProfileId.BENCH,
+            AnalysisProfileId.DIP,
+            AnalysisProfileId.PUSH_UP,
+            AnalysisProfileId.TRICEPS_EXTENDED_REST -> CountSignal.PLATE_DROP
+            else -> CountSignal.PLATE_RISE
         }
 
         /** El ejercicio completo: el de la petición más lo que dan el medio y el catálogo. */
@@ -696,7 +729,13 @@ class TechniqueAnalysisPipeline internal constructor(
                 engineMs = engineMs,
                 plateWaitingCounts = session?.waitingCounts?.toMap().orEmpty(),
                 plateLastWaitingReason = session?.lastWaitingReason,
-                plateSeedState = session?.seed?.let { if (it.userConfirmed) "selected" else "provisional" } ?: "none",
+                plateSeedState = session?.seed?.let {
+                    when {
+                        it.userConfirmed -> "selected"
+                        it.autoVerified -> "auto_verified"
+                        else -> "provisional"
+                    }
+                } ?: "none",
                 plateTrackingFrames = session?.trackingFrames ?: 0,
                 plateTrackingDeferred = session?.stage == PlateSession.Stage.PROPOSED,
             )
@@ -734,6 +773,37 @@ class TechniqueAnalysisPipeline internal constructor(
             resume: AnalysisCheckpoint?,
             private val partFile: File,
         ) {
+            private val athleteAnchor: Vec2? = if (
+                meta.tapTargetKind == TAP_KIND_ATHLETE &&
+                meta.tapTargetX?.isFinite() == true &&
+                meta.tapTargetY?.isFinite() == true
+            ) {
+                Vec2(
+                    meta.tapTargetX.coerceIn(0f, 1f).toDouble() * (out.width.toDouble() / out.height.toDouble()),
+                    meta.tapTargetY.coerceIn(0f, 1f).toDouble(),
+                )
+            } else null
+
+            private val tapAnchor: TapAnchor? = when {
+                meta.tapTargetKind == TAP_KIND_OBJECT &&
+                    meta.tapTargetX?.isFinite() == true &&
+                    meta.tapTargetY?.isFinite() == true -> TapAnchor(
+                    isObject = true,
+                    xNorm = meta.tapTargetX.coerceIn(0f, 1f),
+                    yNorm = meta.tapTargetY.coerceIn(0f, 1f),
+                    radiusNorm = meta.tapTargetRadiusNorm,
+                )
+                meta.tapTargetKind == TAP_KIND_PLATE &&
+                    meta.tapTargetX?.isFinite() == true &&
+                    meta.tapTargetY?.isFinite() == true -> TapAnchor(
+                    isObject = false,
+                    xNorm = meta.tapTargetX.coerceIn(0f, 1f),
+                    yNorm = meta.tapTargetY.coerceIn(0f, 1f),
+                    radiusNorm = meta.tapTargetRadiusNorm,
+                )
+                else -> null
+            }
+
             private val assembler = PoseTrackAssembler(
                 mediaId = request.mediaId,
                 frameWidth = out.width,
@@ -745,6 +815,7 @@ class TechniqueAnalysisPipeline internal constructor(
                 gravityRollDeg = meta.gravityRollDeg,
                 gravityPitchDeg = meta.gravityPitchDeg,
                 fallbackFps = clock.realFps,
+                initialAthleteAnchor = athleteAnchor,
             )
             private val wrists = WristSet()
             private val indexBase: Int = resume?.header?.nextIndex ?: 0
@@ -778,7 +849,7 @@ class TechniqueAnalysisPipeline internal constructor(
             val plate: PlateSession? = if (profile.usesPlate) {
                 PlateSession(
                     out.width, out.height, clock.realFps, tuning, request.plateDiameterMm ?: DEFAULT_PLATE_MM, userHeightM(),
-                    request.plateSeed?.copy(userConfirmed = true), AthleteViewImpl(),
+                    request.plateSeed?.copy(userConfirmed = true), AthleteViewImpl(), tapAnchor,
                 )
             } else {
                 null
@@ -995,6 +1066,22 @@ class TechniqueAnalysisPipeline internal constructor(
                     return any
                 }
 
+                override fun shouldersPx(out: FloatArray): Boolean {
+                    val frame = assembler.build(estimator.engine).frames.lastOrNull() ?: return false
+                    if (!frame.hasPose) return false
+                    var any = false
+                    val sides = arrayOf(PoseLandmark.LEFT_SHOULDER, PoseLandmark.RIGHT_SHOULDER)
+                    for (k in sides.indices) {
+                        val landmark = sides[k]
+                        val visible = frame.vis(landmark) >= SHOULDER_MIN_VISIBILITY &&
+                            !frame.x(landmark).isNaN() && !frame.y(landmark).isNaN()
+                        out[k * 2] = if (visible) frame.x(landmark) * this@FullPass.out.width else Float.NaN
+                        out[k * 2 + 1] = if (visible) frame.y(landmark) * this@FullPass.out.height else Float.NaN
+                        if (visible) any = true
+                    }
+                    return any
+                }
+
                 override fun bodyHeightPx(): Double {
                     val frames = assembler.build(estimator.engine).frames
                     if (frames.size < MIN_SCALE_FRAMES) return Double.NaN
@@ -1068,6 +1155,10 @@ class TechniqueAnalysisPipeline internal constructor(
         /** Fotogramas de pose recientes con los que se mide la altura del cuerpo para el radio previo del disco, y los mínimos. */
         private const val RECENT_POSE_FRAMES = 90
         private const val MIN_SCALE_FRAMES = 3
+        private const val SHOULDER_MIN_VISIBILITY = 0.30f
+        private const val TAP_KIND_ATHLETE = "athlete"
+        private const val TAP_KIND_OBJECT = "object"
+        private const val TAP_KIND_PLATE = "plate"
 
         private const val MICROS_PER_MS = 1000L
         private const val NANOS_PER_MS = 1_000_000L
@@ -1181,6 +1272,9 @@ private suspend fun pumpFrames(
 private interface AthleteView {
     /** Muñecas del último fotograma con pose en píxeles: [izquierda x, y, derecha x, y], NaN la que no se ve. `false` si no se ve ninguna. */
     fun wristsPx(out: FloatArray): Boolean
+
+    /** Hombros del último fotograma con pose en píxeles cuando las muñecas quedan ocultas. */
+    fun shouldersPx(out: FloatArray): Boolean = false
 
     /** Altura del cuerpo en píxeles según los últimos fotogramas, o NaN si aún no se puede medir. */
     fun bodyHeightPx(): Double
@@ -1392,6 +1486,13 @@ private class LumaRing(private val capacity: Int, private val frameBytes: Int) {
  * (r_b = 0,5·D·S/H, §8 punto 3) y la mejor propuesta con cobertura suficiente es la semilla. Al fijar la semilla se sigue hacia atrás
  * con otro rastreador sobre el búfer. Cualquier fallo del disco lo da por perdido ([Stage.GAVE_UP]) sin tirar el análisis.
  */
+private data class TapAnchor(
+    val isObject: Boolean,
+    val xNorm: Float,
+    val yNorm: Float,
+    val radiusNorm: Float? = null,
+)
+
 private class PlateSession(
     private val width: Int,
     private val height: Int,
@@ -1401,6 +1502,7 @@ private class PlateSession(
     private val userHeightM: Double,
     private val confirmedSeed: PlateSeed?,
     private val athlete: AthleteView?,
+    private val tapAnchor: TapAnchor? = null,
 ) {
     enum class Stage { PENDING, TRACKING, GAVE_UP, PROPOSED }
 
@@ -1445,8 +1547,12 @@ private class PlateSession(
     private val ring = LumaRing(ringCapacity(), width * height)
     private val history = WristHistory()
     private val athleteWrists = FloatArray(4)
+    private val athleteShoulders = FloatArray(4)
     private val scratch = WristSet()
+    private val consensus = MultiFramePlateConsensus(requiredMatches = CONSENSUS_FRAMES)
+    private var consensusCount = 0
     private var tracker: PlateTracker? = null
+    private var objectTracker: ObjectRegionTracker? = null
     private var trackingContinuity = PlateTrackingContinuity.UNKNOWN
     private var continuityBreakUs: Long? = null
 
@@ -1495,6 +1601,8 @@ private class PlateSession(
                 return
             }
             if (newPose) waitFor("awaiting_seed")
+        } else if (tapAnchor != null) {
+            if (activateFromTapAnchor(tapAnchor, luma, tUs, wrists)) return
         } else {
             if (newPose && tryAcquire(luma, tUs, wrists)) return
             if (tUs - first >= tuning.acquireDeadlineUs || attempts >= tuning.maxAttempts) {
@@ -1505,29 +1613,97 @@ private class PlateSession(
         ring.push(luma, tUs, wrists)
     }
 
-    /** Un intento de adquisición si las muñecas llevan quietas la ventana; `true` si conservó la primera propuesta (sin seguirla aún). */
+    private fun activateFromTapAnchor(anchor: TapAnchor, luma: ByteArray, tUs: Long, wrists: WristSet): Boolean {
+        val px = anchor.xNorm.coerceIn(0f, 1f) * width
+        val py = anchor.yNorm.coerceIn(0f, 1f) * height
+        if (anchor.isObject) {
+            val radiusPx = ((anchor.radiusNorm ?: DEFAULT_OBJECT_RADIUS_NORM) * min(width, height))
+                .coerceIn(MIN_OBJECT_RADIUS_PX, min(width, height) * MAX_OBJECT_RADIUS_FRAC)
+            val objectSeed = PlateSeed(tUs, px, py, radiusPx, userConfirmed = false, autoVerified = true)
+            activateObject(objectSeed, luma, tUs, wrists)
+            return true
+        }
+        val body = athlete?.bodyHeightPx() ?: Double.NaN
+        val expected = if (body > 0.0 && body.isFinite()) {
+            (0.5 * (diameterMm / MM_PER_M) * body / userHeightM).toFloat()
+        } else {
+            ((anchor.radiusNorm ?: DEFAULT_PLATE_RADIUS_NORM) * min(width, height))
+                .coerceIn(MIN_OBJECT_RADIUS_PX, width * MAX_PLATE_RADIUS_FRAC)
+        }
+        val best = PlateDetector.proposeNearAnchors(
+            LumaFrame(width, height, luma),
+            listOf(px to py),
+            expected,
+            CANDIDATES,
+        ).firstOrNull { it.coverage >= TAP_MIN_COVERAGE }
+        val chosen = if (best != null) {
+            PlateSeed(tUs, best.cx, best.cy, best.r, userConfirmed = false, autoVerified = true)
+        } else {
+            PlateSeed(tUs, px, py, expected, userConfirmed = false, autoVerified = true)
+        }
+        activate(chosen, luma, tUs, wrists)
+        return true
+    }
+
+    /** Intento de adquisición automática con consenso multi-fotograma (3 coincidencias) y respaldo por oclusión/movimiento. */
     private fun tryAcquire(luma: ByteArray, tUs: Long, wrists: WristSet): Boolean {
         val view = athlete ?: return waitFor("no_athlete")
-        if (!view.wristsPx(athleteWrists)) {
-            history.pushMissing(tUs)
-            return waitFor("no_wrist")
-        }
-        history.push(tUs, athleteWrists)
+        val first = firstTUs ?: tUs
+        val hasWrists = view.wristsPx(athleteWrists)
+        if (!hasWrists) history.pushMissing(tUs) else history.push(tUs, athleteWrists)
+
+        val cooldown = if (consensusCount > 0) CONSENSUS_STEP_US else tuning.attemptCooldownUs
         val last = lastAttemptTUs
-        if (last != null && tUs - last < tuning.attemptCooldownUs) return waitFor("cooldown")
-        if (!history.isStill(tUs, tuning.stillWindowUs, (tuning.stillMaxFh * height).toFloat())) return waitFor("no_still")
+        if (last != null && tUs - last < cooldown) return waitFor("cooldown")
+
+        val anchors = ArrayList<Pair<Float, Float>>(2)
+        var useBroadAnchors = false
+        if (hasWrists) {
+            if (!athleteWrists[0].isNaN()) anchors.add(Pair(athleteWrists[0], athleteWrists[1]))
+            if (!athleteWrists[2].isNaN()) anchors.add(Pair(athleteWrists[2], athleteWrists[3]))
+            val isStill = consensusCount > 0 || history.isStill(tUs, tuning.stillWindowUs, (tuning.stillMaxFh * height).toFloat())
+            if (!isStill) {
+                if (tUs - first < FALLBACK_ANCHOR_DELAY_US) return waitFor("no_still")
+                useBroadAnchors = true
+            }
+        } else {
+            // Solo activar respaldo amplio cuando hay atleta (hombros visibles) y pasó la ventana inicial; si no hay pose, mantener no_wrist.
+            val hasShoulders = (tUs - first >= FALLBACK_ANCHOR_DELAY_US) && view.shouldersPx(athleteShoulders)
+            if (!hasShoulders) return waitFor("no_wrist")
+            if (!athleteShoulders[0].isNaN()) anchors.add(Pair(athleteShoulders[0], athleteShoulders[1]))
+            if (!athleteShoulders[2].isNaN()) anchors.add(Pair(athleteShoulders[2], athleteShoulders[3]))
+            useBroadAnchors = true
+        }
+
         val body = view.bodyHeightPx()
         if (!(body > 0.0) || !body.isFinite()) return waitFor("no_scale")
         lastAttemptTUs = tUs
         attempts++
         val expected = (0.5 * (diameterMm / MM_PER_M) * body / userHeightM).toFloat()
-        val points = ArrayList<Pair<Float, Float>>(2)
-        if (!athleteWrists[0].isNaN()) points.add(Pair(athleteWrists[0], athleteWrists[1]))
-        if (!athleteWrists[2].isNaN()) points.add(Pair(athleteWrists[2], athleteWrists[3]))
-        val candidates = PlateDetector.propose(LumaFrame(width, height, luma), points, expected, CANDIDATES)
-        val best = candidates.firstOrNull { it.coverage >= tuning.minSeedCoverage } ?: return waitFor("no_candidate")
-        Log.i(TAG, "Disco automático en $tUs µs: c=(${best.cx}, ${best.cy}) r=${best.r} cobertura=${best.coverage} (previo $expected, intento $attempts).")
-        propose(PlateSeed(tUs, best.cx, best.cy, best.r, false))
+        val frame = LumaFrame(width, height, luma)
+        val candidates = if (useBroadAnchors) {
+            PlateDetector.proposeNearAnchors(frame, anchors, expected, CANDIDATES)
+        } else {
+            PlateDetector.propose(frame, anchors, expected, CANDIDATES)
+        }
+        val minCov = if (useBroadAnchors) TAP_MIN_COVERAGE else tuning.minSeedCoverage
+        val qualifying = candidates.filter { it.coverage >= minCov }
+        if (qualifying.isEmpty()) {
+            consensus.reset()
+            consensusCount = 0
+            return waitFor("no_candidate")
+        }
+        val agreed = consensus.observe(qualifying, minCov)
+        if (agreed == null) {
+            consensusCount++
+            return waitFor("consensus")
+        }
+        consensusCount = 0
+        Log.i(
+            TAG,
+            "Disco automático confirmado (${CONSENSUS_FRAMES}f) en $tUs µs: c=(${agreed.cx}, ${agreed.cy}) r=${agreed.r} cobertura=${agreed.coverage} (previo $expected, intento $attempts).",
+        )
+        activate(PlateSeed(tUs, agreed.cx, agreed.cy, agreed.r, userConfirmed = false, autoVerified = true), luma, tUs, wrists)
         return true
     }
 
@@ -1550,6 +1726,7 @@ private class PlateSession(
         trackingContinuity = PlateTrackingContinuity.UNINTERRUPTED
         continuityBreakUs = null
         lastWaitingReason = null
+        objectTracker = null
         tracker = PlateTracker(chosen, fps, config)
         lastX = chosen.cx
         lastY = chosen.cy
@@ -1559,7 +1736,32 @@ private class PlateSession(
         ring.release()
     }
 
+    private fun activateObject(chosen: PlateSeed, luma: ByteArray, tUs: Long, wrists: WristSet) {
+        seed = chosen
+        trackingContinuity = PlateTrackingContinuity.UNINTERRUPTED
+        continuityBreakUs = null
+        lastWaitingReason = null
+        tracker = null
+        objectTracker = ObjectRegionTracker(chosen, fps)
+        lastX = chosen.cx
+        lastY = chosen.cy
+        stage = Stage.TRACKING
+        trackForward(luma, tUs, wrists)
+        if (ring.size > 0) trackBackwardObject(chosen)
+        ring.release()
+    }
+
     private fun trackForward(luma: ByteArray, tUs: Long, wrists: WristSet) {
+        val obj = objectTracker
+        if (obj != null) {
+            val prior = wrists.nearest(tUs, lastX, lastY, WristSet.PRIOR_MAX_AGE_US)
+            trackingFrames++
+            val sample = obj.track(LumaFrame(width, height, luma), tUs, prior)
+            forward.add(sample)
+            lastX = sample.cx
+            lastY = sample.cy
+            return
+        }
         val current = tracker ?: return
         val prior = wrists.nearest(tUs, lastX, lastY, WristSet.PRIOR_MAX_AGE_US)
         trackingFrames++
@@ -1568,6 +1770,22 @@ private class PlateSession(
         observeContinuity(current)
         lastX = sample.cx
         lastY = sample.cy
+    }
+
+    private fun trackBackwardObject(chosen: PlateSeed) {
+        val back = ObjectRegionTracker(chosen, fps)
+        var x = chosen.cx
+        var y = chosen.cy
+        for (k in ring.size - 1 downTo 0) {
+            val tUs = ring.timeAt(k)
+            scratch.copyFrom(ring.wristsAt(k))
+            val prior = scratch.nearest(tUs, x, y, WristSet.PRIOR_MAX_AGE_US)
+            trackingFrames++
+            val sample = back.track(LumaFrame(width, height, ring.lumaAt(k)), tUs, prior)
+            backward.add(sample)
+            x = sample.cx
+            y = sample.cy
+        }
     }
 
     private fun trackBackward(chosen: PlateSeed) {
@@ -1598,9 +1816,9 @@ private class PlateSession(
         attempts = header.plateAttempts
         waiting.putAll(header.plateWaitingCounts)
         lastWaitingReason = header.plateLastWaitingReason
-        // New proposals and legacy automatic checkpoints have no selected object to track.
-        // Discard only unpublished legacy associations; explicit selections retain their history below.
-        if (confirmedSeed == null && bar.seed?.userConfirmed == false) {
+        // Discard only legacy unverified automatic proposals without tracking approval;
+        // explicit selections and auto-verified tracks retain their history below.
+        if (confirmedSeed == null && bar.seed?.userConfirmed == false && bar.seed?.autoVerified != true) {
             propose(checkNotNull(bar.seed))
             return
         }
@@ -1615,7 +1833,13 @@ private class PlateSession(
             return
         }
         val last = bar.samples.lastOrNull { it.source == BarSampleSource.HOUGH || it.source == BarSampleSource.NCC } ?: bar.samples.last()
-        tracker = PlateTracker(PlateSeed(last.tUs, last.cx, last.cy, last.r, false), fps, config)
+        if (tapAnchor?.isObject == true) {
+            tracker = null
+            objectTracker = ObjectRegionTracker(PlateSeed(last.tUs, last.cx, last.cy, last.r, false, autoVerified = true), fps)
+        } else {
+            objectTracker = null
+            tracker = PlateTracker(PlateSeed(last.tUs, last.cx, last.cy, last.r, false, autoVerified = bar.seed?.autoVerified == true), fps, config)
+        }
         lastX = last.cx
         lastY = last.cy
         stage = Stage.TRACKING
@@ -1637,6 +1861,15 @@ private class PlateSession(
         const val MICROS = 1_000_000.0
         const val MM_PER_M = 1000.0
         const val CANDIDATES = 3
+        const val CONSENSUS_FRAMES = 3
+        const val CONSENSUS_STEP_US = 50_000L
+        const val FALLBACK_ANCHOR_DELAY_US = 2_000_000L
+        const val TAP_MIN_COVERAGE = 0.30f
+        const val DEFAULT_OBJECT_RADIUS_NORM = 0.045f
+        const val DEFAULT_PLATE_RADIUS_NORM = 0.060f
+        const val MIN_OBJECT_RADIUS_PX = 14f
+        const val MAX_OBJECT_RADIUS_FRAC = 0.20f
+        const val MAX_PLATE_RADIUS_FRAC = 0.22f
         const val TAG = "KpknTechnique"
     }
 }

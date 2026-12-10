@@ -20,7 +20,8 @@ object AthleteSelector {
     /**
      * Índice en [candidates] de la pose del atleta, o −1 si no hay ninguna.
      * Con [previousTorsoCenter] (en unidades FH, el de la pose elegida en el fotograma anterior) gana la de centro de
-     * torso más cercano; si es `null`, o ninguna tiene torso medible, la de caja (de los puntos visibles) más grande.
+     * torso más cercano; si es `null` y hay [initialAnchor] (toque del usuario), gana la de centro de torso más
+     * cercano a [initialAnchor]; si tampoco, la de caja (de los puntos visibles) más grande.
      * En un empate gana el índice menor.
      */
     fun select(
@@ -28,15 +29,17 @@ object AthleteSelector {
         frameWidth: Int,
         frameHeight: Int,
         previousTorsoCenter: Vec2?,
+        initialAnchor: Vec2? = null,
     ): Int {
         if (candidates.isEmpty()) return -1
         if (candidates.size == 1) return 0
-        if (previousTorsoCenter != null) {
+        val anchor = previousTorsoCenter ?: initialAnchor
+        if (anchor != null) {
             var best = -1
             var bestDistance = Double.POSITIVE_INFINITY
             for (i in candidates.indices) {
                 val center = torsoCenter(candidates[i], frameWidth, frameHeight) ?: continue
-                val d = (center - previousTorsoCenter).norm()
+                val d = (center - anchor).norm()
                 if (d < bestDistance) {
                     bestDistance = d
                     best = i
@@ -54,6 +57,28 @@ object AthleteSelector {
             }
         }
         return best
+    }
+
+    /**
+     * `true` si además del atleta en [chosenIndex] hay una segunda pose significativa (área ≥ [minAreaFraction] de la
+     * principal). Evita activar `MULTI_PERSON` por peatones lejanos al fondo del gimnasio.
+     */
+    fun hasSignificantSecondPerson(
+        candidates: List<Map<PoseLandmark, LandmarkSample>>,
+        frameWidth: Int,
+        frameHeight: Int,
+        chosenIndex: Int,
+        minAreaFraction: Double = 0.20,
+    ): Boolean {
+        if (candidates.size < 2 || chosenIndex !in candidates.indices) return false
+        val aspect = aspectOf(frameWidth, frameHeight)
+        val mainArea = boxArea(candidates[chosenIndex], aspect)
+        if (!(mainArea > 0.0)) return candidates.size >= 2
+        for (i in candidates.indices) {
+            if (i == chosenIndex) continue
+            if (boxArea(candidates[i], aspect) >= minAreaFraction * mainArea) return true
+        }
+        return false
     }
 
     /**

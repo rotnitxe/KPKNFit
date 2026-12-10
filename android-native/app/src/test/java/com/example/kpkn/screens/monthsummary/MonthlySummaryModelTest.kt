@@ -192,12 +192,15 @@ class MonthlySummaryModelTest {
             "Sin trabajo directo de gemelos y abdominales en todo el mes.",
             musculosCon(informeCompleto().muscles, listOf("Gemelos", "Abdominales")).body,
         )
-        assertNull(musculosCon(informeCompleto().muscles, emptyList()).body)
+        assertEquals(
+            "Reparto equilibrado entre los grupos musculares principales.",
+            musculosCon(informeCompleto().muscles, emptyList()).body,
+        )
         assertEquals("1 serie de pecho", musculosCon(listOf(MonthlyMuscleSets("Pecho", 1)), emptyList()).headline)
     }
 
     @Test
-    fun esfuerzoComparaElRirMedioConElQuePidioElPlan() {
+    fun esfuerzoUsaRpeMedioYMensajesPersonalizadosInclusoSinPlan() {
         fun esfuerzo(rirMean: Double, plannedRir: Double?) = monthlySummarySlides(
             informeCompleto().copy(rirMean = rirMean),
             programName = null,
@@ -206,18 +209,30 @@ class MonthlySummaryModelTest {
 
         val masCerca = esfuerzo(1.0, 2.0)
         assertEquals("Esfuerzo", masCerca.eyebrow)
-        assertEquals("1,0", masCerca.bigValue)
-        assertEquals("RIR medio", masCerca.bigUnit)
+        assertEquals("9,0", masCerca.bigValue)
+        assertEquals("RPE medio", masCerca.bigUnit)
         assertEquals("Más cerca del fallo de lo pedido", masCerca.headline)
-        assertEquals("El plan pedía 2.", masCerca.body)
+        org.junit.Assert.assertTrue(masCerca.body!!.startsWith("El plan pedía RPE 8."))
 
         assertEquals("Cerca de lo que pedía el plan", esfuerzo(2.0, 2.0).headline)
         assertEquals("Cerca de lo que pedía el plan", esfuerzo(2.5, 2.0).headline)
         assertEquals("Más lejos del fallo de lo pedido", esfuerzo(3.0, 2.0).headline)
 
-        val sinPlan = esfuerzo(1.0, null)
-        assertNull(sinPlan.headline)
-        assertNull(sinPlan.body)
+        val sinPlanAlto = esfuerzo(1.0, null)
+        assertEquals("9,0", sinPlanAlto.bigValue)
+        assertEquals("RPE medio", sinPlanAlto.bigUnit)
+        assertEquals("Al límite en cada serie", sinPlanAlto.headline)
+        org.junit.Assert.assertFalse(sinPlanAlto.body.isNullOrBlank())
+
+        assertEquals("Zona óptima de estímulo", esfuerzo(1.5, null).headline)
+        assertEquals("Esfuerzo controlado y sólido", esfuerzo(2.5, null).headline)
+        assertEquals("Mes de técnica y consolidación", esfuerzo(4.0, null).headline)
+
+        val slides = monthlySummarySlides(informeCompleto(), programName = null)
+        slides.forEach { slide ->
+            org.junit.Assert.assertFalse("Slide ${slide.kind} sin headline", slide.headline.isNullOrBlank())
+            org.junit.Assert.assertFalse("Slide ${slide.kind} sin body", slide.body.isNullOrBlank())
+        }
     }
 
     @Test

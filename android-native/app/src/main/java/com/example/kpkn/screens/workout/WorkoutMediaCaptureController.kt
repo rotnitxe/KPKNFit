@@ -69,6 +69,10 @@ data class WorkoutMediaCaptureRequest(
     val analysisRequestedForCapture: Boolean? = null,
     val framingGateBypassed: Boolean? = null,
     val framingWarning: String? = null,
+    val tapTargetKind: String? = null,
+    val tapTargetX: Float? = null,
+    val tapTargetY: Float? = null,
+    val tapTargetRadiusNorm: Float? = null,
 )
 
 /** Resultado de persistencia, independiente del código Finalize de CameraX. */
@@ -598,6 +602,10 @@ class WorkoutMediaCaptureController(
                                                 analysisRequestedForCapture = initialRequest.analysisRequestedForCapture,
                                                 framingGateBypassed = initialRequest.framingGateBypassed,
                                                 framingWarning = initialRequest.framingWarning,
+                                                tapTargetKind = initialRequest.tapTargetKind,
+                                                tapTargetX = initialRequest.tapTargetX,
+                                                tapTargetY = initialRequest.tapTargetY,
+                                                tapTargetRadiusNorm = initialRequest.tapTargetRadiusNorm,
                                             )
                                         }
                                     } catch (error: Exception) {
@@ -902,6 +910,10 @@ class WorkoutMediaCaptureController(
             analysisRequestedForCapture = request.analysisRequestedForCapture.takeIf { kind == WorkoutMediaKind.VIDEO },
             framingGateBypassed = request.framingGateBypassed.takeIf { kind == WorkoutMediaKind.VIDEO },
             framingWarning = request.framingWarning.takeIf { kind == WorkoutMediaKind.VIDEO },
+            tapTargetKind = request.tapTargetKind.takeIf { kind == WorkoutMediaKind.VIDEO },
+            tapTargetX = request.tapTargetX.takeIf { kind == WorkoutMediaKind.VIDEO },
+            tapTargetY = request.tapTargetY.takeIf { kind == WorkoutMediaKind.VIDEO },
+            tapTargetRadiusNorm = request.tapTargetRadiusNorm.takeIf { kind == WorkoutMediaKind.VIDEO },
             requestedFps = technicalSnapshot?.requestedFps,
             grantedFps = technicalSnapshot?.grantedFps,
             gravityRollDeg = technicalSnapshot?.gravityRollDeg,

@@ -26,16 +26,16 @@ class WelcomeShellLayoutTest {
     }
 
     @Test
-    fun `el telefono es el 60 por ciento del alto util cuando abajo cabe todo`() {
-        assertEquals(945f * 0.60f, welcomePhoneHeight(945f, 411f, 1f, 0), 0.01f)
-        assertEquals(1000f * 0.60f, welcomePhoneHeight(1000f, 411f, 1f, 0), 0.01f)
+    fun `el telefono es el 62 por ciento del alto util cuando abajo cabe todo`() {
+        assertEquals(945f * 0.62f, welcomePhoneHeight(945f, 411f, 1f, 0), 0.01f)
+        assertEquals(1000f * 0.62f, welcomePhoneHeight(1000f, 411f, 1f, 0), 0.01f)
     }
 
     @Test
     fun `el telefono cede cuando abajo no cabe todo y no baja de su minimo`() {
         val tall = welcomePhoneHeight(945f, 411f, 1f, 0)
         val short = welcomePhoneHeight(640f, 411f, 1f, 0)
-        assertTrue(short < 640f * 0.60f)
+        assertTrue(short < 640f * 0.62f)
         assertTrue(short < tall)
         assertEquals(190f, welcomePhoneHeight(300f, 411f, 1f, 0), 0f)
         assertEquals(620f, welcomePhoneHeight(3000f, 411f, 1f, 0), 0f)

@@ -119,30 +119,32 @@ object CountSeriesBuilder {
         val scale = prepared.scale?.bodyHeightFh
         val geo = prepared.geo
 
-        // ---- fuente: el disco si el perfil lo usa y se ve en ≥ 85 % de los fotogramas con pose ----
-        val plate = if (profile.usesPlate && profile.plateSignal != null && bar != null && PlatePublicationPolicy.canUsePlate(bar)) {
+        // ---- fuente: el disco si el perfil lo usa y tiene cobertura suficiente o puede relevarse con pose ----
+        val plate = if (profile.usesPlate && profile.plateSignal != null && bar != null && PlatePublicationPolicy.canUseForRelativeTracking(bar)) {
             PlateFrames.of(bar, geo, times, tuning)
         } else {
             null
         }
-        val usePlate = plate != null && plate.coverage >= tuning.plateMinCoverage
-        val signal = if (usePlate) profile.plateSignal!! else profile.poseSignal
-        val unit = unitOf(signal)
-        if (unit == SignalUnit.BODY_HEIGHTS && scale == null) return CountSeriesResult.NoSignal("no_scale")
-        val s = scale ?: 1.0
-
+        val minHybridPlateCoverage = 0.50
+        val plateDirect = plate != null && plate.coverage >= tuning.plateMinCoverage
+        val plateHybridCandidate = plate != null && !plateDirect && plate.coverage >= minHybridPlateCoverage
         val reader = PoseReader(geo)
-        val finisher = Finisher(times, tb.fs, tb.t0Us, tb.n, tuning, unit == SignalUnit.BODY_HEIGHTS)
+        val near = prepared.near?.near
+        val computer = SignalComputer(reader, geo, nFrames, scale ?: 1.0)
+        val lag = if (plateDirect || plateHybridCandidate) plateLag(plate!!, reader, prepared, nFrames, tuning) else 0
 
-        // Desfase pose↔disco: la mano cercana frente al disco, ±3 fotogramas.
-        val lag = if (usePlate) plateLag(plate!!, reader, prepared, nFrames, tuning) else 0
-
+        var usePlate = plateDirect
+        var effectiveSignal = if (usePlate) profile.plateSignal!! else profile.poseSignal
+        var unit = unitOf(effectiveSignal)
         var workSide: Side? = null
         var perSide: Map<Side, DoubleArray>? = null
-        val main: Finished
+        var main: Finished? = null
 
-        if (usePlate) {
-            val sign = if (signal == CountSignal.PLATE_RISE) -1.0 else 1.0
+        fun tryPlateSignal(allowHybridRelay: Boolean): Boolean {
+            val plateSig = profile.plateSignal ?: return false
+            val s = scale ?: return false
+            val sign = if (plateSig == CountSignal.PLATE_RISE) -1.0 else 1.0
+            val finisher = Finisher(times, tb.fs, tb.t0Us, tb.n, tuning, limitJumps = true)
             val raw = RawSignal(nFrames)
             for (i in 0 until nFrames) {
                 val k = i + lag
@@ -152,43 +154,49 @@ object CountSeriesBuilder {
                 raw.v[i] = sign * y / s
                 raw.weak[i] = plate.weak[k]
             }
-            main = finisher.finish(raw)
-        } else {
-            val near = prepared.near?.near
-            val needsNear = needsNearSide(signal)
-            if (needsNear && near == null) return CountSeriesResult.NoSignal("no_near_side")
-            val computer = SignalComputer(reader, geo, nFrames, s)
-            if (profile.perSide && near != null) {
-                val rawNear = computer.raw(signal, near)
-                val rawFar = computer.raw(signal, near.opposite)
-                val fin = finisher.finish(rawNear)
-                val finFar = finisher.finish(rawFar)
-                val strongNear = strongFraction(rawNear, withPose)
-                val strongFar = strongFraction(rawFar, withPose)
-                if (strongNear >= tuning.perSideMinValid && strongFar >= tuning.perSideMinValid) {
-                    val left = if (near == Side.LEFT) fin else finFar
-                    val right = if (near == Side.LEFT) finFar else fin
-                    perSide = mapOf(Side.LEFT to left.r, Side.RIGHT to right.r)
-                    main = Finished.maxOf(left, right)
-                } else {
-                    val ampNear = amplitude(fin.r)
-                    val ampFar = amplitude(finFar.r)
-                    if (ampFar > 0.0 && ampNear < tuning.singleSideAmplitudeRatio * ampFar &&
-                        finFar.validCount >= tuning.minObservedS * tb.fs
-                    ) {
-                        main = Finished.summarize(finFar.r, finFar.filled, finFar.weak, weakCounts = true)
-                        workSide = near.opposite
-                    } else {
-                        main = fin
-                        workSide = near
-                    }
+            if (allowHybridRelay) {
+                val poseAnchorSignal = hybridRelayPoseSignal(profile, near, computer)
+                if (poseAnchorSignal != null) {
+                    relayPlateGapsWithPose(raw, poseAnchorSignal)
+                }
+            }
+            val finishedPlate = finisher.finish(raw)
+            val minRequired = if (!allowHybridRelay) tuning.minObservedS * tb.fs else max(tuning.minObservedS * tb.fs, tuning.plateMinCoverage * withPose)
+            if (finishedPlate.validCount >= minRequired && (!allowHybridRelay || finishedPlate.validFraction >= tuning.plateMinCoverage)) {
+                usePlate = true
+                effectiveSignal = plateSig
+                unit = SignalUnit.BODY_HEIGHTS
+                main = finishedPlate
+                return true
+            }
+            return false
+        }
+
+        if (plateDirect) {
+            tryPlateSignal(allowHybridRelay = false)
+        }
+
+        if (main == null) {
+            usePlate = false
+            val poseResult = buildPoseSeriesWithFallbacks(profile, near, computer, reader, geo, times, tb, scale, withPose, tuning)
+            if (poseResult != null) {
+                effectiveSignal = poseResult.signal
+                unit = unitOf(effectiveSignal)
+                main = poseResult.finished
+                perSide = poseResult.perSide
+                workSide = poseResult.workSide
+            } else if (plateHybridCandidate) {
+                if (!tryPlateSignal(allowHybridRelay = true)) {
+                    return CountSeriesResult.NoSignal(if (unit == SignalUnit.BODY_HEIGHTS && scale == null) "no_scale" else if (needsNearSide(profile.poseSignal) && near == null) "no_near_side" else "no_valid_signal")
                 }
             } else {
-                main = finisher.finish(computer.raw(signal, near ?: Side.LEFT))
+                return CountSeriesResult.NoSignal(if (unit == SignalUnit.BODY_HEIGHTS && scale == null) "no_scale" else if (needsNearSide(profile.poseSignal) && near == null) "no_near_side" else "no_valid_signal")
             }
         }
 
-        if (main.validCount < tuning.minObservedS * tb.fs) return CountSeriesResult.NoSignal("no_valid_signal")
+        val resolvedMain = main ?: return CountSeriesResult.NoSignal("no_valid_signal")
+        val s = scale ?: 1.0
+        val finisher = Finisher(times, tb.fs, tb.t0Us, tb.n, tuning, unit == SignalUnit.BODY_HEIGHTS)
 
         // ---- caminar y punto de barra (en BH: necesitan escala) ----
         val walk = if (scale != null && profile.id !in NO_WALK) {
@@ -205,19 +213,131 @@ object CountSeriesBuilder {
         val series = CountSeries(
             t0Us = tb.t0Us,
             fs = tb.fs,
-            r = main.r,
-            filled = main.filled,
-            weak = main.weak,
+            r = resolvedMain.r,
+            filled = resolvedMain.filled,
+            weak = resolvedMain.weak,
             walk = walk,
             barX = barPoint?.first,
             barY = barPoint?.second,
             perSide = perSide,
             source = if (usePlate) SOURCE_PLATE else SOURCE_POSE,
             unit = unit,
-            validFraction = main.validFraction,
+            validFraction = resolvedMain.validFraction,
             workSide = workSide,
         )
         return CountSeriesResult.Ok(series, prepared)
+    }
+
+    private class PoseBuildOutput(
+        val signal: CountSignal,
+        val finished: Finished,
+        val perSide: Map<Side, DoubleArray>?,
+        val workSide: Side?,
+    )
+
+    private fun buildPoseSeriesWithFallbacks(
+        profile: AnalysisProfile,
+        near: Side?,
+        computer: SignalComputer,
+        reader: PoseReader,
+        geo: FrameGeometry,
+        times: LongArray,
+        tb: Timebase,
+        scale: Double?,
+        withPose: Int,
+        tuning: AnalysisTuning,
+    ): PoseBuildOutput? {
+        val candidates = buildList {
+            add(profile.poseSignal)
+            when (profile.id) {
+                AnalysisProfileId.BENCH -> add(CountSignal.ELBOW_FLEXION)
+                AnalysisProfileId.ROW -> add(CountSignal.ELBOW_FLEXION)
+                AnalysisProfileId.PUSH_UP -> add(CountSignal.ELBOW_FLEXION)
+                else -> Unit
+            }
+        }
+        for ((idx, sig) in candidates.withIndex()) {
+            val sigUnit = unitOf(sig)
+            if (sigUnit == SignalUnit.BODY_HEIGHTS && scale == null) continue
+            if (needsNearSide(sig) && near == null) continue
+            val finisher = Finisher(times, tb.fs, tb.t0Us, tb.n, tuning, sigUnit == SignalUnit.BODY_HEIGHTS)
+            if (idx == 0 && profile.perSide && near != null) {
+                val rawNear = computer.raw(sig, near)
+                val rawFar = computer.raw(sig, near.opposite)
+                val fin = finisher.finish(rawNear)
+                val finFar = finisher.finish(rawFar)
+                val strongNear = strongFraction(rawNear, withPose)
+                val strongFar = strongFraction(rawFar, withPose)
+                if (strongNear >= tuning.perSideMinValid && strongFar >= tuning.perSideMinValid) {
+                    val left = if (near == Side.LEFT) fin else finFar
+                    val right = if (near == Side.LEFT) finFar else fin
+                    val combined = Finished.maxOf(left, right)
+                    if (combined.validCount >= tuning.minObservedS * tb.fs) {
+                        return PoseBuildOutput(sig, combined, mapOf(Side.LEFT to left.r, Side.RIGHT to right.r), null)
+                    }
+                } else {
+                    val ampNear = amplitude(fin.r)
+                    val ampFar = amplitude(finFar.r)
+                    val (chosenFin, chosenSide) = if (ampFar > 0.0 && ampNear < tuning.singleSideAmplitudeRatio * ampFar &&
+                        finFar.validCount >= tuning.minObservedS * tb.fs
+                    ) {
+                        Finished.summarize(finFar.r, finFar.filled, finFar.weak, weakCounts = true) to near.opposite
+                    } else {
+                        fin to near
+                    }
+                    if (chosenFin.validCount >= tuning.minObservedS * tb.fs) {
+                        return PoseBuildOutput(sig, chosenFin, null, chosenSide)
+                    }
+                }
+            } else {
+                val raw = if (sig == CountSignal.DROP_SHOULDER_NEAR && profile.id == AnalysisProfileId.PUSH_UP) {
+                    computer.rawPushUpShoulders(near ?: Side.LEFT)
+                } else {
+                    computer.raw(sig, near ?: Side.LEFT)
+                }
+                val fin = finisher.finish(raw)
+                // Si el perfil exige muñecas para ROW y la cobertura observada es baja (< 0,60), dejamos paso al fallback de codo.
+                val rowNeedsBetter = idx == 0 && profile.id == AnalysisProfileId.ROW && fin.validFraction < 0.60
+                if (!rowNeedsBetter && fin.validCount >= tuning.minObservedS * tb.fs) {
+                    return PoseBuildOutput(sig, fin, null, null)
+                }
+            }
+        }
+        return null
+    }
+
+    /** Señal auxiliar en BH para relevar huecos del disco (mano o hombro en el eje vertical). */
+    private fun hybridRelayPoseSignal(profile: AnalysisProfile, near: Side?, computer: SignalComputer): RawSignal? {
+        val side = near ?: Side.LEFT
+        val sig = when (profile.id) {
+            AnalysisProfileId.SQUAT, AnalysisProfileId.LUNGE -> CountSignal.DROP_SHOULDER_NEAR
+            AnalysisProfileId.DEADLIFT -> CountSignal.RISE_SHOULDER_NEAR
+            AnalysisProfileId.HINGE -> CountSignal.DROP_HAND_NEAR
+            AnalysisProfileId.HIP_THRUST -> CountSignal.RISE_HIP_MID
+            AnalysisProfileId.BENCH -> CountSignal.DROP_HAND_NEAR
+            AnalysisProfileId.OHP, AnalysisProfileId.ROW -> CountSignal.RISE_HAND
+            else -> return null
+        }
+        return computer.raw(sig, side)
+    }
+
+    /** Rellena huecos o muestras débiles del disco usando la señal de pose alineada por mediana del offset. */
+    private fun relayPlateGapsWithPose(plateRaw: RawSignal, poseRaw: RawSignal) {
+        val diffs = ArrayList<Double>()
+        for (i in plateRaw.v.indices) {
+            val pv = plateRaw.v[i]
+            val hv = poseRaw.v[i]
+            if (!pv.isNaN() && !plateRaw.weak[i] && !hv.isNaN()) diffs.add(pv - hv)
+        }
+        if (diffs.size < 5) return
+        val offset = RobustStats.median(diffs.toDoubleArray())
+        if (!offset.isFinite()) return
+        for (i in plateRaw.v.indices) {
+            if ((plateRaw.v[i].isNaN() || plateRaw.weak[i]) && !poseRaw.v[i].isNaN()) {
+                plateRaw.v[i] = poseRaw.v[i] + offset
+                plateRaw.weak[i] = true
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -318,6 +438,19 @@ object CountSeriesBuilder {
     ) {
         private val shoulderToWristRef = HashMap<Side, Double>()
         private val upperArmRef = HashMap<Side, Double>()
+
+        fun rawPushUpShoulders(near: Side): RawSignal {
+            val out = RawSignal(nFrames)
+            for (i in 0 until nFrames) {
+                if (!geo.hasPose(i)) continue
+                reader.weakUsed = false
+                val p = reader.mid(i, PoseLandmark.LEFT_SHOULDER, PoseLandmark.RIGHT_SHOULDER) ?: reader.point(i, near.shoulder())
+                if (p == null) continue
+                out.v[i] = p.y / s
+                out.weak[i] = reader.weakUsed
+            }
+            return out
+        }
 
         fun raw(signal: CountSignal, side: Side): RawSignal {
             val out = RawSignal(nFrames)

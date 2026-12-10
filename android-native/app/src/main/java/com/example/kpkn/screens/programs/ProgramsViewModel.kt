@@ -199,6 +199,10 @@ class ProgramsViewModel(application: Application) : AndroidViewModel(application
         return ProgramStats(weeks = weeks, sessions = sessions)
     }
 
+    fun updateProgram(program: Program) {
+        repository.updateProgram(program)
+    }
+
     /**
      * Delete a program by ID.
      * Calls repository.deleteProgram().

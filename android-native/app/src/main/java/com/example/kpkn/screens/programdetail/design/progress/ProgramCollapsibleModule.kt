@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -30,6 +31,7 @@ import com.example.kpkn.screens.programdetail.design.structure.StructureEyebrowS
 import com.example.kpkn.screens.programdetail.design.structure.StructureFaint
 import com.example.kpkn.screens.programdetail.design.structure.StructureInk
 import com.example.kpkn.screens.programdetail.design.structure.StructureModule
+import com.example.kpkn.screens.programdetail.design.structure.StructureModuleHeader
 import com.example.kpkn.screens.programdetail.design.structure.StructureMuted
 import com.example.kpkn.screens.programdetail.design.structure.tabular
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
@@ -275,5 +277,54 @@ internal fun ProgramExercisesProgressBody(
             tint = SymbolPalette.musculo,
             modifier = Modifier.size(18.dp),
         )
+    }
+}
+
+/**
+ * Módulo 3 · Fuerza · Ejercicios clave: una única tarjeta plana sin acordeón ni lista de pendientes,
+ * mostrando los 4–5 ejercicios con registro (con sparkline Bezier y delta) y acceso directo al Hub.
+ */
+@Composable
+internal fun ProgramKeyLiftsModule(
+    loggedRows: List<ProgressLiftRow>,
+    totalExercisesCount: Int,
+    early: Boolean,
+    onOpenLiftSheet: (ProgressLiftRow) -> Unit,
+    onOpenHub: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    StructureModule(modifier = modifier.testTag("progreso_fuerza")) {
+        val actionLabel = if (totalExercisesCount > 0) "Ver todos ($totalExercisesCount)" else "Hub"
+        StructureModuleHeader(
+            label = "Fuerza · Ejercicios clave",
+            action = {
+                StructureAction(
+                    text = actionLabel,
+                    onClick = onOpenHub,
+                    trailingIcon = KpknLineIcons.ChevronRight,
+                    faint = false,
+                )
+            },
+        )
+        if (loggedRows.isEmpty()) {
+            Text(
+                text = "Registra un entrenamiento para ver la evolución de tus ejercicios aquí.",
+                style = StructureCaptionStyle,
+                color = StructureFaint,
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        } else {
+            loggedRows.forEach { row ->
+                ProgressLiftItem(row = row, onClick = { onOpenLiftSheet(row) })
+            }
+            if (!early) {
+                Text(
+                    text = "e1RM = repetición máxima estimada de tu mejor serie de cada sesión.",
+                    style = StructureCaptionStyle,
+                    color = StructureFaint,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
     }
 }

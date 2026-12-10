@@ -26,6 +26,17 @@ object GrammarV2 {
 
     private val POSSESSIVES = setOf("mi", "su", "tu")
 
+    private val SPECIFIC_FINISHING_STATES = setOf(
+        FoodStateV2.SAUTEED,
+        FoodStateV2.FRIED,
+        FoodStateV2.GRILLED,
+        FoodStateV2.BAKED,
+        FoodStateV2.STEAMED,
+    )
+
+    private fun shouldReplaceState(current: FoodStateV2?, incoming: FoodStateV2): Boolean =
+        current == null || (current == FoodStateV2.COOKED && incoming in SPECIFIC_FINISHING_STATES)
+
     private const val TINTO_WINE_ID = "vino_tinto"
     private const val TINTO_COFFEE_ID = "cafe_negro"
 
@@ -553,7 +564,7 @@ object GrammarV2 {
                 val target = best ?: continue
                 when (val tag = m.tag) {
                     is LexTag.Size -> if (target.size == null) target.size = tag.size
-                    is LexTag.State -> if (target.state == null) target.state = tag.state
+                    is LexTag.State -> if (shouldReplaceState(target.state, tag.state)) target.state = tag.state
                     is LexTag.Form -> if (target.form == null) target.form = tag.form
                     is LexTag.Medium -> if (target.medium == null) target.medium = tag.medium
                     else -> {}

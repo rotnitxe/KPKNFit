@@ -107,8 +107,9 @@ internal fun ExerciseTagManagerSheet(
                             onClick = { onSelectTag(null) },
                         )
                         availableTags.forEach { tag ->
+                            val tagBrand = tag.subTags.firstOrNull { it.category == SubTagCategory.MARCA }?.name
                             KpknChip(
-                                text = tag.name,
+                                text = com.example.kpkn.screens.workout.workoutTagDisplayTitle(tag.name, tagBrand),
                                 selected = tag.id == exercise.workoutTagId,
                                 onClick = { onSelectTag(tag.id) },
                             )

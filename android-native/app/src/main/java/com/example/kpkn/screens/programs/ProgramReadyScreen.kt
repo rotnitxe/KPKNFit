@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -317,7 +318,8 @@ internal fun ProgramReadyOverlay(
     onEditProgram: ((String) -> Unit)? = null,
 ) {
     val repository = remember { ProgramRepository.getInstance() }
-    val program = remember(programId) { repository.getProgramById(programId) }
+    val programs by repository.programs.collectAsState()
+    val program = remember(programs, programId) { programs.firstOrNull { it.id == programId } }
     val current = remember(programId) { ProgramReadyActions.currentProgram(exceptId = programId) }
     var choice by rememberSaveable(programId) { mutableStateOf(ProgramReadyCopy.defaultChoice(current)) }
     BackHandler(onBack = onBack)

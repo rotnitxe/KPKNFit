@@ -84,6 +84,8 @@ fun HomeSessionSection(
     onNavigateToProgram: (String) -> Unit = {},
     /** Abre el detalle de Músculos desde las cifras (lo cablea I3). */
     onOpenMuscleDetail: () -> Unit = {},
+    /** Abre la vista de historia desde una sesión completada hoy en Inicio. */
+    onShareStoryLog: (WorkoutLog) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val customExercises by CustomExerciseRepository.customExercises.collectAsStateWithLifecycle()
@@ -114,6 +116,7 @@ fun HomeSessionSection(
 
     fun actionsFor(page: HomeHeroPage): HomeHeroActions {
         val item = page.item
+        val completedLog = item?.log?.takeIf { page.state.mode == HomeHeroMode.DONE || item.isCompleted }
         return HomeHeroActions(
             onStart = { item?.let { onStartWorkout(it.session, it.program) } },
             onResume = onResumeWorkout,
@@ -128,6 +131,7 @@ fun HomeSessionSection(
                 ?.takeIf { it.phase == CompetitionHomePhase.MEET_DAY }
                 ?.let { competition -> { if (competition.recordId.isBlank()) onOpenCompetitions() else onOpenCompetitionToday(competition.recordId) } },
             onOpenCountdown = onOpenCompetitions,
+            onShareStory = completedLog?.let { log -> { onShareStoryLog(log) } },
         )
     }
 

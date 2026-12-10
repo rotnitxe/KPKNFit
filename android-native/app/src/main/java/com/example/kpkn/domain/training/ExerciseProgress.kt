@@ -7,6 +7,8 @@ import com.example.kpkn.domain.performance.StrengthModel
 import com.example.kpkn.domain.time.ActivityLocalDate
 import com.example.kpkn.domain.workout.CompletedSetLoadSemantics
 import com.example.kpkn.domain.workout.WorkoutPerformanceHomologationEngine
+import com.example.kpkn.domain.workout.displayRomLabel
+import com.example.kpkn.domain.workout.effectiveRomPercent
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -20,6 +22,7 @@ enum class ExerciseProgressMetric(val title: String, val unit: String) {
     MAX_REPS("Reps máx.", "reps"),
     VOLUME("Volumen", "kg"),
     EFFORT("RIR / RPE", "RIR"),
+    ROM("ROM", "%"),
     SETS("Series", "series"),
     DURATION("Duración", "s"),
     DISTANCE("Distancia", "m"),
@@ -39,6 +42,14 @@ enum class ExerciseProgressWindow(val title: String, val shortLabel: String) {
     }
 }
 
+enum class ExerciseProgressSort(val label: String) {
+    MOST_FREQUENT("Más frecuentes"),
+    RECENT("Recientes"),
+    BIGGEST_GAIN("Mayor mejora"),
+    HIGHEST_LOAD("Mayor e1RM"),
+    ALPHA("A–Z"),
+}
+
 data class ExerciseProgressChoice(
     val id: String,
     val name: String,
@@ -52,6 +63,12 @@ data class ExerciseProgressChoice(
     val avgRir: Double? = null,
     val totalTonnageKg: Double = 0.0,
     val totalSets: Int = 0,
+    val catalogDefinitionId: String? = null,
+    val catalogConfigurationId: String? = null,
+    val exerciseDbId: String? = null,
+    val selectedAspects: Map<String, String> = emptyMap(),
+    val primaryMuscle: String? = null,
+    val hasRecentPr: Boolean = false,
 )
 
 data class ExerciseProgressPoint(
@@ -114,6 +131,7 @@ data class ExerciseSessionSetLog(
     val isRestPause: Boolean,
     val isPr: Boolean,
     val displayLine: String,
+    val romLabel: String? = null,
 )
 
 data class ExerciseSessionLogEntry(
@@ -172,6 +190,34 @@ object ExerciseProgress {
         return null
     }
 
+    /** Devuelve la cantidad de sesiones entrenadas por semana en las últimas [weeks] semanas (de la más antigua a la actual). */
+    fun weeklyActivity(
+        logs: List<WorkoutLog>,
+        weeks: Int = 8,
+        today: LocalDate = LocalDate.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<Int> {
+        if (weeks <= 0) return emptyList()
+        val currentWeekStart = today.minusDays((today.dayOfWeek.value - 1).toLong())
+        val firstWeekStart = currentWeekStart.minusWeeks((weeks - 1).toLong())
+        val counts = IntArray(weeks)
+        logs.asSequence()
+            .mapNotNull { log ->
+                val date = runCatching {
+                    ActivityLocalDate.fromInstantIsoOrDatePrefix(log.actualDate ?: log.date, zone)
+                }.getOrNull() ?: return@mapNotNull null
+                log.id to date
+            }
+            .distinctBy { it.first }
+            .forEach { (_, date) ->
+                if (!date.isBefore(firstWeekStart) && !date.isAfter(today)) {
+                    val weekIdx = (ChronoUnit.DAYS.between(firstWeekStart, date).toInt() / 7).coerceIn(0, weeks - 1)
+                    counts[weekIdx]++
+                }
+            }
+        return counts.toList()
+    }
+
     fun choices(
         logs: List<WorkoutLog>,
         today: LocalDate = LocalDate.now(),
@@ -225,19 +271,33 @@ object ExerciseProgress {
                 val latestE1rm = sessionE1rms.lastOrNull()
                 val deltaE1rm = if (sessionE1rms.size >= 2) sessionE1rms.last() - sessionE1rms.first() else null
                 val sparkline = (sessionE1rms.ifEmpty { fallbackSeries }).takeLast(12)
+                val lastDate = dates.lastOrNull()
+                val recentPr = deltaE1rm != null && deltaE1rm > 0.005 &&
+                    lastDate != null && !lastDate.isBefore(today.minusDays(30))
+                val resolvedConfigId = exercise.catalogConfigurationId
+                    ?: triples.asReversed().firstNotNullOfOrNull { it.third.catalogConfigurationId }
+                val resolvedDefId = exercise.catalogDefinitionId
+                    ?: triples.asReversed().firstNotNullOfOrNull { it.third.catalogDefinitionId }
+                val resolvedDbId = exercise.exerciseDbId
+                    ?: triples.asReversed().firstNotNullOfOrNull { it.third.exerciseDbId }
                 ExerciseProgressChoice(
                     id = id,
                     name = exercise.exerciseName,
                     configuration = configLabel,
                     sessions = triples.map { it.first.id }.distinct().size,
                     firstDate = dates.firstOrNull(),
-                    lastDate = dates.lastOrNull(),
+                    lastDate = lastDate,
                     latestE1rm = latestE1rm,
                     deltaE1rm = deltaE1rm,
                     sparkline = sparkline,
                     avgRir = rirs.takeIf { it.isNotEmpty() }?.average(),
                     totalTonnageKg = tonnage,
                     totalSets = allRows.size,
+                    catalogDefinitionId = resolvedDefId,
+                    catalogConfigurationId = resolvedConfigId,
+                    exerciseDbId = resolvedDbId,
+                    selectedAspects = exercise.selectedAspects.orEmpty(),
+                    hasRecentPr = recentPr,
                 )
             }
             .sortedWith(compareByDescending<ExerciseProgressChoice> { it.sessions }.thenBy { it.name })
@@ -276,6 +336,10 @@ object ExerciseProgress {
                     name = sample.name,
                     configuration = configLabel,
                     sessions = 0,
+                    catalogDefinitionId = sample.catalogDefinitionId,
+                    catalogConfigurationId = sample.catalogConfigurationId,
+                    exerciseDbId = sample.exerciseDbId,
+                    selectedAspects = sample.selectedAspects.orEmpty(),
                 )
             }
             .sortedBy { it.name }
@@ -356,11 +420,13 @@ object ExerciseProgress {
             add(ExerciseProgressMetric.DURATION)
             add(ExerciseProgressMetric.SETS)
             if (effectiveRir(row.set) != null) add(ExerciseProgressMetric.EFFORT)
+            if (row.set.effectiveRomPercent() != null) add(ExerciseProgressMetric.ROM)
         }
         UnitModeV2.DISTANCE -> buildSet {
             add(ExerciseProgressMetric.DISTANCE)
             add(ExerciseProgressMetric.SETS)
             if (effectiveRir(row.set) != null) add(ExerciseProgressMetric.EFFORT)
+            if (row.set.effectiveRomPercent() != null) add(ExerciseProgressMetric.ROM)
         }
         else -> buildSet {
             add(ExerciseProgressMetric.MAX_REPS)
@@ -377,6 +443,9 @@ object ExerciseProgress {
             }
             if (effectiveRir(row.set) != null) {
                 add(ExerciseProgressMetric.EFFORT)
+            }
+            if (row.set.effectiveRomPercent() != null) {
+                add(ExerciseProgressMetric.ROM)
             }
         }
     }
@@ -421,6 +490,7 @@ object ExerciseProgress {
             ExerciseProgressMetric.MAX_REPS -> row.reps.toDouble()
             ExerciseProgressMetric.VOLUME -> CompletedSetLoadSemantics.totalExternalTonnageKg(row.set, row.set.effectiveRepEquivalent())
             ExerciseProgressMetric.EFFORT -> effectiveRir(row.set) ?: 0.0
+            ExerciseProgressMetric.ROM -> row.set.effectiveRomPercent()?.toDouble() ?: 0.0
             ExerciseProgressMetric.SETS -> 1.0
             else -> row.amount
         }
@@ -435,6 +505,10 @@ object ExerciseProgress {
             metric == ExerciseProgressMetric.EFFORT -> {
                 val rirs = usable.mapNotNull { effectiveRir(it.set) }
                 if (rirs.isEmpty()) return null else rirs.average()
+            }
+            metric == ExerciseProgressMetric.ROM -> {
+                val roms = usable.mapNotNull { it.set.effectiveRomPercent()?.toDouble() }
+                if (roms.isEmpty()) return null else roms.average()
             }
             else -> score(best)
         }
@@ -456,6 +530,13 @@ object ExerciseProgress {
             ExerciseProgressMetric.SETS -> "${usable.size} series válidas"
             ExerciseProgressMetric.VOLUME -> "${displayNumber(value)} kg de volumen registrado; no incluye peso corporal sin dato"
             ExerciseProgressMetric.EFFORT -> "RIR medio ${displayNumber(value)} (RPE equiv. ${displayNumber((10.0 - value).coerceIn(1.0, 10.0))}) en ${usable.size} series"
+            ExerciseProgressMetric.ROM -> {
+                val romLabels = usable.mapNotNull { it.set.displayRomLabel() }.distinct()
+                val labelNote = if (romLabels.isNotEmpty() && romLabels.any { !it.endsWith("%") }) {
+                    " (${romLabels.joinToString(", ")})"
+                } else ""
+                "ROM medio ${displayNumber(value)} %$labelNote en ${usable.size} series"
+            }
             else -> when {
                 best.mode == LoadModeV2.BODYWEIGHT -> "Peso corporal × ${best.reps} reps"
                 bestLoad == null -> "${CompletedSetLoadSemantics.displayLoad(best.set)} × ${best.reps} reps"
@@ -634,6 +715,7 @@ object ExerciseProgress {
             ExerciseProgressMetric.DURATION,
             ExerciseProgressMetric.VOLUME,
             ExerciseProgressMetric.EFFORT,
+            ExerciseProgressMetric.ROM,
             ExerciseProgressMetric.SETS,
         )
         val selected = metric.takeIf { it in available }
@@ -649,14 +731,15 @@ object ExerciseProgress {
             return raw.map { point ->
                 val key = point.lineage
                 val previous = best[key]
-                val pr = previous == null || if (point.higherIsBetter) point.value > previous else point.value < previous
+                val pr = m != ExerciseProgressMetric.ROM && m != ExerciseProgressMetric.EFFORT &&
+                    (previous == null || if (point.higherIsBetter) point.value > previous else point.value < previous)
                 if (pr) best[key] = point.value
                 point.copy(isPr = pr, breaksBefore = prior != null && prior != point.lineage).also { prior = point.lineage }
             }
         }
 
         val records = available
-            .filter { it != ExerciseProgressMetric.EFFORT }
+            .filter { it != ExerciseProgressMetric.EFFORT && it != ExerciseProgressMetric.ROM }
             .flatMap { m ->
                 history(m).groupBy { it.lineage }.values.map { points ->
                     ExerciseProgressRecord(
@@ -806,6 +889,8 @@ object ExerciseProgress {
                     rirVal != null -> " @ RIR ${displayNumber(rirVal)}"
                     else -> ""
                 }
+                val romLabel = r.set.displayRomLabel()
+                val romPart = romLabel?.let { " · ROM $it" }.orEmpty()
                 ExerciseSessionSetLog(
                     setNumber = idx + 1,
                     weightKg = r.load,
@@ -816,7 +901,8 @@ object ExerciseProgress {
                     isDropSet = isDropSet,
                     isRestPause = isRestPause,
                     isPr = isPr,
-                    displayLine = "$loadPart × $amountPart$intensityPart",
+                    displayLine = "$loadPart × $amountPart$intensityPart$romPart",
+                    romLabel = romLabel,
                 )
             }
             ExerciseSessionLogEntry(

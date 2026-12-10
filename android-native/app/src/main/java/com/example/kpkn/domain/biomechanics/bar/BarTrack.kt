@@ -24,6 +24,7 @@ data class PlateSeed(
     val cy: Float,
     val r: Float,
     val userConfirmed: Boolean,
+    val autoVerified: Boolean = false,
 )
 
 /** Geometric association evidence only; UNINTERRUPTED does not certify semantic object identity. */

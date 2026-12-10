@@ -53,6 +53,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -111,7 +112,9 @@ internal fun restRef02Clock(seconds: Int): String =
 /** «100 × 8 · RIR 2» (`rr().lastSet` del prototipo): carga, cantidad, el esfuerzo anotado y el ROM, si los hay. */
 internal fun restRef02LastSetText(set: CompletedSet, customUnit: String?): String {
     val quantity = restLastSetQuantityText(set, customUnit).removeSuffix(" reps")
-    val load = set.weight.takeIf { it > 0.0 }?.let {
+    val external = com.example.kpkn.domain.workout.CompletedSetLoadSemantics.externalLoadKg(set)
+        ?: set.weight
+    val load = external.takeIf { it > 0.0 }?.let {
         if (it % 1.0 == 0.0) it.toInt().toString() else String.format(Locale.forLanguageTag("es"), "%.1f", it)
     }
     val effort = set.rir?.let { "RIR $it" } ?: set.rpe?.let { "RPE ${if (it % 1.0 == 0.0) it.toInt() else it}" }
@@ -253,31 +256,55 @@ internal fun RestRef02SuggestionRow(
     labelSize: TextUnit,
     valueSize: TextUnit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
 ) {
     val shape = RoundedCornerShape(12.dp)
     Row(
         modifier.fillMaxWidth().heightIn(min = height).clip(shape).background(RestRef02Tokens.SuggestionFill)
             .border(1.dp, RestRef02Tokens.SuggestionBorder, shape)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp).testTag("rest-suggestion-row"),
+            .padding(horizontal = 10.dp, vertical = if (subtitle != null) 4.dp else 0.dp)
+            .testTag("rest-suggestion-row"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(label, Modifier.weight(1f), style = body(labelSize), color = RestRef02Tokens.Ink)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = body(labelSize), color = RestRef02Tokens.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = body(10.sp), color = RestRef02Tokens.Faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         Text(value, style = syne(valueSize), color = RestRef02Tokens.Ink)
         if (onClick != null) Icon(KpknLineIcons.ChevronRight, null, Modifier.size(13.dp), tint = RestRef02Tokens.Muted)
     }
 }
 
-/** Qué dice la fila del sugerido: el sugerido pendiente, el ya aplicado o la referencia del plan. */
-internal data class RestSuggestionLine(val label: String, val seconds: Int, val opensSheet: Boolean)
+/** Qué dice la fila del sugerido: el sugerido pendiente (solo si difiere del plan), el ya aplicado o la referencia del plan. */
+internal data class RestSuggestionLine(
+    val label: String,
+    val seconds: Int,
+    val opensSheet: Boolean,
+    val subtitle: String? = null,
+)
 
-internal fun restSuggestionLine(plannedSeconds: Int, totalSeconds: Int, suggestedSeconds: Int?, adaptiveActive: Boolean): RestSuggestionLine =
-    when {
-        suggestedSeconds != null && !adaptiveActive -> RestSuggestionLine("Descanso sugerido", suggestedSeconds, true)
-        adaptiveActive -> RestSuggestionLine("Sugerido aplicado", totalSeconds, false)
-        else -> RestSuggestionLine("Descanso del plan", if (plannedSeconds > 0) plannedSeconds else totalSeconds, false)
+internal fun restSuggestionLine(
+    plannedSeconds: Int,
+    totalSeconds: Int,
+    suggestedSeconds: Int?,
+    adaptiveActive: Boolean,
+    suggestedReason: String? = null,
+): RestSuggestionLine {
+    val baselinePlanned = if (plannedSeconds > 0) plannedSeconds else totalSeconds
+    val hasDistinctSuggestion = suggestedSeconds != null && suggestedSeconds > 0 && suggestedSeconds != baselinePlanned
+    return when {
+        hasDistinctSuggestion && !adaptiveActive ->
+            RestSuggestionLine("Descanso sugerido", suggestedSeconds!!, true, suggestedReason)
+        adaptiveActive ->
+            RestSuggestionLine("Sugerido aplicado", totalSeconds, false)
+        else ->
+            RestSuggestionLine("Descanso planificado", baselinePlanned, false)
     }
+}
 
 /**
  * Hoja «Descanso sugerido» (`rest-suggestion`): PLANIFICADO → SUGERIDO, los datos que la explican, «Aplicar m:ss» y «Mantener descanso
@@ -291,9 +318,11 @@ internal fun RestSuggestionSheet(
     elapsedSeconds: Int,
     onApply: () -> Unit,
     onDismiss: () -> Unit,
+    reason: String? = null,
 ) {
     LiveSheet(title = "Descanso sugerido", onDismiss = onDismiss, tag = "rest-suggestion-sheet", footer = null) { close ->
-        Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 30.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = if (reason.isNullOrBlank()) 30.dp else 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween) {
             Column {
                 Text("PLANIFICADO", Modifier.padding(bottom = 9.dp), style = body(9.sp, letterSpacing = .7.sp), color = RestRef02Tokens.Faint)
@@ -304,6 +333,14 @@ internal fun RestSuggestionSheet(
                 Text("SUGERIDO", Modifier.padding(bottom = 9.dp), style = body(9.sp, letterSpacing = .7.sp), color = RestRef02Tokens.Faint)
                 Text(KpknSetFormat.rest(suggestedSeconds), style = syne(33.sp), color = RestRef02Tokens.Ink)
             }
+        }
+        if (!reason.isNullOrBlank()) {
+            Text(
+                text = reason,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("rest-suggestion-reason"),
+                style = body(12.sp, FontWeight.Medium),
+                color = RestRef02Tokens.Ink,
+            )
         }
         LiveSheetSubtitle("Sugerencia para este descanso a partir de tu última serie. El temporizador cambia sólo si la aplicas.")
         Column(Modifier.fillMaxWidth().padding(vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -536,6 +573,7 @@ internal fun ColumnScope.RestRef02FullClockPanel(
     overtime: Boolean = remainingSeconds < 0,
     pauseEnabled: Boolean = true,
     decreaseEnabled: Boolean = true,
+    nextNote: String? = null,
 ) {
     Text(
         if (overtime) "Tu descanso se ha cumplido." else "Una pausa antes de la siguiente.",
@@ -557,8 +595,15 @@ internal fun ColumnScope.RestRef02FullClockPanel(
     RestRef02Controls(isPaused, onDecrease, onTogglePause, onIncrease, height = 43.dp, pauseEnabled = pauseEnabled,
         decreaseEnabled = decreaseEnabled)
     suggestion?.let {
-        RestRef02SuggestionRow(it.label, KpknSetFormat.rest(it.seconds), onOpenSuggestion?.takeIf { _ -> it.opensSheet },
-            height = if (compact) 41.dp else 46.dp, labelSize = 12.sp, valueSize = 23.sp)
+        RestRef02SuggestionRow(
+            label = it.label,
+            value = KpknSetFormat.rest(it.seconds),
+            onClick = onOpenSuggestion?.takeIf { _ -> it.opensSheet },
+            height = if (compact) 41.dp else 46.dp,
+            labelSize = 12.sp,
+            valueSize = 23.sp,
+            subtitle = it.subtitle?.takeIf { _ -> !compact && it.opensSheet },
+        )
     }
     Row(
         Modifier.fillMaxWidth().height(IntrinsicSize.Min).drawBehind {
@@ -576,6 +621,7 @@ internal fun ColumnScope.RestRef02FullClockPanel(
             Text(nextTitle ?: "Fin de las series", Modifier.padding(top = 7.dp), style = syne(14.sp, lineHeight = 18.sp),
                 color = RestRef02Tokens.Ink)
             nextDose?.let { Text(it, Modifier.padding(top = 5.dp), style = body(10.sp), color = RestRef02Tokens.Muted) }
+            nextNote?.let { Text(it, Modifier.padding(top = 3.dp), style = body(9.5.sp), color = RestRef02Tokens.Faint) }
         }
     }
     Spacer(Modifier.weight(1f))

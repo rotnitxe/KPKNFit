@@ -14,6 +14,14 @@ enum class BodyMetric {
     CHEST,
     ARM,
     THIGH,
+    ARM_LEFT,
+    ARM_RIGHT,
+    THIGH_LEFT,
+    THIGH_RIGHT,
+    CALF_LEFT,
+    CALF_RIGHT,
+    FOREARM_LEFT,
+    FOREARM_RIGHT,
 }
 @Serializable
 enum class BodyMetricSource {

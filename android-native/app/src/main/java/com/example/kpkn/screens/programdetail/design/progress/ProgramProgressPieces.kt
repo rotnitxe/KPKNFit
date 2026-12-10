@@ -1,23 +1,34 @@
 package com.example.kpkn.screens.programdetail.design.progress
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -27,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
@@ -35,10 +47,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.kpkn.domain.training.progress.LiftTrendStatus
 import com.example.kpkn.screens.onboarding.design.formatDecimalEs
 import com.example.kpkn.screens.onboarding.design.formatSignedDecimalEs
@@ -51,6 +65,14 @@ import com.example.kpkn.screens.programdetail.design.structure.StructureModule
 import com.example.kpkn.screens.programdetail.design.structure.StructureModuleHeader
 import com.example.kpkn.screens.programdetail.design.structure.StructureMuted
 import com.example.kpkn.screens.programdetail.design.structure.tabular
+import com.example.kpkn.screens.progress.design.charts.AdaptiveMetricItem
+import com.example.kpkn.screens.progress.design.charts.EffortDisplayScale
+import com.example.kpkn.screens.progress.design.charts.EffortScaleMiniToggle
+import com.example.kpkn.screens.progress.design.charts.KpknAdaptiveMetricStrip
+import com.example.kpkn.screens.progress.design.charts.KpknWeeklyEvolutionChart
+import com.example.kpkn.screens.progress.design.charts.WeeklyChartMode
+import com.example.kpkn.screens.progress.design.charts.formatPrimary
+import com.example.kpkn.screens.progress.design.charts.formatValue
 import com.example.kpkn.ui.components.icons.KpknLineIcons
 import java.util.Locale
 
@@ -71,38 +93,315 @@ private val TonnageZoneHeight = 44.dp
 private val PlannedOutline = Color(0x30FFFFFF)
 
 /**
- * Resumen (g-summary / g-empty): el periodo como eyebrow, una frase y tres cifras. Con tendencia, «92 %» con «12 de 13 sesiones», las
- * series «de 264 planificadas» y el tonelaje con su comparación; recién empezado, «2/5» «sesiones», «de 64» y el periodo.
+ * Módulo 1 · Pulso del Programa: diseño plano sin cajas anidadas, anillo compacto de cumplimiento,
+ * titular honesto, 3 métricas adaptativas sin truncado y tira compacta de consistencia semanal.
  */
 @Composable
-internal fun ProgressSummaryModule(ui: ProgramProgressUi, modifier: Modifier = Modifier) {
+internal fun ProgressSummaryModule(
+    ui: ProgramProgressUi,
+    modifier: Modifier = Modifier,
+    effortScale: EffortDisplayScale = EffortDisplayScale.RIR,
+    onToggleEffortScale: (() -> Unit)? = null,
+) {
     val kpis = ui.kpis
     val sessionWord = if (kpis.sessionsPlanned == 1) "sesión" else "sesiones"
     val tonnage = formatDecimalEs(kpis.tonnageKg / 1000.0, 1)
-    val tiles = if (ui.early) {
-        listOf(
-            ProgressKpiText("Cumplimiento", "${kpis.sessionsDone}/${kpis.sessionsPlanned}", footer = "sesiones"),
-            ProgressKpiText("Series", kpis.setsDone.toString(), footer = "de ${kpis.setsPlanned}"),
-            ProgressKpiText("Tonelaje", "$tonnage t", footer = ui.tonnageFooter),
-        )
-    } else {
-        listOf(
-            ProgressKpiText(
-                label = "Cumplimiento",
-                value = kpis.compliancePct?.toString() ?: "—",
-                unit = kpis.compliancePct?.let { " %" },
-                footer = "${kpis.sessionsDone} de ${kpis.sessionsPlanned} $sessionWord",
+    val metrics = buildList {
+        add(
+            AdaptiveMetricItem(
+                label = "Series",
+                value = kpis.setsDone.toString(),
+                footer = if (ui.early) "de ${kpis.setsPlanned}" else "de ${kpis.setsPlanned} planificadas",
             ),
-            ProgressKpiText("Series", kpis.setsDone.toString(), footer = "de ${kpis.setsPlanned} planificadas"),
-            ProgressKpiText("Tonelaje", tonnage, unit = " t", footer = ui.tonnageFooter),
+        )
+        add(
+            AdaptiveMetricItem(
+                label = "Tonelaje",
+                value = tonnage,
+                unit = " t",
+                footer = ui.tonnageFooter,
+            ),
+        )
+        if (kpis.meanRir != null) {
+            add(
+                AdaptiveMetricItem(
+                    label = "${effortScale.label} medio",
+                    value = effortScale.formatValue(kpis.meanRir),
+                    footer = kpis.meanPlannedRir?.let { "plan ${effortScale.formatValue(it)}" }
+                        ?: "${kpis.sessionsDone} de ${kpis.sessionsPlanned} $sessionWord",
+                    interactiveHint = onToggleEffortScale != null,
+                    onClick = onToggleEffortScale,
+                ),
+            )
+        } else {
+            add(
+                AdaptiveMetricItem(
+                    label = "${effortScale.label} medio",
+                    value = "—",
+                    footer = "sin registro",
+                    interactiveHint = onToggleEffortScale != null,
+                    onClick = onToggleEffortScale,
+                ),
+            )
+        }
+    }
+
+    StructureModule(modifier = modifier.testTag("progreso_resumen")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = ui.periodLabel.uppercase(SpanishLocale), style = StructureEyebrowStyle, color = StructureMuted)
+                Spacer(Modifier.height(4.dp))
+                Text(text = ui.headline, style = ProgressHeadlineStyle, color = StructureInk)
+            }
+            AdherenceCompactRing(
+                pct = kpis.compliancePct,
+                sessionsDone = kpis.sessionsDone,
+                sessionsPlanned = kpis.sessionsPlanned,
+                early = ui.early,
+                sessionWord = sessionWord,
+            )
+        }
+
+        ProgressSectionDivider()
+        KpknAdaptiveMetricStrip(items = metrics)
+
+        val adherence = ui.adherence
+        if (adherence != null && adherence.weeks.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                adherence.weeks.forEach { week ->
+                    Row(
+                        modifier = Modifier
+                            .background(Color(0x0AFFFFFF), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = week.label,
+                            style = ProgressBarLabelStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = StructureMuted,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            week.cells.forEach { cell ->
+                                val bg = when (cell) {
+                                    AdherenceCell.DONE -> ProgressDone
+                                    AdherenceCell.MISSED -> ProgressDanger.copy(alpha = 0.65f)
+                                    AdherenceCell.FUTURE -> Color(0x28FFFFFF)
+                                }
+                                Box(Modifier.size(7.dp).background(bg, RoundedCornerShape(2.dp)))
+                            }
+                        }
+                    }
+                }
+            }
+            val repeatedOmitted = adherence.mostOmitted.filter { it.count >= 2 }
+            if (repeatedOmitted.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Omitidos ≥2 veces: ${repeatedOmitted.joinToString(" · ") { "${it.name} (${it.count})" }}",
+                    style = StructureCaptionStyle,
+                    color = StructureFaint,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdherenceCompactRing(
+    pct: Int?,
+    sessionsDone: Int,
+    sessionsPlanned: Int,
+    early: Boolean,
+    sessionWord: String,
+) {
+    val ringText = when {
+        early -> "$sessionsDone/$sessionsPlanned"
+        pct != null -> "$pct %"
+        else -> "—"
+    }
+    val progress = when {
+        pct != null -> (pct / 100f).coerceIn(0f, 1f)
+        sessionsPlanned > 0 -> (sessionsDone.toFloat() / sessionsPlanned).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$ringText, $sessionsDone de $sessionsPlanned $sessionWord"
+        },
+    ) {
+        Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val stroke = 4.dp.toPx()
+                val inset = stroke / 2f
+                val arcSize = Size(size.width - stroke, size.height - stroke)
+                drawArc(
+                    color = Color.White.copy(alpha = 0.10f),
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(inset, inset),
+                    size = arcSize,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                if (progress > 0f) {
+                    drawArc(
+                        color = ProgressDone,
+                        startAngle = -90f,
+                        sweepAngle = 360f * progress,
+                        useCenter = false,
+                        topLeft = Offset(inset, inset),
+                        size = arcSize,
+                        style = Stroke(width = stroke, cap = StrokeCap.Round),
+                    )
+                }
+            }
+            Text(
+                text = ringText,
+                style = ProgressBarLabelStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "'tnum' 1"),
+                color = StructureInk,
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = "$sessionsDone de $sessionsPlanned $sessionWord",
+            style = ProgressBarLabelStyle.copy(fontFeatureSettings = "'tnum' 1"),
+            color = StructureFaint,
+            maxLines = 1,
         )
     }
-    StructureModule(modifier = modifier.testTag("progreso_resumen")) {
-        Text(text = ui.periodLabel.uppercase(SpanishLocale), style = StructureEyebrowStyle, color = StructureMuted)
-        Spacer(Modifier.height(4.dp))
-        Text(text = ui.headline, style = ProgressHeadlineStyle, color = StructureInk)
-        Spacer(Modifier.height(4.dp))
-        ProgressKpiRow(tiles)
+}
+
+/**
+ * Módulo 2 · Evolución semanal: unifica Series duras, Tonelaje acumulado y Esfuerzo (RIR ↔ RPE)
+ * en un único lienzo interactivo con burbuja táctil.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ProgramWeeklyEvolutionModule(
+    ui: ProgramProgressUi,
+    effortScale: EffortDisplayScale,
+    onEffortScaleChange: (EffortDisplayScale) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val weeks = ui.weeklyEvolution
+    if (weeks.isEmpty()) return
+
+    var mode by rememberSaveable { mutableStateOf(WeeklyChartMode.SERIES) }
+    var selectedWeek by remember(weeks, mode) { mutableStateOf<Int?>(null) }
+    val activeIdx = (selectedWeek ?: weeks.lastIndex).coerceIn(weeks.indices)
+    val activeWeek = weeks[activeIdx]
+
+    StructureModule(modifier = modifier.testTag("progreso_evolucion_semanal")) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "EVOLUCIÓN SEMANAL",
+                style = StructureEyebrowStyle,
+                color = StructureMuted,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+            ProgressSmallSegment(
+                options = WeeklyChartMode.entries.map { it.label },
+                selected = mode.ordinal,
+                onSelect = {
+                    mode = WeeklyChartMode.entries[it]
+                    selectedWeek = null
+                },
+                modifier = Modifier.width(204.dp).testTag("evolucion_mode_toggle"),
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        if (mode == WeeklyChartMode.EFFORT) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val planText = activeWeek.plannedRirMean?.let { "Plan objetivo: ${effortScale.formatPrimary(it)}" }
+                    ?: "Esfuerzo registrado por semana"
+                Text(
+                    text = planText,
+                    style = StructureCaptionStyle.tabular(),
+                    color = StructureMuted,
+                    modifier = Modifier.weight(1f),
+                )
+                EffortScaleMiniToggle(scale = effortScale, onSelect = onEffortScaleChange)
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val primaryReadout = if (mode == WeeklyChartMode.SERIES) {
+                    "${activeWeek.label}: ${activeWeek.setsDone} / ${activeWeek.setsPlanned} series"
+                } else {
+                    "${activeWeek.label}: ${formatDecimalEs(activeWeek.tonnageKg / 1000.0, 1)} t"
+                }
+                Text(text = primaryReadout, style = StructureCaptionStyle.tabular(), color = StructureInk)
+                val rightNote = activeWeek.rirMean?.let { effortScale.formatPrimary(it) }
+                    ?: "${activeWeek.sessionsDone}/${activeWeek.sessionsPlanned} ses."
+                Text(text = rightNote, style = StructureCaptionStyle.tabular(), color = StructureFaint)
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        KpknWeeklyEvolutionChart(
+            weeks = weeks,
+            mode = mode,
+            effortScale = effortScale,
+            selectedIndex = selectedWeek,
+            onSelectWeek = { selectedWeek = it },
+        )
+
+        Spacer(Modifier.height(8.dp))
+        when (mode) {
+            WeeklyChartMode.SERIES -> {
+                ProgressLegend(modifier = Modifier.padding(top = 0.dp)) {
+                    ProgressLegendItem("Hechas") { ProgressDot(ProgressMus) }
+                    ProgressLegendItem("Planificadas") { Box(Modifier.size(7.dp).drawBehind { drawDashedCircle() }) }
+                }
+                ui.weekNote?.let {
+                    Text(text = it, style = StructureCaptionStyle, color = StructureFaint, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+            WeeklyChartMode.TONNAGE -> {
+                val mins = durationText(ui.totals.minutes)
+                Text(
+                    text = "Acumulado: ${formatDecimalEs(ui.totals.tonnageKg / 1000.0, 1)} t · ${thousands(ui.totals.reps)} reps · $mins",
+                    style = StructureCaptionStyle.tabular(),
+                    color = StructureFaint,
+                )
+            }
+            WeeklyChartMode.EFFORT -> {
+                val effortNote = ui.effort?.note
+                val hint = if (effortScale == EffortDisplayScale.RIR) "Menor RIR = más cerca del fallo" else "Mayor RPE = más cerca del fallo"
+                Text(
+                    text = effortNote ?: hint,
+                    style = StructureCaptionStyle,
+                    color = if (effortNote != null) ProgressEne else StructureFaint,
+                )
+            }
+        }
     }
 }
 
@@ -170,7 +469,13 @@ internal fun ProgressLiftItem(row: ProgressLiftRow, onClick: (() -> Unit)?, divi
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = row.name, style = ProgressLiftNameStyle, color = StructureInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = row.name,
+                    style = ProgressLiftNameStyle.copy(lineBreak = LineBreak.Heading),
+                    color = StructureInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row(modifier = Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     LiftStatusCapsule(status = row.status)
                     Spacer(Modifier.width(6.dp))
@@ -192,7 +497,10 @@ internal fun ProgressLiftItem(row: ProgressLiftRow, onClick: (() -> Unit)?, divi
                     color = StructureInk,
                     maxLines = 1,
                 )
-                Text(text = formatLiftDelta(row.deltaKg), style = ProgressLiftDeltaStyle, color = color, maxLines = 1)
+                val deltaText = formatLiftDelta(row.deltaKg).let { d ->
+                    if (d.isNotEmpty() && d != "±0") "$d kg" else d
+                }
+                Text(text = deltaText, style = ProgressLiftDeltaStyle, color = color, maxLines = 1)
             }
         }
     }
@@ -251,6 +559,7 @@ private fun WeekBar(week: ProgressWeekBar, scale: Int, modifier: Modifier = Modi
     ) {
         Box(
             Modifier
+                .widthIn(max = 40.dp)
                 .fillMaxWidth()
                 .fillMaxHeight(week.planned.toFloat() / scale)
                 .drawBehind { drawDashedOutline() },
@@ -258,6 +567,7 @@ private fun WeekBar(week: ProgressWeekBar, scale: Int, modifier: Modifier = Modi
         if (week.done > 0) {
             Box(
                 Modifier
+                    .widthIn(max = 40.dp)
                     .fillMaxWidth()
                     .fillMaxHeight(week.done.toFloat() / scale)
                     .alpha(if (week.isCurrent) 1f else 0.85f)

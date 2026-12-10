@@ -28,10 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +64,7 @@ private const val PROLOGUE_FALL = 0.6f
 private const val PROLOGUE_DROP = 22f
 private const val PROLOGUE_TEXT_AT = 0.9f
 private const val PROLOGUE_NOTE_AT = 1.7f
-private const val PROLOGUE_CTA_AT = 1.8f
+private const val PROLOGUE_CTA_AT = 0.25f
 private const val PROLOGUE_SETTLED = 2.2f
 private const val PROLOGUE_REVEAL = 0.3f
 
@@ -215,28 +211,29 @@ internal fun WizardPrologueContent(time: () -> Float, onStart: () -> Unit) {
                 modifier = Modifier.prologueReveal(PROLOGUE_NOTE_AT, time),
             )
         }
-        // El mismo botón de llamada a la acción que el de la pantalla de arranque: píldora circular de tinta cálida.
-        Button(
-            onClick = onStart,
-            enabled = ready,
-            shape = CircleShape,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = WizardColors.cta,
-                contentColor = WizardColors.ctaContent,
-                disabledContainerColor = WizardColors.cta,
-                disabledContentColor = WizardColors.ctaContent,
-            ),
+        Column(
             modifier = Modifier
-                .heightIn(min = WizardSpacing.touchTarget)
-                .widthIn(min = 168.dp)
-                .testTag("setup-prologue-start")
+                .fillMaxWidth()
+                .padding(bottom = 8.dp)
                 .graphicsLayer {
                     val a = seg(time(), PROLOGUE_CTA_AT, PROLOGUE_CTA_AT + 0.35f)
                     alpha = eOutCubic(a)
-                    translationY = (1f - eOutCubic(a)) * 20f
+                    translationY = (1f - eOutCubic(a)) * 16f
                 },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("Vamos", style = WizardTypography.cta)
+            Text(
+                text = "Empezar",
+                style = WizardTypography.note,
+                color = WizardColors.textMuted,
+            )
+            WizardCheckButton(
+                enabled = ready,
+                label = "Empezar",
+                onClick = onStart,
+                testTag = "setup-prologue-start",
+            )
         }
     }
 }

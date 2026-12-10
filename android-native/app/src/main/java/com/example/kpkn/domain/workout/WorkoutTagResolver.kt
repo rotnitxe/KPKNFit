@@ -27,6 +27,16 @@ object WorkoutTagResolver {
         return stripped.lowercase().replace("\\s+".toRegex(), " ").trim()
     }
 
+    fun normalizeBrand(brand: String?): String =
+        brand?.trim()?.lowercase()?.replace(Regex("\\s+"), " ").orEmpty()
+
+    fun identityMatches(
+        leftName: String?,
+        leftBrand: String?,
+        rightName: String?,
+        rightBrand: String?,
+    ): Boolean = namesMatch(leftName, rightName) && normalizeBrand(leftBrand) == normalizeBrand(rightBrand)
+
     fun namesMatch(left: String?, right: String?): Boolean {
         val a = normalizeName(left.orEmpty())
         val b = normalizeName(right.orEmpty())
@@ -117,6 +127,9 @@ object WorkoutTagResolver {
     ): WorkoutTag? {
         val needle = preferred?.trim().orEmpty()
         if (needle.isEmpty()) return null
+        if (isInternalId(needle)) {
+            return tags.firstOrNull { it.id == needle }
+        }
         return tags.firstOrNull { it.id == needle || namesMatch(it.name, needle) }
     }
 
@@ -207,17 +220,29 @@ object WorkoutTagResolver {
     ): Boolean {
         val id = set.tagId?.trim().orEmpty()
         if (id.isNotEmpty()) {
-            return id == tag.id || namesMatch(id, tag.name)
+            return if (isInternalId(id)) {
+                id == tag.id
+            } else {
+                id == tag.id || namesMatch(id, tag.name)
+            }
         }
         val name = set.tagName?.trim().orEmpty()
         if (name.isNotEmpty()) {
             return namesMatch(name, tag.name)
         }
         if (!logExerciseTagId.isNullOrBlank()) {
-            return logExerciseTagId == tag.id || namesMatch(logExerciseTagId, tag.name)
+            return if (isInternalId(logExerciseTagId)) {
+                logExerciseTagId == tag.id
+            } else {
+                logExerciseTagId == tag.id || namesMatch(logExerciseTagId, tag.name)
+            }
         }
         if (!logExerciseTag.isNullOrBlank()) {
-            return logExerciseTag == tag.id || namesMatch(logExerciseTag, tag.name)
+            return if (isInternalId(logExerciseTag)) {
+                logExerciseTag == tag.id
+            } else {
+                logExerciseTag == tag.id || namesMatch(logExerciseTag, tag.name)
+            }
         }
         return tag.ownsUntaggedHistory
     }

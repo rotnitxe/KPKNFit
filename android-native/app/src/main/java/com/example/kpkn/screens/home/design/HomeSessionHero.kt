@@ -1,8 +1,12 @@
 package com.example.kpkn.screens.home.design
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -13,6 +17,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -86,6 +91,8 @@ internal data class HomeHeroActions(
     val onOpenCompetition: (() -> Unit)? = null,
     /** Tocar la cuenta atrás abre la página «Competencias» (c-hub). */
     val onOpenCountdown: (() -> Unit)? = null,
+    /** Compartir historia de una sesión completada directamente desde Inicio. */
+    val onShareStory: (() -> Unit)? = null,
 )
 
 /** Días de la semana en español, de lunes a domingo, en minúscula (para «Siguiente: jueves»). */
@@ -110,7 +117,12 @@ internal fun HomeSessionHero(
             .testTag("home-hero")
             .tourAnchor(TourAnchors.HOME_SESION),
     ) {
-        HeroKicker(kicker = state.kicker, done = state.mode == HomeHeroMode.DONE, badge = state.advisoryBadge)
+        HeroKicker(
+            kicker = state.kicker,
+            done = state.mode == HomeHeroMode.DONE,
+            badge = state.advisoryBadge,
+            onShareStory = actions.onShareStory,
+        )
         Spacer(Modifier.height(8.dp))
         HeroTitle(text = state.title)
         if (state.lines.isNotEmpty()) {
@@ -155,36 +167,78 @@ internal fun HomeSessionHero(
  * como insignia. Si no cabe a su lado, baja a una línea propia, a la izquierda, y así el aviso no se corta.
  */
 @Composable
-private fun HeroKicker(kicker: String, done: Boolean, badge: String?) {
-    if (badge == null) {
+private fun HeroKicker(
+    kicker: String,
+    done: Boolean,
+    badge: String?,
+    onShareStory: (() -> Unit)? = null,
+) {
+    val sharePill: (@Composable () -> Unit)? = if (done && onShareStory != null) {
+        { HeroShareStoryPill(onClick = onShareStory) }
+    } else null
+
+    if (badge == null && sharePill == null) {
         HeroKickerText(kicker = kicker, done = done)
         return
     }
-    Layout(
-        content = {
-            HeroKickerText(kicker = kicker, done = done)
-            HeroBadge(text = badge)
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) { measurables, constraints ->
-        val gap = 8.dp.roundToPx()
-        val maxWidth = constraints.maxWidth
-        val kickerPlaceable = measurables[0].measure(Constraints(maxWidth = maxWidth))
-        val badgeWidth = measurables[1].maxIntrinsicWidth(24.dp.roundToPx())
-        if (kickerPlaceable.width + gap + badgeWidth <= maxWidth) {
-            val badgePlaceable = measurables[1].measure(Constraints(maxWidth = maxWidth - kickerPlaceable.width - gap))
-            val height = maxOf(kickerPlaceable.height, badgePlaceable.height)
-            layout(maxWidth, height) {
-                kickerPlaceable.placeRelative(0, (height - kickerPlaceable.height) / 2)
-                badgePlaceable.placeRelative(kickerPlaceable.width + gap, (height - badgePlaceable.height) / 2)
+    if (badge == null && sharePill != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(Modifier.weight(1f)) {
+                HeroKickerText(kicker = kicker, done = done)
             }
-        } else {
-            val badgePlaceable = measurables[1].measure(Constraints(maxWidth = maxWidth))
-            layout(maxWidth, kickerPlaceable.height + gap + badgePlaceable.height) {
-                kickerPlaceable.placeRelative(0, 0)
-                badgePlaceable.placeRelative(0, kickerPlaceable.height + gap)
+            Spacer(Modifier.width(8.dp))
+            sharePill()
+        }
+        return
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(Modifier.weight(1f)) {
+                HeroKickerText(kicker = kicker, done = done)
+            }
+            if (sharePill != null) {
+                Spacer(Modifier.width(8.dp))
+                sharePill()
             }
         }
+        badge?.let { HeroBadge(text = it) }
+    }
+}
+
+@Composable
+private fun HeroShareStoryPill(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .height(28.dp)
+            .clip(KpknShape.pill)
+            .background(KpknSurface.inset)
+            .border(1.dp, androidx.compose.ui.graphics.Color(0x22FFFFFF), KpknShape.pill)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp)
+            .testTag("home-hero-share-story"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.Share,
+            contentDescription = null,
+            modifier = Modifier.size(13.dp),
+            tint = WizardColors.text,
+        )
+        Text(
+            text = "Historia",
+            style = KpknType.caption,
+            color = WizardColors.text,
+            maxLines = 1,
+        )
     }
 }
 

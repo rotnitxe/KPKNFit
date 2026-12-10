@@ -734,6 +734,60 @@ class NutritionViewModelTest {
         assertEquals(2, vm.completedTrainingDay.value.activities.size)
     }
 
+    @Test
+    fun `past logged day without snapshot still fills weekStrip ring and day goals when plan is active`() {
+        val anchorToday = LocalDate.of(2026, 11, 28)
+        val x25 = anchorToday.minusDays(3)
+        val j26 = anchorToday.minusDays(2)
+        val clock = FakeAppClock(anchorToday.atStartOfDay(santiago).toInstant().plusSeconds(36_000))
+        val dayVm = dayViewModel(clock)
+        collectors += testScope.launch { dayVm.weekStrip.collect { } }
+        collectors += testScope.launch { dayVm.goals.collect { } }
+
+        val activePlan = NutritionPlan(
+            id = "plan-nov",
+            name = "Definición",
+            calorieTarget = 2_500,
+            proteinGoal = 160,
+            carbGoal = 250,
+            fatGoal = 70,
+            isActive = true,
+            createdAt = j26.toString(),
+        )
+        nutritionRepo.addNutritionPlan(activePlan)
+        nutritionRepo.setActiveNutritionPlanId(activePlan.id)
+
+        val logJ26 = NutritionLog(
+            id = "log-j26",
+            date = "${j26}T13:00:00-03:00",
+            mealType = MealType.LUNCH,
+            foods = listOf(LoggedFood(id = "f-j26", foodName = "Pollo y arroz", amount = 500.0, calories = 2_300.0, protein = 135.0, carbs = 280.0, fats = 67.0)),
+        )
+        val logX25 = NutritionLog(
+            id = "log-x25",
+            date = "${x25}T13:00:00-03:00",
+            mealType = MealType.LUNCH,
+            foods = listOf(LoggedFood(id = "f-x25", foodName = "Comida", amount = 400.0, calories = 2_600.0)),
+        )
+        kotlinx.coroutines.runBlocking {
+            nutritionRepo.databaseForTests().nutritionDao().insertDailyGoalSnapshot(
+                DailyGoalSnapshot(date = x25.toString(), planId = activePlan.id, calorieTargetKcal = 2_200, proteinGoalG = 150, carbGoalG = 230, fatGoalG = 65).toEntity(),
+            )
+            nutritionRepo.saveNutritionLog(logX25)
+            nutritionRepo.saveNutritionLog(logJ26)
+            nutritionRepo.publishNutritionPlanCommit()
+        }
+
+        val stripByDate = dayVm.weekStrip.value.associateBy { it.date }
+        assertEquals(2_200, stripByDate.getValue(x25.toString()).kcalGoal)
+        assertEquals(2_500, stripByDate.getValue(j26.toString()).kcalGoal)
+        assertEquals(2_300, stripByDate.getValue(j26.toString()).kcal)
+
+        dayVm.setSelectedDate(j26.toString())
+        val selectedGoals = dayVm.goals.value as DayGoalsResult.Present
+        assertEquals(2_500, selectedGoals.goals.calorieGoal)
+    }
+
     // ─── Wizard State ──────────────────────────────────────────────────────
 
     // TODO: Re-enable when showWizard is added to NutritionViewModel

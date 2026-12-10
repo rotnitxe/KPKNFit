@@ -20,6 +20,7 @@ import com.example.kpkn.domain.training.progress.WeeklyWorkEngine
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
 import com.example.kpkn.screens.programdetail.design.programPhaseColor
 import com.example.kpkn.screens.programdetail.design.programPhaseOf
+import com.example.kpkn.screens.progress.design.charts.WeeklyEvolutionPoint
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
@@ -61,6 +62,8 @@ internal data class ProgressKpis(
     val setsDone: Int,
     val setsPlanned: Int,
     val tonnageKg: Double,
+    val meanRir: Double? = null,
+    val meanPlannedRir: Double? = null,
 ) {
     /** Cumplimiento de sesiones en %, con tope del 100 %; null si no había ninguna sesión prevista. */
     val compliancePct: Int?
@@ -152,6 +155,8 @@ internal data class ProgramProgressUi(
     val isRoutine: Boolean = false,
     /** Todos los ejercicios del programa en el alcance (registrados primero, seguidos de planificados sin registro). */
     val programExercises: List<ProgramExerciseProgressSummary> = emptyList(),
+    /** Evolución semanal unificada (series, tonelaje y esfuerzo) para el lienzo interactivo. */
+    val weeklyEvolution: List<WeeklyEvolutionPoint> = emptyList(),
 ) {
     /** Ejercicios con sesiones en el alcance. */
     val allLiftsCount: Int
@@ -220,13 +225,33 @@ internal fun buildProgramProgress(
     val shortfall = started.firstOrNull { week ->
         week in shownWeeks && week.id != nowWeekId && week.plannedSets - doneOf(week) > SHORTFALL_SETS
     }
+    val weekRirs = work.mapNotNull { it.rirMean }
+    val plannedRirs = scopeWeeks.mapNotNull { it.plannedRir }
     val kpis = ProgressKpis(
         sessionsDone = loggedSessions.size,
         sessionsPlanned = started.sumOf { it.requiredSessionIds.size },
         setsDone = work.sumOf { it.hardSets },
         setsPlanned = started.sumOf { it.plannedSets },
         tonnageKg = work.sumOf { it.tonnageKg },
+        meanRir = weekRirs.takeIf { it.isNotEmpty() }?.let { Math.round(it.average() * 10.0) / 10.0 },
+        meanPlannedRir = plannedRirs.takeIf { it.isNotEmpty() }?.let { Math.round(it.average() * 10.0) / 10.0 },
     )
+    val weeklyEvolution = shownWeeks.map { week ->
+        val weekWork = workByWeek[week.id]
+        val weekSessionsDone = loggedSessions.count { it.first == week.id }
+        WeeklyEvolutionPoint(
+            label = "S${week.position + 1}",
+            setsDone = weekWork?.hardSets ?: 0,
+            setsPlanned = week.plannedSets,
+            tonnageKg = weekWork?.tonnageKg ?: 0.0,
+            rirMean = weekWork?.rirMean,
+            plannedRirMean = week.plannedRir,
+            sessionsDone = weekSessionsDone,
+            sessionsPlanned = week.requiredSessionIds.size,
+            phaseColor = week.color,
+            isCurrent = week.id == nowWeekId,
+        )
+    }
     val early = trends.none { it.status != LiftTrendStatus.NO_TREND }
     val deloadWeek = programWeeks.firstOrNull { it.isDeload && (currentPosition < 0 || it.position > currentPosition) }
     val loggedExerciseSummaries = rows.map { row ->
@@ -339,6 +364,7 @@ internal fun buildProgramProgress(
         },
         isRoutine = routine != null,
         programExercises = loggedExerciseSummaries + plannedSummaries,
+        weeklyEvolution = weeklyEvolution,
     )
 }
 
@@ -448,7 +474,7 @@ private fun headlineOf(hasLogs: Boolean, trends: List<LiftTrend>): String {
     val withTrend = trends.filter { it.status != LiftTrendStatus.NO_TREND }
     if (withTrend.isEmpty()) return "Aún no hay tendencia. Con 2 sesiones de cada ejercicio empezamos a comparar."
     val up = withTrend.count { it.status == LiftTrendStatus.UP }
-    val summary = "Subes en $up de ${withTrend.size} básicos."
+    val summary = "Subes en $up de ${withTrend.size} ejercicios."
     val stalled = trends.firstOrNull { it.status == LiftTrendStatus.STAGNANT }
     val down = trends.firstOrNull { it.status == LiftTrendStatus.DOWN }
     return when {

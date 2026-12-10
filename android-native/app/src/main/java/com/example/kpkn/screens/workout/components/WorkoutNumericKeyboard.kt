@@ -95,6 +95,7 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -110,6 +111,7 @@ import com.example.kpkn.domain.workout.LiveInputFieldKind
 import com.example.kpkn.domain.workout.LiveKeypadDraft
 import com.example.kpkn.screens.onboarding.design.WizardColors
 import com.example.kpkn.screens.onboarding.design.WizardFonts
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -227,11 +229,19 @@ internal fun WorkoutNumericKeyboardDialog(
         }
     }
 
+    val initialParentStep = remember { LiveInputDockEngine.clampStepKg(loadStepKg) }
     var currentMode by remember(initialMode) { mutableStateOf(initialMode) }
     var currentLoadStepKg by remember(loadStepKg) { mutableDoubleStateOf(LiveInputDockEngine.clampStepKg(loadStepKg)) }
     var stepDrawerOpen by remember { mutableStateOf(false) }
     var showingCustomInput by remember { mutableStateOf(false) }
     var customInputText by remember { mutableStateOf("") }
+
+    val handleDismiss: () -> Unit = {
+        if (abs(currentLoadStepKg - initialParentStep) > 1e-4) {
+            onLoadStepKgChange?.invoke(initialParentStep)
+        }
+        onDismiss()
+    }
 
     val activeField = effectiveFields[activeFieldIndex]
     val activeDraft = stagedDrafts[activeFieldIndex]
@@ -252,7 +262,7 @@ internal fun WorkoutNumericKeyboardDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = handleDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(
@@ -260,7 +270,7 @@ internal fun WorkoutNumericKeyboardDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.48f))
                 .pointerInput(Unit) {
-                    detectTapGestures { onDismiss() }
+                    detectTapGestures { handleDismiss() }
                 },
             contentAlignment = Alignment.BottomCenter,
         ) {
@@ -292,90 +302,153 @@ internal fun WorkoutNumericKeyboardDialog(
                         .align(Alignment.CenterHorizontally),
                 )
 
-                // Dock Header Row (FlowRow evita solapamiento/recorte en teléfonos de 320–360 dp)
-                FlowRow(
+                // Banda 1: Campos (o título) a la izquierda + selector Deslizar/Teclado a la derecha
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                        .heightIn(min = 32.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    itemVerticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Left Group: Tabs or Kicker + Step Selector
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (showFieldTabs && effectiveFields.size > 1) {
-                            // Segmented Field Tabs (KG ↔ REPS)
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(DockWellBg)
-                                    .border(1.dp, DockHairline, CircleShape)
-                                    .padding(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                effectiveFields.forEachIndexed { index, field ->
-                                    val isSelected = index == activeFieldIndex
-                                    val fieldDraft = stagedDrafts.getOrNull(index)
-                                    val valText = fieldDraft?.text?.ifBlank { "—" } ?: "—"
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(if (isSelected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
-                                            .clickable(role = Role.Tab) {
-                                                activeFieldIndex = index
-                                                stepDrawerOpen = false
-                                            }
-                                            .semantics { contentDescription = "Editar ${field.label}" }
-                                            .testTag("workout-numeric-keyboard-tab-$index")
-                                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = field.label,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            style = dockInlineTextStyle(
-                                                sizeSp = 11f,
-                                                weight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                                color = if (isSelected) DockInk else DockFaint,
-                                            ),
-                                        )
-                                        Text(
-                                            text = valText,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            style = dockInlineTextStyle(
-                                                sizeSp = 11f,
-                                                weight = FontWeight.Bold,
-                                                color = if (isSelected) DockInk else DockMuted,
-                                            ),
-                                        )
-                                    }
+                    if (showFieldTabs && effectiveFields.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(DockWellBg)
+                                .border(1.dp, DockHairline, CircleShape)
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            effectiveFields.forEachIndexed { index, field ->
+                                val isSelected = index == activeFieldIndex
+                                val fieldDraft = stagedDrafts.getOrNull(index)
+                                val valText = fieldDraft?.text?.ifBlank { "—" } ?: "—"
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) Color.White.copy(alpha = 0.12f) else Color.Transparent)
+                                        .clickable(role = Role.Tab) {
+                                            activeFieldIndex = index
+                                            stepDrawerOpen = false
+                                        }
+                                        .semantics { contentDescription = "Editar ${field.label}" }
+                                        .testTag("workout-numeric-keyboard-tab-$index")
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = field.label,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = dockInlineTextStyle(
+                                            sizeSp = 11f,
+                                            weight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = if (isSelected) DockInk else DockFaint,
+                                        ),
+                                    )
+                                    Text(
+                                        text = valText,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        style = dockInlineTextStyle(
+                                            sizeSp = 11f,
+                                            weight = FontWeight.Bold,
+                                            color = if (isSelected) DockInk else DockMuted,
+                                        ),
+                                    )
                                 }
                             }
-                        } else {
-                            // Single Field Kicker
+                        }
+                    } else {
+                        Text(
+                            text = activeTitle.uppercase(),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            style = dockInlineTextStyle(
+                                sizeSp = 10.5f,
+                                weight = FontWeight.Bold,
+                                color = DockMuted,
+                            ),
+                        )
+                    }
+
+                    // Mode Switch
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(DockWellBg)
+                            .border(1.dp, DockHairline, CircleShape)
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val isLens = currentMode == LiveInputDockMode.LENS
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isLens) Color.White.copy(alpha = 0.13f) else Color.Transparent)
+                                .clickable(role = Role.RadioButton) {
+                                    currentMode = LiveInputDockMode.LENS
+                                    stepDrawerOpen = false
+                                    onModeChange?.invoke(LiveInputDockMode.LENS)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Text(
-                                text = activeTitle.uppercase(),
+                                text = "Deslizar",
                                 maxLines = 1,
                                 softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 150.dp),
                                 style = dockInlineTextStyle(
                                     sizeSp = 10.5f,
-                                    weight = FontWeight.Bold,
-                                    color = DockMuted,
+                                    weight = FontWeight.SemiBold,
+                                    color = if (isLens) DockInk else DockFaint,
                                 ),
                             )
                         }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (!isLens) Color.White.copy(alpha = 0.13f) else Color.Transparent)
+                                .clickable(role = Role.RadioButton) {
+                                    currentMode = LiveInputDockMode.KEYPAD
+                                    stepDrawerOpen = false
+                                    updateDraft(activeDraft.copy(pendingReplace = true))
+                                    onModeChange?.invoke(LiveInputDockMode.KEYPAD)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Teclado",
+                                maxLines = 1,
+                                softWrap = false,
+                                style = dockInlineTextStyle(
+                                    sizeSp = 10.5f,
+                                    weight = FontWeight.SemiBold,
+                                    color = if (!isLens) DockInk else DockFaint,
+                                ),
+                            )
+                        }
+                    }
+                }
 
-                        // Selector de paso (± 2,5 ▾) EXCLUSIVAMENTE en modo Deslizar para Carga
-                        if (currentMode == LiveInputDockMode.LENS && activeKind == LiveInputFieldKind.WEIGHT && allowCustomLoadStep) {
+                // Banda 2 (Contextual): solo visible cuando aplica paso de carga (en Deslizar) o valor histórico real
+                val showStepChip = currentMode == LiveInputDockMode.LENS &&
+                    activeKind == LiveInputFieldKind.WEIGHT &&
+                    allowCustomLoadStep
+                val prevValue = activeField.previousValue?.takeIf { it.isNotBlank() }
+                if (showStepChip || prevValue != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showStepChip) {
                             val formattedStep = LiveInputDockEngine.formatDockNumber(
                                 currentLoadStepKg,
                                 allowDecimal = true,
@@ -383,6 +456,7 @@ internal fun WorkoutNumericKeyboardDialog(
                             )
                             Row(
                                 modifier = Modifier
+                                    .heightIn(min = 30.dp)
                                     .clip(CircleShape)
                                     .background(if (stepDrawerOpen) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.06f))
                                     .border(
@@ -393,7 +467,7 @@ internal fun WorkoutNumericKeyboardDialog(
                                     .clickable(role = Role.Button) {
                                         stepDrawerOpen = !stepDrawerOpen
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
@@ -402,7 +476,7 @@ internal fun WorkoutNumericKeyboardDialog(
                                     maxLines = 1,
                                     softWrap = false,
                                     style = dockInlineTextStyle(
-                                        sizeSp = 10.5f,
+                                        sizeSp = 11f,
                                         weight = FontWeight.SemiBold,
                                         color = if (stepDrawerOpen) DockInk else DockMuted,
                                     ),
@@ -415,106 +489,41 @@ internal fun WorkoutNumericKeyboardDialog(
                                 )
                             }
                         }
-                    }
 
-                    // Right Group: Previous Value copy + Mode Switch (Deslizar ↔ Teclado)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        if (activeField.previousValue != null) {
+                        if (prevValue != null) {
                             Row(
                                 modifier = Modifier
+                                    .heightIn(min = 30.dp)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.06f))
                                     .clickable(role = Role.Button) {
                                         updateDraft(
                                             LiveKeypadDraft(
-                                                text = activeField.previousValue.replace('.', ','),
+                                                text = prevValue.replace('.', ','),
                                                 pendingReplace = false,
                                             ),
                                         )
                                     }
-                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Refresh,
                                     contentDescription = "Copiar anterior",
-                                    modifier = Modifier.size(11.dp),
+                                    modifier = Modifier.size(12.dp),
                                     tint = DockMuted,
                                 )
                                 Text(
-                                    text = "Ant. ${activeField.previousValue}",
+                                    text = "Ant. $prevValue",
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 78.dp),
+                                    modifier = Modifier.widthIn(max = 120.dp),
                                     style = dockInlineTextStyle(
-                                        sizeSp = 10.5f,
+                                        sizeSp = 11f,
                                         weight = FontWeight.SemiBold,
                                         color = DockMuted,
-                                    ),
-                                )
-                            }
-                        }
-
-                        // Mode Switch
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(DockWellBg)
-                                .border(1.dp, DockHairline, CircleShape)
-                                .padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val isLens = currentMode == LiveInputDockMode.LENS
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (isLens) Color.White.copy(alpha = 0.13f) else Color.Transparent)
-                                    .clickable(role = Role.RadioButton) {
-                                        currentMode = LiveInputDockMode.LENS
-                                        stepDrawerOpen = false
-                                        onModeChange?.invoke(LiveInputDockMode.LENS)
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "Deslizar",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    style = dockInlineTextStyle(
-                                        sizeSp = 10.5f,
-                                        weight = FontWeight.SemiBold,
-                                        color = if (isLens) DockInk else DockFaint,
-                                    ),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (!isLens) Color.White.copy(alpha = 0.13f) else Color.Transparent)
-                                    .clickable(role = Role.RadioButton) {
-                                        currentMode = LiveInputDockMode.KEYPAD
-                                        stepDrawerOpen = false
-                                        updateDraft(activeDraft.copy(pendingReplace = true))
-                                        onModeChange?.invoke(LiveInputDockMode.KEYPAD)
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "Teclado",
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    style = dockInlineTextStyle(
-                                        sizeSp = 10.5f,
-                                        weight = FontWeight.SemiBold,
-                                        color = if (!isLens) DockInk else DockFaint,
                                     ),
                                 )
                             }
@@ -522,8 +531,17 @@ internal fun WorkoutNumericKeyboardDialog(
                     }
                 }
 
-                // Drawer de selección de incrementos de carga (solo si chip abierto y modo Deslizar)
-                if (stepDrawerOpen && currentMode == LiveInputDockMode.LENS && activeKind == LiveInputFieldKind.WEIGHT && allowCustomLoadStep) {
+                // Drawer de selección de incrementos de carga
+                if (stepDrawerOpen && showStepChip) {
+                    val commitCustomStep = {
+                        val sanitized = LiveInputDockEngine.sanitizeCustomStepKg(customInputText)
+                        if (sanitized != null) {
+                            currentLoadStepKg = sanitized
+                            onLoadStepKgChange?.invoke(sanitized)
+                            stepDrawerOpen = false
+                            showingCustomInput = false
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -538,7 +556,7 @@ internal fun WorkoutNumericKeyboardDialog(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            (listOf(0.25) + LiveInputDockEngine.PRESET_LOAD_STEPS_KG).forEach { preset ->
+                            LiveInputDockEngine.PRESET_LOAD_STEPS_KG.forEach { preset ->
                                 val isSelected = !showingCustomInput && abs(currentLoadStepKg - preset) < 1e-4
                                 val label = if (preset % 1.0 == 0.0) "${preset.toInt()}" else preset.toString().replace('.', ',')
                                 Box(
@@ -613,7 +631,11 @@ internal fun WorkoutNumericKeyboardDialog(
                                         color = DockInk,
                                     ),
                                     singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { commitCustomStep() }),
                                     cursorBrush = SolidColor(DockInk),
                                     decorationBox = { inner ->
                                         Box(contentAlignment = Alignment.CenterStart) {
@@ -632,18 +654,10 @@ internal fun WorkoutNumericKeyboardDialog(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .height(28.dp)
+                                        .height(34.dp)
                                         .clip(CircleShape)
                                         .background(DockInk)
-                                        .clickable(role = Role.Button) {
-                                            val sanitized = LiveInputDockEngine.sanitizeCustomStepKg(customInputText)
-                                            if (sanitized != null) {
-                                                currentLoadStepKg = sanitized
-                                                onLoadStepKgChange?.invoke(sanitized)
-                                                stepDrawerOpen = false
-                                                showingCustomInput = false
-                                            }
-                                        }
+                                        .clickable(role = Role.Button) { commitCustomStep() }
                                         .padding(horizontal = 12.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -681,6 +695,7 @@ internal fun WorkoutNumericKeyboardDialog(
                         kind = activeKind,
                         allowDecimal = activeAllowDecimal,
                         allowColon = activeAllowColon,
+                        fieldKey = activeFieldIndex,
                         onValueChange = { nextVal ->
                             val formatted = LiveInputDockEngine.formatDockNumber(
                                 nextVal,
@@ -691,55 +706,60 @@ internal fun WorkoutNumericKeyboardDialog(
                         },
                     )
 
-                    // Pastillas inferiores de salto rápido (ESPECIFICACIÓN COMPACTA ESTRICTA)
-                    // Alto: 28.dp | Fuente: 11.sp | Padding lateral: 10.dp | Separación: 5.dp
+                    // Pastillas inferiores de salto rápido (>= 40 dp táctiles; ±2×step oculto en <340 dp)
                     val deltas = remember(activeKind, step) {
                         LiveInputDockEngine.quickJumpDeltas(activeKind, step)
                     }
 
-                    Row(
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        deltas.forEachIndexed { idx, delta ->
-                            val label = LiveInputDockEngine.formatQuickDeltaPill(delta, activeKind)
-                            val tag = when (idx) {
-                                1 -> "workout-numeric-quick-minus"
-                                2 -> "workout-numeric-quick-plus"
-                                else -> null
-                            }
-                            val mod = Modifier
-                                .weight(1f)
-                                .height(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.White.copy(alpha = 0.045f))
-                                .border(1.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button) {
-                                    val next = activeDraft.onStep(
-                                        delta = delta,
-                                        min = activeField.minValue,
-                                        max = activeField.maxValue,
-                                        allowDecimal = activeAllowDecimal,
-                                        allowColon = activeAllowColon,
-                                    )
-                                    updateDraft(next)
+                        val showOuterDeltas = maxWidth >= 340.dp
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            deltas.forEachIndexed { idx, delta ->
+                                if (!showOuterDeltas && (idx == 0 || idx == 3)) return@forEachIndexed
+                                val label = LiveInputDockEngine.formatQuickDeltaPill(delta, activeKind)
+                                val tag = when (idx) {
+                                    1 -> "workout-numeric-quick-minus"
+                                    2 -> "workout-numeric-quick-plus"
+                                    else -> null
                                 }
-                            val modWithTag = if (tag != null) mod.testTag(tag) else mod
+                                val mod = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.White.copy(alpha = 0.045f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.05f), RoundedCornerShape(10.dp))
+                                    .clickable(role = Role.Button) {
+                                        val next = activeDraft.onStep(
+                                            delta = delta,
+                                            min = activeField.minValue,
+                                            max = activeField.maxValue,
+                                            allowDecimal = activeAllowDecimal,
+                                            allowColon = activeAllowColon,
+                                        )
+                                        updateDraft(next)
+                                    }
+                                val modWithTag = if (tag != null) mod.testTag(tag) else mod
 
-                            Box(
-                                modifier = modWithTag,
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = dockInlineTextStyle(
-                                        sizeSp = 11f,
-                                        weight = FontWeight.SemiBold,
-                                        color = if (delta > 0) DockInk else DockMuted,
-                                    ),
-                                )
+                                Box(
+                                    modifier = modWithTag,
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = dockInlineTextStyle(
+                                            sizeSp = 12f,
+                                            weight = FontWeight.SemiBold,
+                                            color = if (delta > 0) DockInk else DockMuted,
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -907,6 +927,22 @@ internal fun WorkoutNumericKeyboardDialog(
                                 val isBackspace = key == "⌫"
                                 val isBlank = key.isBlank()
                                 val tag = "workout-numeric-key-$rowIndex-$columnIndex"
+                                val currentKeyTap by rememberUpdatedState {
+                                    if (!isBlank) {
+                                        val liveDraft = stagedDrafts[activeFieldIndex]
+                                        val nextDraft = when (key) {
+                                            "⌫" -> liveDraft.onBackspace()
+                                            ",", ":" -> liveDraft.onSeparator(activeAllowDecimal, activeAllowColon)
+                                            else -> liveDraft.onDigit(key[0])
+                                        }
+                                        stagedDrafts[activeFieldIndex] = nextDraft
+                                    }
+                                }
+                                val currentKeyLongPress by rememberUpdatedState {
+                                    if (isBackspace) {
+                                        stagedDrafts[activeFieldIndex] = stagedDrafts[activeFieldIndex].onLongPressClear()
+                                    }
+                                }
 
                                 Box(
                                     modifier = Modifier
@@ -919,31 +955,15 @@ internal fun WorkoutNumericKeyboardDialog(
                                             contentDescription = if (isBackspace) "Borrar último dígito" else key
                                             if (!isBlank) {
                                                 onClick {
-                                                    when (key) {
-                                                        "⌫" -> updateDraft(activeDraft.onBackspace())
-                                                        ",", ":" -> updateDraft(activeDraft.onSeparator(activeAllowDecimal, activeAllowColon))
-                                                        else -> updateDraft(activeDraft.onDigit(key[0]))
-                                                    }
+                                                    currentKeyTap()
                                                     true
                                                 }
                                             }
                                         }
-                                        .pointerInput(key, activeDraft) {
+                                        .pointerInput(key, isBlank, isBackspace) {
                                             detectTapGestures(
-                                                onTap = {
-                                                    if (!isBlank) {
-                                                        when (key) {
-                                                            "⌫" -> updateDraft(activeDraft.onBackspace())
-                                                            ",", ":" -> updateDraft(activeDraft.onSeparator(activeAllowDecimal, activeAllowColon))
-                                                            else -> updateDraft(activeDraft.onDigit(key[0]))
-                                                        }
-                                                    }
-                                                },
-                                                onLongPress = {
-                                                    if (isBackspace) {
-                                                        updateDraft(activeDraft.onLongPressClear())
-                                                    }
-                                                },
+                                                onTap = { currentKeyTap() },
+                                                onLongPress = { currentKeyLongPress() },
                                             )
                                         }
                                         .testTag(tag),
@@ -964,8 +984,21 @@ internal fun WorkoutNumericKeyboardDialog(
                 }
 
                 // ==========================================
-                // FOOTER DEL DOCK (37.dp)
+                // FOOTER DEL DOCK (46.dp)
                 // ==========================================
+                fun resolvedApplyText(fieldIdx: Int): String {
+                    val raw = stagedDrafts[fieldIdx].text
+                    if (raw.isNotBlank()) return raw.replace('.', ',')
+                    if (currentMode == LiveInputDockMode.LENS && fieldIdx == activeFieldIndex) {
+                        val f = effectiveFields[fieldIdx]
+                        return LiveInputDockEngine.formatDockNumber(
+                            activeNumericValue,
+                            f.allowDecimal,
+                            f.allowColon,
+                        ).replace('.', ',')
+                    }
+                    return ""
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -977,61 +1010,35 @@ internal fun WorkoutNumericKeyboardDialog(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(37.dp)
+                            .height(46.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.05f))
-                            .clickable(role = Role.Button, onClick = onDismiss),
+                            .clickable(role = Role.Button, onClick = handleDismiss),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = "Cancelar",
                             style = dockInlineTextStyle(
-                                sizeSp = 12f,
+                                sizeSp = 12.5f,
                                 weight = FontWeight.SemiBold,
                                 color = DockMuted,
                             ),
                         )
                     }
 
-                    // Siguiente (solo visible si hay múltiples campos y no es el último)
-                    if (showFieldTabs && activeFieldIndex < effectiveFields.lastIndex) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(37.dp)
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.10f))
-                                .clickable(role = Role.Button) {
-                                    activeFieldIndex++
-                                    stepDrawerOpen = false
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Siguiente →",
-                                maxLines = 1,
-                                softWrap = false,
-                                style = dockInlineTextStyle(
-                                    sizeSp = 12f,
-                                    weight = FontWeight.SemiBold,
-                                    color = DockInk,
-                                ),
-                            )
-                        }
-                    }
-
                     // Aplicar
                     Box(
                         modifier = Modifier
                             .weight(1.35f)
-                            .height(37.dp)
+                            .height(46.dp)
                             .clip(CircleShape)
                             .background(DockInk)
                             .clickable(role = Role.Button) {
                                 if (showFieldTabs && onApplyFields != null) {
-                                    onApplyFields(stagedDrafts.map { it.text.replace('.', ',') })
+                                    val values = (0 until effectiveFields.size).map { idx -> resolvedApplyText(idx) }
+                                    onApplyFields(values)
                                 } else {
-                                    onApply(activeDraft.text.replace('.', ','))
+                                    onApply(resolvedApplyText(activeFieldIndex))
                                 }
                                 onDismiss()
                             }
@@ -1068,35 +1075,44 @@ private fun LiveLensCarousel(
     kind: LiveInputFieldKind,
     allowDecimal: Boolean,
     allowColon: Boolean,
+    fieldKey: Any = 0,
     onValueChange: (Double) -> Unit,
 ) {
     val density = LocalDensity.current
-    val totalTicks = remember(min, max, step) {
-        if (step <= 0.0) 1 else (((max - min) / step).roundToInt()).coerceAtLeast(1)
+    val gridAnchor = remember(value, step, min) {
+        LiveInputDockEngine.gridAnchorOffset(value, step, min)
+    }
+    val baseMin = min + gridAnchor
+    val totalTicks = remember(baseMin, max, step) {
+        if (step <= 0.0) 1 else kotlin.math.floor((max - baseMin) / step).toInt().coerceAtLeast(1)
     }
 
-    val targetTick = remember(value, min, step, totalTicks) {
+    val targetTick = remember(value, baseMin, step, totalTicks) {
         if (step <= 0.0) 0f
-        else (((value - min) / step).toFloat()).coerceIn(0f, totalTicks.toFloat())
+        else (((value - baseMin) / step).toFloat()).coerceIn(0f, totalTicks.toFloat())
     }
 
-    val posAnim = remember { Animatable(targetTick) }
+    val posAnim = remember(fieldKey, step, min, max) { Animatable(targetTick) }
     val scope = rememberCoroutineScope()
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestStep by rememberUpdatedState(step)
-    val latestMin by rememberUpdatedState(min)
+    val latestBaseMin by rememberUpdatedState(baseMin)
     val latestMax by rememberUpdatedState(max)
     var isUserControlling by remember { mutableStateOf(false) }
+    var glideJob by remember { mutableStateOf<Job?>(null) }
+    var animToken by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(targetTick, totalTicks) {
+    LaunchedEffect(targetTick, totalTicks, isUserControlling) {
         if (!isUserControlling && abs(posAnim.value - targetTick) > 0.01f) {
             posAnim.snapTo(targetTick)
         }
     }
 
+    val sampleText = LiveInputDockEngine.formatDockNumber(value, allowDecimal, allowColon)
     val cellDp = when {
-        allowColon -> 64f
-        allowDecimal && step % 1.0 != 0.0 -> 60f
+        allowColon -> 68f
+        allowDecimal && (step % 1.0 != 0.0 || sampleText.length >= 5) -> 74f
+        sampleText.length >= 4 -> 62f
         else -> 54f
     }
     val cellPx = with(density) { cellDp.dp.toPx() }
@@ -1113,13 +1129,17 @@ private fun LiveLensCarousel(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .pointerInput(totalTicks, cellPx) {
+            .height(48.dp)
+            .pointerInput(fieldKey, totalTicks, cellPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    animToken++
+                    glideJob?.cancel()
+                    isUserControlling = false
                     val tracker = VelocityTracker()
                     tracker.addPosition(down.uptimeMillis, down.position)
                     val startPos = posAnim.value
+                    var dragPos = startPos
                     var lastEmittedTick = startPos.roundToInt().coerceIn(0, totalTicks)
                     val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() }
                     if (slop != null) {
@@ -1133,13 +1153,14 @@ private fun LiveLensCarousel(
                                 raw > totalTicks -> totalTicks + (raw - totalTicks) * 0.35f
                                 else -> raw
                             }
+                            dragPos = clamped
                             val snappedTick = clamped.roundToInt().coerceIn(0, totalTicks)
                             if (snappedTick != lastEmittedTick) {
                                 lastEmittedTick = snappedTick
                                 val liveVal = LiveInputDockEngine.snapValueToStep(
-                                    latestMin + snappedTick * latestStep,
+                                    latestBaseMin + snappedTick * latestStep,
                                     latestStep,
-                                    latestMin,
+                                    latestBaseMin,
                                     latestMax,
                                 )
                                 latestOnValueChange(liveVal)
@@ -1147,51 +1168,55 @@ private fun LiveLensCarousel(
                             scope.launch { posAnim.snapTo(clamped) }
                         }
                         val velocity = -tracker.calculateVelocity().x / cellPx
-                        val projected = (posAnim.value + (velocity * 0.22f).coerceIn(-6f, 6f)).roundToInt().coerceIn(0, totalTicks)
+                        val projected = (dragPos + (velocity * 0.22f).coerceIn(-6f, 6f)).roundToInt().coerceIn(0, totalTicks)
                         val projectedVal = LiveInputDockEngine.snapValueToStep(
-                            latestMin + projected * latestStep,
+                            latestBaseMin + projected * latestStep,
                             latestStep,
-                            latestMin,
+                            latestBaseMin,
                             latestMax,
                         )
                         latestOnValueChange(projectedVal)
-                        scope.launch {
+                        val myToken = ++animToken
+                        glideJob?.cancel()
+                        glideJob = scope.launch {
                             try {
                                 posAnim.animateTo(
                                     targetValue = projected.toFloat(),
                                     animationSpec = tween(
-                                        durationMillis = (180 + 80 * abs(projected - posAnim.value)).roundToInt().coerceIn(200, 480),
+                                        durationMillis = (180 + 80 * abs(projected - dragPos)).roundToInt().coerceIn(200, 480),
                                         easing = CarouselEasing,
                                     ),
                                 )
                             } finally {
-                                isUserControlling = false
+                                if (animToken == myToken) isUserControlling = false
                             }
                         }
                     }
                 }
             }
-            .pointerInput(totalTicks, cellPx) {
+            .pointerInput(fieldKey, totalTicks, cellPx) {
                 detectTapGestures { offset ->
                     val c = size.width / 2f
                     val deltaTicks = (offset.x - c) / cellPx
                     val tappedTick = (posAnim.value + deltaTicks).roundToInt().coerceIn(0, totalTicks)
                     val finalVal = LiveInputDockEngine.snapValueToStep(
-                        latestMin + tappedTick * latestStep,
+                        latestBaseMin + tappedTick * latestStep,
                         latestStep,
-                        latestMin,
+                        latestBaseMin,
                         latestMax,
                     )
+                    val myToken = ++animToken
+                    glideJob?.cancel()
                     isUserControlling = true
                     latestOnValueChange(finalVal)
-                    scope.launch {
+                    glideJob = scope.launch {
                         try {
                             posAnim.animateTo(
                                 targetValue = tappedTick.toFloat(),
                                 animationSpec = tween(durationMillis = 220, easing = CarouselEasing),
                             )
                         } finally {
-                            isUserControlling = false
+                            if (animToken == myToken) isUserControlling = false
                         }
                     }
                 }
@@ -1205,9 +1230,9 @@ private fun LiveLensCarousel(
             },
     ) {
         val snappedAtPos = LiveInputDockEngine.snapValueToStep(
-            min + posAnim.value.roundToInt() * step,
+            baseMin + posAnim.value.roundToInt() * step,
             step,
-            min,
+            baseMin,
             max,
         )
         val isSettledOffGrid = !isUserControlling &&
@@ -1250,7 +1275,7 @@ private fun LiveLensCarousel(
 
             // Lente central blanca sólida (#F4F4F6) con esquinas redondeadas 13 dp
             val measuredCenter = measurer.measure(currentCenterValue, digitStyle)
-            val lensW = (measuredCenter.size.width + 28.dp.toPx()).coerceIn(54.dp.toPx(), 112.dp.toPx())
+            val lensW = (measuredCenter.size.width + 28.dp.toPx()).coerceIn(54.dp.toPx(), 116.dp.toPx())
             val lensH = 40.dp.toPx()
             val lensTopLeft = Offset(c - lensW / 2f, (size.height - lensH) / 2f)
             val lensRadius = CornerRadius(13.dp.toPx())
@@ -1273,7 +1298,7 @@ private fun LiveLensCarousel(
                 if (ad > 3.2f) continue
                 if (isSettledOffGrid && ad < 0.72f) continue
 
-                val tickNum = LiveInputDockEngine.snapValueToStep(min + i * step, step, min, max)
+                val tickNum = LiveInputDockEngine.snapValueToStep(baseMin + i * step, step, baseMin, max)
                 val text = LiveInputDockEngine.formatDockNumber(tickNum, allowDecimal, allowColon)
                 val layout = measurer.measure(text, digitStyle)
 

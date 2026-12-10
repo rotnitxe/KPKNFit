@@ -610,11 +610,13 @@ class SetupWizardJourneyUiTest {
         )
 
         val next = checkNotNull(SetupStepGraph.next(SetupStepId.PRIORITIES, vm.state.value.draft.stepContext()))
-        composeRule.onNodeWithTag(MUSCLES_SKIP_TAG).performClick()
+        composeRule.onNodeWithTag(MUSCLES_CLEAR_TAG).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(CTA).performClick()
         awaitStepOrDump(vm, draftId, next)
-        assertTrue("omitir quita también las sugerencias", bag(vm).isEmpty())
+        assertTrue("limpiar quita también las sugerencias", bag(vm).isEmpty())
         assertTrue(
-            "omitir confirma el paso: es una respuesta válida",
+            "confirmar vacío confirma el paso: es una respuesta válida",
             SetupStepId.PRIORITIES in vm.state.value.draft.stepProgress.answers,
         )
     }
@@ -716,9 +718,9 @@ class SetupWizardJourneyUiTest {
         const val TIMEOUT_MS = 15_000L
         const val SETUP_TIMEOUT_MS = 60_000L
 
-        /** Marcas y textos reales de la cuadrícula de músculos (`MuscleSymbolGrid` y su «Omitir»). */
+        /** Marcas y textos reales de la cuadrícula de músculos (`MuscleSymbolGrid` y su «Limpiar selección»). */
         const val MUSCLE_PREFIX = "setup-muscle-"
-        const val MUSCLES_SKIP_TAG = "setup-muscles-skip"
+        const val MUSCLES_CLEAR_TAG = "setup-muscles-clear"
         const val CAP_NOTE = "Máximo 5 músculos."
         const val SUGGESTED_TAG = "Sugerido"
         const val MUSCLE_COLUMNS = 3

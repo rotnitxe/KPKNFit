@@ -394,7 +394,7 @@ class SetExecutionCardEffortTest {
     }
 
     @Test
-    fun enUnaSerieAmrapElEsfuerzoSeGuardaComoReserva() {
+    fun enUnaSerieAmrapElEsfuerzoSeGuardaEnSuEscalaElegida() {
         mostrar(Caso("amrap", ejercicio(serieAmrap()), serieAmrap()))
         val escala = buildEffortScale(IntensityMode.AMRAP, IntensityMode.AMRAP, null, null)
 
@@ -402,9 +402,10 @@ class SetExecutionCardEffortTest {
         pulsarCheck()
 
         val registro = registros.single()
-        assertEquals("RPE 9 en un AMRAP es una reserva de 1", 1, registro.advanced.rir)
-        assertEquals(1.0, registro.intensity!!, 0.001)
-        assertEquals(IntensityMode.AMRAP, registro.advanced.actualIntensityMode)
+        assertEquals(9.0, registro.intensity!!, 0.001)
+        assertEquals(IntensityMode.RPE, registro.advanced.actualIntensityMode)
+        assertEquals(9.0, registro.advanced.actualIntensityValue!!, 0.001)
+        assertNull(registro.advanced.rir)
         assertFalse(registro.advanced.reachedFailure)
     }
 
@@ -438,7 +439,7 @@ class SetExecutionCardEffortTest {
     @Test
     fun enUnaSerieSoloRmUnRpeMarcadoSeRegistraConSuValor() {
         mostrar(Caso("soloRm", ejercicio(serieSoloRm(), TrainingMode.RM), serieSoloRm()))
-        val escala = buildEffortScale(IntensityMode.SOLO_RM, null, null, null)
+        val escala = buildEffortScale(IntensityMode.SOLO_RM, null, null, null, preferredFallback = IntensityMode.RPE)
 
         marcar(escala.items.indexOfFirst { it.mode == IntensityMode.RPE && it.numericValue == 8.0 })
         pulsarCheck()

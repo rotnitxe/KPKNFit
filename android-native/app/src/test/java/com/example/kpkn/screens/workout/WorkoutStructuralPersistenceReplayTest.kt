@@ -757,11 +757,17 @@ class WorkoutStructuralPersistenceReplayTest {
             name = "Press banca",
             recipeDayId = "push",
             recipeSlotId = "bench",
-            sets = listOf(ExerciseSet(id = "source-set", targetReps = 8, plannedSlotId = "bench|set:0")),
+            sets = listOf(
+                ExerciseSet(id = "source-set", targetReps = 8, plannedSlotId = "bench|set:0"),
+                ExerciseSet(id = "source-set-2", targetReps = 8, plannedSlotId = "bench|set:1"),
+            ),
         )
         val futureExercise = sourceExercise.copy(
             id = "future-bench",
-            sets = listOf(ExerciseSet(id = "future-set", targetReps = 8)),
+            sets = listOf(
+                ExerciseSet(id = "future-set", targetReps = 8),
+                ExerciseSet(id = "future-set-2", targetReps = 8),
+            ),
         )
         val source = Session(
             id = "source-session",
@@ -827,10 +833,11 @@ class WorkoutStructuralPersistenceReplayTest {
 
             val savedWeeks = fx.repository.getProgramById(program.id)!!
                 .macrocycles.single().blocks.single().mesocycles.single().weeks
-            assertEquals(1, savedWeeks[0].sessions.single().exercises.single().sets.size)
-            assertEquals(1, savedWeeks[1].sessions.single().exercises.single().sets.size)
-            assertEquals(change, fx.state.pendingStructuralPersistence)
-            assertTrue("El rechazo se informa", fx.rejectedMessages.isNotEmpty())
+            assertEquals("Source occurrence still removes its explicit set", 1, savedWeeks[0].sessions.single().exercises.single().sets.size)
+            assertEquals("Unmapped recipe future set stays untouched instead of corrupting by ordinal", 2, savedWeeks[1].sessions.single().exercises.single().sets.size)
+            assertNull(fx.state.pendingStructuralPersistence)
+            assertTrue("Se informa que las semanas con estructura distinta se conservaron", fx.scopeNotices.isNotEmpty())
+            assertTrue("No debe rechazar el guardado de la sesión actual", fx.rejectedMessages.isEmpty())
         } finally {
             StructuralControllerFixture.close()
         }
@@ -992,10 +999,11 @@ class WorkoutStructuralPersistenceReplayTest {
 
             val savedWeeks = fx.repository.getProgramById(program.id)!!
                 .macrocycles.single().blocks.single().mesocycles.single().weeks
-            assertEquals("bench_press__barbell", savedWeeks[0].sessions.single().exercises.single().catalogConfigurationId)
-            assertEquals("bench_press__barbell", savedWeeks[1].sessions.single().exercises.single().catalogConfigurationId)
-            assertNotNull("La confirmación pendiente se conserva para reintentar", fx.state.pendingReplacementPersistencePrompt)
-            assertTrue("Se informa el mapeo futuro rechazado", fx.rejectedMessages.isNotEmpty())
+            assertEquals("La sesión origen siempre aplica el reemplazo permanente", "incline_press__machine", savedWeeks[0].sessions.single().exercises.single().catalogConfigurationId)
+            assertEquals("El slot de receta distinto no se sobrescribe a ciegas", "bench_press__barbell", savedWeeks[1].sessions.single().exercises.single().catalogConfigurationId)
+            assertNull("La confirmación pendiente se resuelve tras guardar", fx.state.pendingReplacementPersistencePrompt)
+            assertTrue("Se informa el alcance en lugar de fallar todo el guardado", fx.scopeNotices.isNotEmpty())
+            assertTrue("No se rechaza la sesión origen", fx.rejectedMessages.isEmpty())
         } finally {
             StructuralControllerFixture.close()
         }
@@ -1232,10 +1240,11 @@ class WorkoutStructuralPersistenceReplayTest {
 
             val persisted = fx.repository.getProgramById(program.id)!!
             val weeks = persisted.macrocycles.single().blocks.flatMap { it.mesocycles }.flatMap { it.weeks }
-            assertEquals(10, weeks.first().sessions.single().exercises.single().sets.single().targetReps)
-            assertEquals(8, weeks.last().sessions.single().exercises.single().sets.single().targetReps)
-            assertNotNull("Ambiguous legacy slot keeps the mutation pending", fx.state.pendingStructuralPersistence)
-            assertTrue(fx.rejectedMessages.isNotEmpty())
+            assertEquals("Source applies the confirmed prescription", 12, weeks.first().sessions.single().exercises.single().sets.single().targetReps)
+            assertEquals("Ambiguous legacy recipe set stays untouched instead of using ordinal", 8, weeks.last().sessions.single().exercises.single().sets.single().targetReps)
+            assertNull(fx.state.pendingStructuralPersistence)
+            assertTrue(fx.scopeNotices.isNotEmpty())
+            assertTrue(fx.rejectedMessages.isEmpty())
         } finally {
             StructuralControllerFixture.close()
         }
@@ -1344,6 +1353,278 @@ class WorkoutStructuralPersistenceReplayTest {
                 .flatMap { it.weeks }.flatMap { it.sessions }.associateBy { it.id }
             assertEquals(listOf(slot0, slot1, slot2), sessions.getValue(source.id).exercises.single().sets.map { it.plannedSlotId })
             assertEquals(listOf(slot1, slot2, slot0), sessions.getValue(future.id).exercises.single().sets.map { it.plannedSlotId })
+            assertNull(fx.state.pendingStructuralPersistence)
+            assertTrue(fx.rejectedMessages.isEmpty())
+        } finally {
+            StructuralControllerFixture.close()
+        }
+    }
+
+    @Test
+    fun nonRecipeMultiWeekReplacementUpdatesSourceAndFutureWeeks() {
+        val lineage = "plan:full-legs:m0:b0:vA:d4:s0"
+        fun legSession(sessionId: String, exerciseId: String, occurrenceId: String) = Session(
+            id = sessionId,
+            name = "Full Legs",
+            dayOfWeek = 4,
+            logicalLineageId = lineage,
+            exercises = listOf(
+                Exercise(
+                    id = exerciseId,
+                    occurrenceId = occurrenceId,
+                    name = "Curl Femoral Sentado",
+                    exerciseDbId = "leg_curl__seated",
+                    catalogConfigurationId = "leg_curl__seated",
+                    sets = listOf(
+                        ExerciseSet(id = "$exerciseId-s0", targetReps = 10),
+                        ExerciseSet(id = "$exerciseId-s1", targetReps = 10),
+                    ),
+                ),
+            ),
+        )
+        val week1 = legSession("s-w1", "ex-w1", "occ-w1")
+        val week2 = legSession("s-w2", "ex-w2", "occ-w2")
+        val program = Program(
+            id = "prog-nonrecipe-replace",
+            name = "Full Legs",
+            macrocycles = listOf(
+                Macrocycle(
+                    id = "macro",
+                    name = "Macro",
+                    blocks = listOf(
+                        Block(
+                            id = "block",
+                            name = "Bloque",
+                            mesocycles = listOf(
+                                Mesocycle(
+                                    id = "meso",
+                                    name = "Meso",
+                                    weeks = listOf(
+                                        ProgramWeek(id = "w1", name = "Semana 1", sessions = listOf(week1)),
+                                        ProgramWeek(id = "w2", name = "Semana 2", sessions = listOf(week2)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val replacement = ExerciseMuscleInfo(
+            id = "hip_abduction__machine_unilateral",
+            name = "Abducciones de Pierna",
+            equipment = "Máquina",
+            catalogRevision = "rev-2",
+            catalogDefinitionId = "hip_abduction",
+            catalogConfigurationId = "hip_abduction__machine_unilateral",
+        )
+        val fx = StructuralControllerFixture.open(
+            WorkoutUiState(
+                session = week1,
+                programId = program.id,
+                weekId = "w1",
+            ),
+            programId = program.id,
+        )
+        try {
+            runBlocking { fx.repository.addProgramNow(program).getOrThrow() }
+            fx.controller.replaceExercise("ex-w1", replacement, deferPersistencePrompt = true)
+            fx.controller.showDeferredReplacementPromptIfNeeded("ex-w1")
+            assertNotNull(fx.state.pendingReplacementPersistencePrompt)
+
+            runBlocking { fx.controller.commitPendingReplacementPersistence(ReplacementPersistenceScopeV2.PERMANENT) }
+            runBlocking { fx.controller.awaitPendingPersistence() }
+
+            val weeks = fx.repository.getProgramById(program.id)!!
+                .macrocycles.single().blocks.single().mesocycles.single().weeks
+            assertEquals("hip_abduction__machine_unilateral", weeks[0].sessions.single().exercises.single().catalogConfigurationId)
+            assertEquals("hip_abduction__machine_unilateral", weeks[1].sessions.single().exercises.single().catalogConfigurationId)
+            assertNull(fx.state.pendingReplacementPersistencePrompt)
+            assertTrue(fx.rejectedMessages.isEmpty())
+        } finally {
+            StructuralControllerFixture.close()
+        }
+    }
+
+    @Test
+    fun nonRecipeMultiWeekPrescriptionEditUpdatesSourceAndFutureWeeks() {
+        val lineage = "plan:full-legs:m0:b0:vA:d4:s0"
+        fun legSession(sessionId: String, exerciseId: String, occurrenceId: String) = Session(
+            id = sessionId,
+            name = "Full Legs",
+            dayOfWeek = 4,
+            logicalLineageId = lineage,
+            exercises = listOf(
+                Exercise(
+                    id = exerciseId,
+                    occurrenceId = occurrenceId,
+                    name = "Abducciones de Pierna",
+                    exerciseDbId = "hip_abduction__machine_unilateral",
+                    catalogConfigurationId = "hip_abduction__machine_unilateral",
+                    sets = listOf(
+                        ExerciseSet(id = "$exerciseId-s0", targetReps = 10, weight = 40.0),
+                        ExerciseSet(id = "$exerciseId-s1", targetReps = 10, weight = 40.0),
+                    ),
+                ),
+            ),
+        )
+        val week1 = legSession("s-w1", "ex-w1", "occ-w1")
+        val week2 = legSession("s-w2", "ex-w2", "occ-w2")
+        val beforeSet0 = week1.exercises.single().sets[0]
+        val afterSet0 = beforeSet0.copy(targetReps = 12, weight = 45.0)
+        val change = PendingStructuralChange.UpdateExercisePrescription(
+            exerciseId = "ex-w1",
+            exerciseName = "Abducciones de Pierna",
+            targetExercise = LiveExerciseSlotIdentity.from(week1.exercises.single(), week1),
+            setDeltas = listOf(
+                PrescriptionSetDelta(
+                    setOrdinal = 0,
+                    targetSetId = beforeSet0.id,
+                    before = SetPrescriptionSnapshot.from(beforeSet0),
+                    after = SetPrescriptionSnapshot.from(afterSet0),
+                ),
+            ),
+            activeMode = WeekVariant.A,
+            sourceLogicalLineageId = lineage,
+        )
+        val program = Program(
+            id = "prog-nonrecipe-prescription",
+            name = "Full Legs",
+            macrocycles = listOf(
+                Macrocycle(
+                    id = "macro",
+                    name = "Macro",
+                    blocks = listOf(
+                        Block(
+                            id = "block",
+                            name = "Bloque",
+                            mesocycles = listOf(
+                                Mesocycle(
+                                    id = "meso",
+                                    name = "Meso",
+                                    weeks = listOf(
+                                        ProgramWeek(id = "w1", name = "Semana 1", sessions = listOf(week1)),
+                                        ProgramWeek(id = "w2", name = "Semana 2", sessions = listOf(week2)),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val fx = StructuralControllerFixture.open(
+            WorkoutUiState(
+                session = week1,
+                programId = program.id,
+                weekId = "w1",
+                pendingStructuralPersistence = change,
+            ),
+            programId = program.id,
+        )
+        try {
+            runBlocking { fx.repository.addProgramNow(program).getOrThrow() }
+            runBlocking { fx.controller.commitStructuralPersistence(ReplacementPersistenceScopeV2.PERMANENT) }
+            runBlocking { fx.controller.awaitPendingPersistence() }
+
+            val weeks = fx.repository.getProgramById(program.id)!!
+                .macrocycles.single().blocks.single().mesocycles.single().weeks
+            assertEquals(12, weeks[0].sessions.single().exercises.single().sets[0].targetReps)
+            assertEquals(45.0, weeks[0].sessions.single().exercises.single().sets[0].weight ?: 0.0, 0.01)
+            assertEquals(12, weeks[1].sessions.single().exercises.single().sets[0].targetReps)
+            assertEquals(45.0, weeks[1].sessions.single().exercises.single().sets[0].weight ?: 0.0, 0.01)
+            assertNull(fx.state.pendingStructuralPersistence)
+            assertTrue(fx.rejectedMessages.isEmpty())
+        } finally {
+            StructuralControllerFixture.close()
+        }
+    }
+
+    @Test
+    fun chainedPrescriptionEditAfterSoloTodayEditSucceedsWithoutConflict() {
+        val storedSet = ExerciseSet(
+            id = "set-1",
+            targetReps = 6,
+            loadModeV2 = null,
+            intensityMode = null,
+        )
+        val livePriorSoloTodaySet = storedSet.copy(
+            targetReps = 8,
+            loadModeV2 = com.example.kpkn.data.models.LoadModeV2.LOAD,
+            intensityMode = com.example.kpkn.data.models.IntensityMode.RIR,
+        )
+        val confirmedSecondEdit = livePriorSoloTodaySet.copy(targetReps = 10)
+        val storedSession = Session(
+            id = "sess-w1",
+            name = "Full Legs",
+            exercises = listOf(
+                Exercise(
+                    id = "ex-1",
+                    name = "Abducciones de Pierna",
+                    catalogConfigurationId = "hip_abduction__machine_unilateral",
+                    sets = listOf(storedSet),
+                ),
+            ),
+        )
+        val liveSession = storedSession.copy(
+            exercises = listOf(storedSession.exercises.single().copy(sets = listOf(confirmedSecondEdit))),
+        )
+        val change = PendingStructuralChange.UpdateExercisePrescription(
+            exerciseId = "ex-1",
+            exerciseName = "Abducciones de Pierna",
+            targetExercise = LiveExerciseSlotIdentity.from(storedSession.exercises.single(), storedSession),
+            setDeltas = listOf(
+                PrescriptionSetDelta(
+                    setOrdinal = 0,
+                    targetSetId = storedSet.id,
+                    before = SetPrescriptionSnapshot.from(livePriorSoloTodaySet),
+                    after = SetPrescriptionSnapshot.from(confirmedSecondEdit),
+                ),
+            ),
+            activeMode = WeekVariant.A,
+            sourceLogicalLineageId = null,
+        )
+        val program = Program(
+            id = "prog-chained-prescription",
+            name = "Full Legs",
+            macrocycles = listOf(
+                Macrocycle(
+                    id = "macro",
+                    name = "Macro",
+                    blocks = listOf(
+                        Block(
+                            id = "block",
+                            name = "Bloque",
+                            mesocycles = listOf(
+                                Mesocycle(
+                                    id = "meso",
+                                    name = "Meso",
+                                    weeks = listOf(ProgramWeek(id = "w1", name = "Semana 1", sessions = listOf(storedSession))),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val fx = StructuralControllerFixture.open(
+            WorkoutUiState(
+                session = liveSession,
+                programId = program.id,
+                weekId = "w1",
+                pendingStructuralPersistence = change,
+            ),
+            programId = program.id,
+        )
+        try {
+            runBlocking { fx.repository.addProgramNow(program).getOrThrow() }
+            runBlocking { fx.controller.commitStructuralPersistence(ReplacementPersistenceScopeV2.PERMANENT) }
+            runBlocking { fx.controller.awaitPendingPersistence() }
+
+            val persistedSet = fx.repository.getProgramById(program.id)!!
+                .macrocycles.single().blocks.single().mesocycles.single().weeks.single().sessions.single()
+                .exercises.single().sets.single()
+            assertEquals(10, persistedSet.targetReps)
             assertNull(fx.state.pendingStructuralPersistence)
             assertTrue(fx.rejectedMessages.isEmpty())
         } finally {

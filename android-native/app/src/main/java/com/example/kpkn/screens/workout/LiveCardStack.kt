@@ -8,6 +8,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.kpkn.data.models.Exercise
+import com.example.kpkn.data.models.effectiveRepRangeForSide
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -119,7 +120,7 @@ internal fun liveCardStackLabel(
                     if (safeStep != null) com.example.kpkn.domain.calculations.LoadRounding.roundToStep(w, safeStep) else w
                 }
             val weight = resolvedWeight?.let(::formatDecimal)
-            val reps = it.targetReps?.toString()
+            val reps = it.effectiveRepRangeForSide(page.side)?.format()
             when {
                 weight != null && reps != null -> " · $weight × $reps"
                 reps != null -> " · $reps reps"

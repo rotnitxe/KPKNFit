@@ -37,6 +37,7 @@ import com.example.kpkn.BuildConfig
 import com.example.kpkn.data.db.KpknDatabase
 import com.example.kpkn.data.diagnostics.KpknDiagnosticLogger
 import com.example.kpkn.data.export.CsvExportService
+import com.example.kpkn.data.models.IntensityMetric
 import com.example.kpkn.data.models.WeightUnit
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.domain.calculations.LoadRounding
@@ -57,7 +58,7 @@ internal enum class AjRoute(val parent: AjRoute?) {
     Main(null), Reminders(Main), Permissions(Main), Copy(Main), Help(Main), Diagnostics(Help),
 }
 
-private enum class AjSheetKind { Units, LoadIncrement, Time, Save, Restore, Csv, Sources, Delete }
+private enum class AjSheetKind { Units, LoadIncrement, IntensityMetric, Time, Save, Restore, Csv, Sources, Delete }
 
 private class AjToastData(val id: Int, val message: String, val kind: AjToastKind)
 
@@ -254,6 +255,8 @@ fun SettingsScreen(
                 onHelp = { go(AjRoute.Help) }, onDelete = { openSheet(AjSheetKind.Delete) }, enter = enter,
                 loadIncrementLabel = LoadRounding.formatIncrementLabel(LoadRounding.defaultStepInDisplayUnit(settings), settings.weightUnit),
                 onLoadIncrement = { openSheet(AjSheetKind.LoadIncrement) },
+                intensityMetric = settings.intensityMetric,
+                onIntensityMetric = { openSheet(AjSheetKind.IntensityMetric) },
             )
             AjRoute.Reminders -> AjRemindersScreen(
                 notifications = permissionStates[AjPerm.Notifications] ?: AjPermState.DENIED,
@@ -321,6 +324,18 @@ fun SettingsScreen(
                             current.copy(defaultLoadIncrementKg = step)
                         }
                     }
+                    scope.launch { delay(280); closeSheet() }
+                },
+                onDismiss = ::closeSheet,
+                customExerciseIncrementCount = settings.exerciseLoadIncrementsKg.size,
+                onResetExerciseIncrements = {
+                    viewModel.update { it.copy(exerciseLoadIncrementsKg = emptyMap()) }
+                },
+            )
+            AjSheetKind.IntensityMetric -> AjIntensityMetricSheet(
+                metric = settings.intensityMetric,
+                onPick = { metric ->
+                    viewModel.update { it.copy(intensityMetric = metric) }
                     scope.launch { delay(280); closeSheet() }
                 },
                 onDismiss = ::closeSheet,

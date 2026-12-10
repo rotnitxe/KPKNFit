@@ -577,14 +577,42 @@ private fun DrawScope.drawFire(level: Float, seconds: Float, widthPx: Float, hei
  * unidad si mezcla RIR y RPE), «Llegué al fallo» y «Dejar sin informar».
  */
 @Composable
-internal fun EffortScaleSheet(scale: EffortScale, selectedIndex: Int?, onSelect: (Int) -> Unit, onClear: (() -> Unit)?, onDismiss: () -> Unit) {
+internal fun EffortScaleSheet(
+    scale: EffortScale,
+    selectedIndex: Int?,
+    onSelect: (Int) -> Unit,
+    onClear: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    onSwitchScale: ((com.example.kpkn.data.models.IntensityMode) -> Unit)? = null,
+) {
     val items = scale.items
     val modes = items.filter { !it.isFailure && it.numericValue != null }.map { it.mode }.distinct()
-    var mode by remember { mutableStateOf(selectedIndex?.let { items.getOrNull(it)?.mode } ?: scale.planIndex?.let { items.getOrNull(it)?.mode } ?: modes.firstOrNull()) }
+    val isFailureOrMixed = scale.items.any { it.isFailure } &&
+        scale.items.none {
+            it.mode == com.example.kpkn.data.models.IntensityMode.RIR ||
+                it.mode == com.example.kpkn.data.models.IntensityMode.RPE
+        }
+    val activeModeFromScale = scale.items.firstOrNull { !it.isFailure && it.numericValue != null }?.mode
+    val canSwitchScale = onSwitchScale != null && !isFailureOrMixed
+    var mode by remember(scale, selectedIndex) { mutableStateOf(selectedIndex?.let { items.getOrNull(it)?.mode } ?: scale.planIndex?.let { items.getOrNull(it)?.mode } ?: activeModeFromScale ?: modes.firstOrNull()) }
     val failure = items.indexOfFirst { it.isFailure }.takeIf { it >= 0 }
     LiveSheet(title = "Esfuerzo realizado", onDismiss = onDismiss, tag = "live-effort-sheet") { close ->
         LiveSheetSubtitle("El objetivo del plan es una referencia. Selecciona lo que hiciste.")
-        if (modes.size > 1) {
+        if (canSwitchScale && activeModeFromScale != null) {
+            val scaleChoices = listOf(
+                com.example.kpkn.data.models.IntensityMode.RIR to "RIR",
+                com.example.kpkn.data.models.IntensityMode.RPE to "RPE",
+            )
+            LiveSheetSegmented(
+                scaleChoices,
+                selected = activeModeFromScale,
+                onSelect = { chosenScale ->
+                    if (chosenScale != activeModeFromScale) {
+                        onSwitchScale?.invoke(chosenScale)
+                    }
+                },
+            )
+        } else if (modes.size > 1) {
             LiveSheetSegmented(modes.map { it to (it?.name ?: "—") }, selected = mode ?: modes.first(), onSelect = { mode = it })
         }
         val cells = items.withIndex().filter { (_, item) -> !item.isFailure && item.numericValue != null && (modes.size <= 1 || item.mode == mode) }

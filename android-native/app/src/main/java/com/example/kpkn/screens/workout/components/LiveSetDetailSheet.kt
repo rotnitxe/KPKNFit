@@ -159,30 +159,45 @@ internal fun LiveSetDetailSheet(
                 exit = shrinkVertically(kpknTween(KpknDuration(260), KpknMotion.Estandar)) + fadeOut(kpknTween(KpknMotion.D200, KpknMotion.Suave)),
             ) {
                 val current = (rom ?: LiveRomFullPercent).coerceIn(LiveRom.MIN, LiveRom.MAX)
-                Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (plannedRom != null && onRecordedRomTargetChange != null) {
-                        com.example.kpkn.ui.design.KpknRomEditorSection(
-                            target = recordedRomTarget ?: plannedRom,
-                            onChange = { nextTarget ->
-                                onRecordedRomTargetChange(nextTarget)
-                                onRom(com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(nextTarget))
-                            },
-                            title = "ROM (objetivo: ${com.example.kpkn.domain.workout.RomTargetCatalog.format(plannedRom)})",
-                            planMarkerTarget = plannedRom,
-                        )
-                    } else {
+                val activeTarget = recordedRomTarget
+                    ?: plannedRom
+                    ?: com.example.kpkn.data.models.PlannedRomTarget(
+                        mode = com.example.kpkn.data.models.RomScaleMode.PERCENT,
+                        numericValue = current,
+                    )
+                val displayTarget = if (activeTarget.mode == com.example.kpkn.data.models.RomScaleMode.PERCENT) {
+                    activeTarget.copy(numericValue = current)
+                } else {
+                    activeTarget
+                }
+                val sectionTitle = plannedRom?.let {
+                    "ROM (objetivo: ${com.example.kpkn.domain.workout.RomTargetCatalog.format(it)})"
+                } ?: "ROM registrado"
+                Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (displayTarget.mode == com.example.kpkn.data.models.RomScaleMode.PERCENT) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("ROM", style = DetailLabel, color = SheetInk)
-                            DetailRomField(current, onRom)
-                        }
-                        RomSlider(current, onRom, Modifier.fillMaxWidth())
-                        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val zone = LiveRom.zone(current)
-                            RomZone.entries.forEach { z ->
-                                ZoneButton(z, selected = z == zone, onClick = { onRom(z.representative) }, modifier = Modifier.weight(1f))
+                            DetailRomField(current) { typedPercent ->
+                                val clamped = typedPercent.coerceIn(LiveRom.MIN, LiveRom.MAX)
+                                onRom(clamped)
+                                onRecordedRomTargetChange?.invoke(
+                                    com.example.kpkn.data.models.PlannedRomTarget(
+                                        mode = com.example.kpkn.data.models.RomScaleMode.PERCENT,
+                                        numericValue = clamped,
+                                    )
+                                )
                             }
                         }
                     }
+                    com.example.kpkn.ui.design.KpknRomEditorSection(
+                        target = displayTarget,
+                        onChange = { nextTarget ->
+                            onRecordedRomTargetChange?.invoke(nextTarget)
+                            onRom(com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(nextTarget))
+                        },
+                        title = sectionTitle,
+                        planMarkerTarget = plannedRom,
+                    )
                     if (onSaveToProgramChange != null) {
                         DetailSwitchRow(
                             label = "Guardar también en el programa",

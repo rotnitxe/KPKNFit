@@ -357,7 +357,7 @@ internal fun DragPartLiftPreview(
     }
 }
 
-/** DayView-style drop cue: thin primary bar between items (overlay — no layout height). */
+/** Drop cue between items: crisp zero-height accent bar with leading dot (no layout shift). */
 @Composable
 internal fun SessionEditorDropIndicator(
     visible: Boolean,
@@ -366,25 +366,38 @@ internal fun SessionEditorDropIndicator(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(0.dp),
+            .height(0.dp)
+            .zIndex(30f),
         contentAlignment = Alignment.Center,
     ) {
         androidx.compose.animation.AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(tween(90)),
-            exit = fadeOut(tween(80)),
+            enter = fadeIn(tween(80)),
+            exit = fadeOut(tween(70)),
             modifier = Modifier
                 .fillMaxWidth()
                 .wrapContentHeight(unbounded = true, align = Alignment.CenterVertically),
         ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
-                    .padding(horizontal = 14.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(WizardColors.text),
-            )
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(WizardColors.text),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(WizardColors.text),
+                )
+            }
         }
     }
 }

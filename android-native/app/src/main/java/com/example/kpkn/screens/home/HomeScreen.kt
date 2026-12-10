@@ -609,6 +609,10 @@ private fun HomeWithProgram(
         }
     }
     var showSummary by rememberSaveable { mutableStateOf(false) }
+    var storyShareLog by remember { mutableStateOf<com.example.kpkn.data.models.WorkoutLog?>(null) }
+    var storyOptions by rememberSaveable(stateSaver = com.example.kpkn.screens.workout.storyOptionsSaver) {
+        mutableStateOf(com.example.kpkn.screens.workout.WorkoutStoryOptions())
+    }
     // Marca el resumen de [month] del programa [programId] como visto: ya no vuelve a salir.
     fun markSummarySeen(programId: String, month: YearMonth) {
         summaryStore.markSeen(summaryKey(programId, month))
@@ -773,6 +777,7 @@ private fun HomeWithProgram(
                     onChooseProgram = { onNavigate(com.example.kpkn.navigation.KpknRoute.Training.route) },
                     competitionDatePromptProgramId = competitionDatePromptProgramId,
                     onOpenProgramForCompetitionDate = onNavigateToProgram,
+                    onShareStoryLog = { storyShareLog = it },
                 )
             }
         }
@@ -913,6 +918,25 @@ private fun HomeWithProgram(
                 )
             }
         }
+    }
+    storyShareLog?.let { log ->
+        val storyProgram = remember(log, programs, activeProgramId) {
+            programs.firstOrNull { it.id == log.programId } ?: programs.firstOrNull { it.id == activeProgramId }
+        }
+        val storyData = remember(log, storyProgram, history) {
+            com.example.kpkn.screens.workout.buildWorkoutStoryDataFromLog(log, storyProgram, history)
+        }
+        val storyHazeState = remember { HazeState() }
+        com.example.kpkn.screens.workout.WorkoutStorySheet(
+            data = storyData,
+            hazeState = storyHazeState,
+            options = storyOptions,
+            onOptionsChange = { storyOptions = it },
+            shareAfterSave = false,
+            onShareAfterSaveChange = {},
+            onDismiss = { storyShareLog = null },
+            showShareAfterSaveToggle = false,
+        )
     }
 }
 

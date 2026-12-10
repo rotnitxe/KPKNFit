@@ -284,11 +284,10 @@ class FinishStoryAndLoadSemanticsDeviceTest {
         rule.onNodeWithTag("finish-notes").performTextInput("Nota conservada")
         rule.onNodeWithTag("finish-notes-back").performClick()
 
-        rule.onNodeWithTag("finish-share-switch").performScrollTo().performClick()
-
-        // Ir a Preparar historia, volver atrás desde preview sin perder notas ni estado del switch
-        rule.onNodeWithTag("finish-prepare-story").performScrollTo().performClick()
+        // Ir a Historia (desde dock sticky), activar «Compartir al guardar» y volver sin perder notas
+        rule.onNodeWithTag("finish-story-open").performClick()
         rule.onNodeWithTag("story-sheet").assertIsDisplayed()
+        rule.onNodeWithTag("finish-share-switch").performClick()
         rule.onNodeWithContentDescription("Volver al resumen").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("finish-sheet").assertIsDisplayed()
@@ -300,15 +299,19 @@ class FinishStoryAndLoadSemanticsDeviceTest {
         // Simular error de guardado y luego apagar "Compartir al guardar" -> debe cancelar la petición diferida
         rule.runOnUiThread { errorMsg = "No se pudo guardar" }
         rule.waitForIdle()
-        rule.onNodeWithTag("finish-save").performScrollTo().performClick()
+        rule.onNodeWithTag("finish-save").performClick()
         assertEquals(0, shareTriggeredCount)
-        rule.onNodeWithTag("finish-share-switch").performScrollTo().performClick()
+        rule.onNodeWithTag("finish-story-open").performClick()
+        rule.onNodeWithTag("finish-share-switch").performClick()
+        rule.onNodeWithContentDescription("Volver al resumen").performClick()
         assertTrue(shareCancelledCount >= 1)
 
         // Reactivar "Compartir al guardar" con guardado exitoso -> dispara 1 vez tras confirmar commit durable
         rule.runOnUiThread { errorMsg = null }
-        rule.onNodeWithTag("finish-share-switch").performScrollTo().performClick()
-        rule.onNodeWithTag("finish-save").performScrollTo().performClick()
+        rule.onNodeWithTag("finish-story-open").performClick()
+        rule.onNodeWithTag("finish-share-switch").performClick()
+        rule.onNodeWithContentDescription("Volver al resumen").performClick()
+        rule.onNodeWithTag("finish-save").performClick()
         assertEquals(1, shareTriggeredCount)
         assertEquals(true, confirmedWithShare)
 
@@ -323,14 +326,14 @@ class FinishStoryAndLoadSemanticsDeviceTest {
     }
 
     @Test
-    fun req2_multiPageStoryOffersAllPagesCurrentPageAndSaveWithoutSilentDrop() {
+    fun req2_singlePageAdaptiveStoryFitsAllExercisesWithoutPagination() {
         val fifteen = (1..15).map { idx ->
             val set = if (idx == 1) {
                 CompletedSet("c$idx", reps = 0, timeSeconds = 900, recordedPayloadV3 = RecordedSetPayload(exerciseId = "c", unitMode = UnitModeV2.TIME, durationSeconds = 900, actualValue = 900.0))
             } else {
                 CompletedSet("s$idx", weight = 60.0 + idx, reps = 6)
             }
-            FinishLiftProgress("ex-$idx", if (idx == 1) "Bici estática" else "Ejercicio largo número $idx para probar paginación", set, if (idx == 1) 1 else 3, null, emptyList())
+            FinishLiftProgress("ex-$idx", if (idx == 1) "Bici estática" else "Ejercicio largo número $idx", set, if (idx == 1) 1 else 3, null, emptyList())
         }
         val data = WorkoutStoryData(
             sessionName = "Rutina extensa de fuerza y cardio con título de múltiples líneas",
@@ -345,7 +348,8 @@ class FinishStoryAndLoadSemanticsDeviceTest {
         )
         var options by mutableStateOf(WorkoutStoryOptions(exerciseList = true))
         val pagesModel = workoutStoryPagesFrom(data, options)
-        assertTrue(pagesModel.size >= 3)
+        assertEquals(1, pagesModel.size)
+        assertEquals(15, pagesModel.first().exerciseLines.size)
         assertEquals("15 min", pagesModel.first().exerciseLines.first().detail)
 
         rule.setContent {
@@ -365,13 +369,10 @@ class FinishStoryAndLoadSemanticsDeviceTest {
         }
 
         rule.waitUntil(15_000) {
-            rule.onAllNodesWithTag("story-pagination", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            rule.onAllNodesWithTag("story-preview", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-        rule.onNodeWithTag("story-share", useUnmergedTree = true).performClick()
-        rule.onNodeWithTag("story-share-all").assertIsDisplayed()
-        rule.onNodeWithTag("story-share-current").assertIsDisplayed()
-        rule.onNodeWithTag("story-share-save-all").assertIsDisplayed()
-        rule.onNodeWithText("Cancelar").performClick()
+        rule.onNodeWithTag("story-pagination").assertDoesNotExist()
+        rule.onNodeWithTag("story-share").assertIsDisplayed()
     }
 
     @Test

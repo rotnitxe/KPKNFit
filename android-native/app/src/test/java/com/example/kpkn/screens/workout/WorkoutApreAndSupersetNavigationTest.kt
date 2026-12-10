@@ -5,6 +5,7 @@ import com.example.kpkn.data.models.CompletedSet
 import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseSet
 import com.example.kpkn.data.models.IntensityMode
+import com.example.kpkn.data.models.PostExerciseFeedback
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.data.models.SetPurpose
 import com.example.kpkn.data.models.WeekVariant
@@ -221,5 +222,117 @@ class WorkoutApreAndSupersetNavigationTest {
         navigator.nextSet(stopRest = false)
         assertEquals(2, state.currentExerciseIdx)
         assertTrue("Rest timer must stop when transitioning directly into Cardio", restStoppedCount >= 1)
+    }
+
+    @Test
+    fun doubleNextSetWithExpectedOriginExerciseIdStopsAtEx2AndNeverSkipsToEx3() {
+        val ex1 = Exercise(id = "e1", name = "Remo T", sets = listOf(ExerciseSet(id = "s1", targetReps = 8)))
+        val ex2 = Exercise(id = "e2", name = "Jalon", sets = listOf(ExerciseSet(id = "s2", targetReps = 10)))
+        val ex3 = Exercise(id = "e3", name = "Remo Gironda", sets = listOf(ExerciseSet(id = "s3", targetReps = 12)))
+        var state = WorkoutUiState(
+            session = Session(id = "ses-skip", name = "Back", exercises = listOf(ex1, ex2, ex3)),
+            currentExerciseIdx = 0,
+            currentSetIdx = 0,
+            completedSets = mapOf("e1_0" to CompletedSet(id = "cs1", weight = 60.0, reps = 8)),
+            postExerciseFeedbackByExerciseId = mapOf(
+                "e1" to PostExerciseFeedback(
+                    exerciseId = "e1",
+                    exerciseDbId = "e1",
+                    exerciseName = "Remo T",
+                    technicalQuality = 8,
+                ),
+            ),
+        )
+        val navigator = testNavigator(
+            getState = { state },
+            updateState = { transform -> state = transform(state) },
+        )
+
+        navigator.nextSet(stopRest = false, expectedOriginExerciseId = "e1")
+        assertEquals(1, state.currentExerciseIdx)
+        assertEquals("e2_0", state.activeStepKey)
+
+        // Second redundant call still carrying ex1 origin must not advance past ex2 into ex3
+        navigator.nextSet(stopRest = false, expectedOriginExerciseId = "e1")
+        assertEquals(1, state.currentExerciseIdx)
+        assertEquals("e2_0", state.activeStepKey)
+    }
+
+    @Test
+    fun deferAndSaveFeedbackAdvanceByPendingPostExerciseIdEvenAfterIndexShift() {
+        val ex1 = Exercise(id = "e1", name = "Remo T", sets = listOf(ExerciseSet(id = "s1", targetReps = 8)))
+        val ex2 = Exercise(id = "e2", name = "Jalon", sets = listOf(ExerciseSet(id = "s2", targetReps = 10)))
+        val ex3 = Exercise(id = "e3", name = "Remo Gironda", sets = listOf(ExerciseSet(id = "s3", targetReps = 12)))
+        var state = WorkoutUiState(
+            session = Session(id = "ses-fb", name = "Back", exercises = listOf(ex1, ex2, ex3)),
+            currentExerciseIdx = 0,
+            currentSetIdx = 0,
+            showPostExerciseSheet = true,
+            postExerciseTargetIdx = 0,
+            postExerciseFeedbackTarget = PostExerciseFeedbackTarget.Single("e1"),
+            pendingPostExerciseIdx = 1,
+            pendingPostExerciseId = "e2",
+            pendingPostExerciseTargetStepKey = "e2_0",
+            completedSets = mapOf("e1_0" to CompletedSet(id = "cs1", weight = 60.0, reps = 8)),
+        )
+        val feedbackController = WorkoutFeedbackController(
+            getState = { state },
+            updateState = { transform -> state = transform(state) },
+            ports = object : WorkoutFeedbackController.Ports {
+                override fun visibleExercises(state: WorkoutUiState): List<Exercise> = state.session?.exercises.orEmpty()
+                override fun canonicalExerciseKey(exercise: Exercise): String = exercise.name.lowercase()
+                override fun getExerciseHistory(exerciseDbId: String, limit: Int, preferredTag: String?) =
+                    emptyList<ExerciseHistoryEntry>()
+                override fun buildPostExerciseFeedbackTarget(state: WorkoutUiState, exercise: Exercise) =
+                    PostExerciseFeedbackTarget.Single(exercise.id)
+                override fun firstIncompleteStepForExercise(state: WorkoutUiState, exercise: Exercise): WorkoutStep? =
+                    if (exercise.id == "e1") null else WorkoutStep(
+                        stepKey = "${exercise.id}_0",
+                        exerciseId = exercise.id,
+                        exerciseName = exercise.name,
+                        type = WorkoutStepType.WORKING_SET,
+                        setIndex = 0,
+                    )
+                override fun buildEditingStateForPosition(
+                    completedSets: Map<String, CompletedSet>,
+                    exercise: Exercise?,
+                    setIdx: Int,
+                    preferredSide: String?,
+                ) = null
+                override fun persistOngoingState() = Unit
+                override fun openFinishSheet() = Unit
+                override fun showDeferredReplacementPromptIfNeeded(exerciseId: String) = Unit
+                override fun startRestTimer(
+                    seconds: Int,
+                    advanceOnFinish: Boolean,
+                    lastSet: CompletedSet?,
+                    advancedFeedback: SetAdvancedFeedback?,
+                ) = Unit
+                override fun stopRestTimer() = Unit
+            },
+        )
+
+        // Deferring post-exercise sheet advances cleanly to e2 while preserving e1 feedback continuity
+        feedbackController.deferPostExerciseSheet()
+        assertFalse(state.showPostExerciseSheet)
+        assertEquals(1, state.currentExerciseIdx)
+        assertEquals("e2_0", state.activeStepKey)
+        assertEquals("e1", state.continuityFeedbackExerciseId)
+        assertEquals(null, state.pendingPostExerciseId)
+
+        // When exercises reorder before feedback completes, pendingPostExerciseId still resolves e2 accurately
+        state = state.copy(
+            session = Session(id = "ses-fb", name = "Back", exercises = listOf(ex1, ex3, ex2)),
+            currentExerciseIdx = 0,
+            showPostExerciseSheet = true,
+            postExerciseTargetIdx = 0,
+            postExerciseFeedbackTarget = PostExerciseFeedbackTarget.Single("e1"),
+            pendingPostExerciseIdx = 1, // stale index now pointing to ex3!
+            pendingPostExerciseId = "e2",
+            pendingPostExerciseTargetStepKey = "e2_0",
+        )
+        feedbackController.dismissPostExerciseSheet()
+        assertEquals(2, state.currentExerciseIdx)
+        assertEquals("e2_0", state.activeStepKey)
     }
 }

@@ -2,6 +2,8 @@ package com.example.kpkn.screens.programdetail.design.progress
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,19 +11,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -32,8 +38,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.kpkn.screens.onboarding.design.WizardFonts
-import com.example.kpkn.screens.programdetail.design.structure.StructureAction
 import com.example.kpkn.screens.programdetail.design.structure.StructureCaptionStyle
+import com.example.kpkn.screens.programdetail.design.structure.StructureEyebrowStyle
 import com.example.kpkn.screens.programdetail.design.structure.StructureFaint
 import com.example.kpkn.screens.programdetail.design.structure.StructureInk
 import com.example.kpkn.screens.programdetail.design.structure.StructureModule
@@ -41,9 +47,10 @@ import com.example.kpkn.screens.programdetail.design.structure.StructureModuleHe
 import com.example.kpkn.screens.programdetail.design.structure.StructureMuted
 import com.example.kpkn.screens.programdetail.design.structure.tabular
 import com.example.kpkn.ui.components.icons.KpknLineIcons
+import java.time.YearMonth
 
 /*
- * Módulos de la escena g-adh del lienzo v6: «Cumplimiento», «Esfuerzo registrado», «Molestias» y «Decisiones del sistema». Reciben ya
+ * Módulos de la escena g-adh del lienzo v6: «Cumplimiento», «Esfuerzo registrado» y «Molestias». Reciben ya
  * calculado lo que muestran (ProgramProgressAdherenceModel.kt).
  */
 
@@ -207,41 +214,124 @@ internal fun ProgressDiscomfortModule(discomforts: ProgressDiscomforts, modifier
 }
 
 /**
- * «Decisiones del sistema»: las tres últimas en una línea de tiempo (línea de 1 dp a 4 dp del borde y un círculo de 9 dp por entrada) y
- * «Todas ›», que abre la hoja con todas.
+ * Señal condicional de molestias: tarjeta compacta de 2 líneas sin acordeón cuando hay molestias registradas.
  */
 @Composable
-internal fun ProgressDecisionsModule(rows: List<ProgressDecisionRow>, onSeeAll: () -> Unit, modifier: Modifier = Modifier) {
-    StructureModule(modifier = modifier.testTag("progreso_decisiones")) {
-        StructureModuleHeader(
-            label = "Decisiones del sistema",
-            action = { StructureAction(text = "Todas", onClick = onSeeAll, trailingIcon = KpknLineIcons.ChevronRight, faint = true) },
-        )
-        Column(
+internal fun ProgramDiscomfortBanner(
+    discomforts: ProgressDiscomforts,
+    modifier: Modifier = Modifier,
+) {
+    val lead = discomforts.rows.firstOrNull() ?: return
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(ProgressDanger.copy(alpha = 0.08f))
+            .border(1.dp, ProgressDanger.copy(alpha = 0.25f), shape)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("progreso_molestias"),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Molestia reciente · ${lead.name}",
+                style = ProgressLiftNameStyle,
+                color = ProgressDanger,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "×${lead.count}",
+                style = ProgressRatioValueStyle.tabular(),
+                color = ProgressDanger,
+            )
+        }
+        lead.coincidence?.let {
+            Text(text = it, style = StructureCaptionStyle, color = StructureMuted)
+        }
+        if (discomforts.rows.size > 1) {
+            Text(
+                text = "+${discomforts.rows.size - 1} más en ${discomforts.window}",
+                style = StructureCaptionStyle,
+                color = StructureFaint,
+            )
+        }
+    }
+}
+
+/**
+ * Archivo del programa al pie: filas simples con hairline hacia Tus últimas 4 semanas y Resúmenes mensuales.
+ */
+@Composable
+internal fun ProgramProgressArchiveModule(
+    onOpenFourWeeks: (() -> Unit)?,
+    months: List<YearMonth>,
+    onOpenMonth: (YearMonth) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val hasContent = onOpenFourWeeks != null || months.isNotEmpty()
+    if (!hasContent) return
+    StructureModule(modifier = modifier.testTag("progreso_archivo")) {
+        Text(text = "ARCHIVO DEL PROGRAMA", style = StructureEyebrowStyle, color = StructureMuted)
+        Spacer(Modifier.height(4.dp))
+
+        var needDivider = false
+        if (onOpenFourWeeks != null) {
+            ArchiveLinkRow(
+                label = "Tus últimas 4 semanas",
+                onClick = onOpenFourWeeks,
+                divider = false,
+                tag = "progreso_4_semanas",
+            )
+            needDivider = true
+        }
+        months.take(2).forEach { month ->
+            ArchiveLinkRow(
+                label = "Resumen · ${monthlySummaryRowTitle(month)}",
+                onClick = { onOpenMonth(month) },
+                divider = needDivider,
+                tag = "progreso_resumen_$month",
+            )
+            needDivider = true
+        }
+    }
+}
+
+@Composable
+private fun ArchiveLinkRow(
+    label: String,
+    onClick: () -> Unit,
+    divider: Boolean,
+    tag: String,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        if (divider) ProgressDivider()
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    val x = 4.5.dp.toPx()
-                    drawLine(Color(0x18FFFFFF), Offset(x, 6.dp.toPx()), Offset(x, size.height - 6.dp.toPx()), strokeWidth = 1.dp.toPx())
-                }
-                .padding(start = 18.dp),
+                .heightIn(min = 48.dp)
+                .testTag(tag)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            rows.forEach { row ->
-                Box(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp)) {
-                    Box(
-                        Modifier
-                            .offset(x = (-18).dp, y = 5.dp)
-                            .size(9.dp)
-                            .background(Color(0xFF111111), CircleShape)
-                            .border(2.dp, StructureMuted, CircleShape),
-                    )
-                    Column {
-                        Text(text = row.title, style = ProgressTimelineTitleStyle, color = StructureInk)
-                        Spacer(Modifier.height(2.dp))
-                        Text(text = row.line, style = ProgressTimelineLineStyle, color = StructureFaint)
-                    }
-                }
-            }
+            Text(text = label, style = ProgressLiftNameStyle, color = StructureInk, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = KpknLineIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = StructureMuted,
+            )
         }
     }
 }

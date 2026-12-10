@@ -177,7 +177,7 @@ class ProgramProgressModelTest {
 
         val ui = buildProgramProgress(program, logs, ProgressScope.PROGRAM, null, null, currentWeekId = "w4")
 
-        assertEquals("Subes en 1 de 1 básicos.", ui.headline)
+        assertEquals("Subes en 1 de 1 ejercicios.", ui.headline)
         assertEquals(1, ui.allLiftsCount)
         assertEquals(LiftTrendStatus.UP, ui.lifts.single().status)
         assertEquals("6 sesiones", ui.lifts.single().caption)
@@ -193,7 +193,7 @@ class ProgramProgressModelTest {
 
         val ui = buildProgramProgress(program, logs, ProgressScope.PROGRAM, null, null, currentWeekId = "w4")
 
-        assertEquals("Subes en 0 de 2 básicos. Press banca lleva 5 semanas parado y Sentadilla baja.", ui.headline)
+        assertEquals("Subes en 0 de 2 ejercicios. Press banca lleva 5 semanas parado y Sentadilla baja.", ui.headline)
     }
 
     /** La lista enseña cinco ejercicios como mucho, y el contador cuenta todos los que tienen sesiones. */
@@ -368,5 +368,19 @@ class ProgramProgressModelTest {
         assertEquals("En 14 semanas", ui.periodLabel)
         assertEquals(14, ui.kpis.sessionsDone)
         assertEquals(28, ui.kpis.sessionsPlanned)
+    }
+
+    @Test
+    fun evolucionSemanalYSanitizacionDeTitulos() {
+        val logs = listOf(sessionLog("l1", "w1", "w1-a"), sessionLog("l2", "w2", "w2-a"))
+        val ui = buildProgramProgress(program, logs, ProgressScope.PROGRAM, null, null, currentWeekId = "w2")
+
+        assertEquals(4, ui.weeklyEvolution.size)
+        assertEquals(3, ui.weeklyEvolution[0].setsDone)
+        assertEquals(6, ui.weeklyEvolution[0].setsPlanned)
+        assertEquals(1, ui.weeklyEvolution[0].sessionsDone)
+        assertEquals(2, ui.weeklyEvolution[0].sessionsPlanned)
+        assertEquals("Bloque 1 cerrado", sanitizeDecisionTitle("Bloque Bloque 1 cerrado"))
+        assertEquals("Bloque 2 cerrado", sanitizeDecisionTitle("Bloque 2 cerrado"))
     }
 }

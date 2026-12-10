@@ -32,13 +32,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -191,7 +188,7 @@ fun ModuleCompleteOverlay(
         LaunchedEffect(Unit) { shownAnim.animateTo(1f, tween(280)) }
         val shown = shownAnim.value
         val textA by animateFloatAsState(if (t >= module.textAt) 1f else 0f, tween(450), label = "text")
-        val ctaA by animateFloatAsState(if (t >= module.ctaAt) 1f else 0f, tween(350), label = "cta")
+        val ctaA by animateFloatAsState(if (t >= minOf(module.ctaAt, 0.35f)) 1f else 0f, tween(350), label = "cta")
 
         BoxWithConstraints(
             Modifier
@@ -205,10 +202,10 @@ fun ModuleCompleteOverlay(
         ) {
             val vb = module.viewBox
             val aspect = vb.width / vb.height
-            // Lo que ocupan título, subtítulo, etapas y botón: la escena se encoge si la pantalla es baja.
-            val sceneWidth = minOf(maxWidth * 0.9f, 380.dp, (maxHeight - 350.dp).coerceAtLeast(150.dp) * aspect)
+            // Lo que ocupan título, subtítulo, etapas y el dock inferior: la escena se encoge si la pantalla es baja.
+            val sceneWidth = minOf(maxWidth * 0.9f, 380.dp, (maxHeight - 400.dp).coerceAtLeast(150.dp) * aspect)
             Column(
-                Modifier.padding(24.dp),
+                Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 128.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -259,23 +256,28 @@ fun ModuleCompleteOverlay(
                             .graphicsLayer { alpha = textA },
                     )
                 }
-                Spacer(Modifier.height(24.dp))
-                Button(
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = WizardSpacing.gutter, vertical = 20.dp)
+                    .graphicsLayer { alpha = ctaA; translationY = (1f - ctaA) * 16f },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = cta,
+                    style = WizardTypography.note,
+                    color = Ink.copy(alpha = 0.72f),
+                    textAlign = TextAlign.Center,
+                )
+                WizardCheckButton(
+                    enabled = ctaA > 0.2f,
+                    label = cta,
                     onClick = { leave(onContinue) },
-                    enabled = ctaA > 0.5f,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Ink, contentColor = OnInk,
-                        disabledContainerColor = Ink, disabledContentColor = OnInk,
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .widthIn(min = 168.dp)
-                        .then(if (ctaTag != null) Modifier.testTag(ctaTag) else Modifier)
-                        .graphicsLayer { alpha = ctaA; translationY = (1f - ctaA) * 20f },
-                ) {
-                    Text(cta, fontFamily = Syne, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                }
+                    testTag = ctaTag ?: "setup-milestone-continue",
+                )
             }
         }
     }

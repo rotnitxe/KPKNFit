@@ -72,10 +72,35 @@ class WorkoutFeedbackController(
         advanceAfterPostExerciseFeedback()
     }
 
-    /** «Ahora no»: deja el feedback pendiente para después sin tocar el descanso ni borrar el borrador (Refinamiento 02). */
+    /** «Ahora no»: deja el feedback pendiente en continuidad y avanza al siguiente ejercicio pendiente sin tocar el descanso ni borrar el borrador. */
     fun deferPostExerciseSheet() {
-        if (!getState().showPostExerciseSheet) return
-        updateState { it.copy(showPostExerciseSheet = false) }
+        val state = getState()
+        if (!state.showPostExerciseSheet) return
+        val visible = ports.visibleExercises(state)
+        val completedExerciseId = when (val target = state.postExerciseFeedbackTarget) {
+            is PostExerciseFeedbackTarget.Single -> target.exerciseId
+            is PostExerciseFeedbackTarget.SupersetGroup -> target.exerciseIds.firstOrNull()
+            null -> visible.getOrNull(state.postExerciseTargetIdx)?.id ?: visible.getOrNull(state.currentExerciseIdx)?.id
+        }
+        val hasPendingNext = state.pendingPostExerciseId != null || state.pendingPostExerciseIdx >= 0
+        if (hasPendingNext) {
+            updateState {
+                it.copy(
+                    showPostExerciseSheet = false,
+                    postExerciseTargetIdx = -1,
+                    postExerciseFeedbackTarget = null,
+                    continuityFeedbackExerciseId = completedExerciseId ?: it.continuityFeedbackExerciseId,
+                )
+            }
+            advanceAfterPostExerciseFeedback()
+            return
+        }
+        updateState {
+            it.copy(
+                showPostExerciseSheet = false,
+                continuityFeedbackExerciseId = completedExerciseId ?: it.continuityFeedbackExerciseId,
+            )
+        }
         ports.persistOngoingState()
     }
 
@@ -138,12 +163,21 @@ class WorkoutFeedbackController(
 
     private fun advanceAfterPostExerciseFeedback() {
         val state = getState()
-        val pending = state.pendingPostExerciseIdx
         val allExercises = ports.visibleExercises(state)
+        val pending = if (state.pendingPostExerciseId != null) {
+            allExercises.indexOfFirst { it.id == state.pendingPostExerciseId }.takeIf { it >= 0 } ?: -1
+        } else {
+            state.pendingPostExerciseIdx
+        }
         when {
             pending >= 0 -> {
                 val nextExercise = allExercises.getOrNull(pending)
-                val nextStep = nextExercise?.let { ports.firstIncompleteStepForExercise(state, it) }
+                val pinnedStep = state.pendingPostExerciseTargetStepKey?.let { pinnedKey ->
+                    nextExercise?.let { ex ->
+                        ports.firstIncompleteStepForExercise(state, ex)?.takeIf { it.stepKey == pinnedKey }
+                    }
+                }
+                val nextStep = pinnedStep ?: nextExercise?.let { ports.firstIncompleteStepForExercise(state, it) }
                 val nextSetIdx = nextStep?.setIndex ?: 0
                 val isNextCardio = nextExercise?.cardioDetails != null
                 updateState {
@@ -152,6 +186,8 @@ class WorkoutFeedbackController(
                         currentSetIdx = nextSetIdx,
                         activeStepKey = nextStep?.stepKey ?: if (isNextCardio && nextExercise != null) WorkoutStepRules.cardioStepKey(nextExercise.id, nextSetIdx) else null,
                         pendingPostExerciseIdx = -1,
+                        pendingPostExerciseId = null,
+                        pendingPostExerciseTargetStepKey = null,
                         showPostExerciseSheet = false,
                         postExerciseTargetIdx = -1,
                         postExerciseFeedbackTarget = null,
@@ -166,10 +202,36 @@ class WorkoutFeedbackController(
                 if (isNextCardio) ports.stopRestTimer()
             }
             pending == -2 && state.isRestTimerRunning -> {
-                updateState { it.copy(showPostExerciseSheet = false, postExerciseTargetIdx = -1, postExerciseFeedbackTarget = null) }
+                updateState {
+                    it.copy(
+                        showPostExerciseSheet = false,
+                        postExerciseTargetIdx = -1,
+                        postExerciseFeedbackTarget = null,
+                        pendingPostExerciseId = null,
+                        pendingPostExerciseTargetStepKey = null,
+                    )
+                }
             }
             pending == -2 -> {
+                updateState {
+                    it.copy(
+                        pendingPostExerciseId = null,
+                        pendingPostExerciseTargetStepKey = null,
+                    )
+                }
                 ports.openFinishSheet()
+            }
+            state.pendingPostExerciseId != null -> {
+                updateState {
+                    it.copy(
+                        pendingPostExerciseIdx = -1,
+                        pendingPostExerciseId = null,
+                        pendingPostExerciseTargetStepKey = null,
+                        showPostExerciseSheet = false,
+                        postExerciseTargetIdx = -1,
+                        postExerciseFeedbackTarget = null,
+                    )
+                }
             }
         }
         ports.persistOngoingState()

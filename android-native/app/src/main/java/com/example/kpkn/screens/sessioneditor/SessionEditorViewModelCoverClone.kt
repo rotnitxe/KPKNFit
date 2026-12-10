@@ -97,10 +97,10 @@ fun SessionEditorViewModel.cloneCurrentSessionToTargets(
         updateUi {
             it.copy(
                 pendingTransferToDays = null,
-                snackbarMessage = "No se pudo preparar la transferencia para recuperación. Vuelve a intentarlo.",
+                snackbarMessage = "No se pudo preparar la copia. Vuelve a intentarlo.",
             )
         }
-        return SessionEditorSaveResult(false, "No se pudo preparar la transferencia para recuperación. Vuelve a intentarlo.")
+        return SessionEditorSaveResult(false, "No se pudo preparar la copia. Vuelve a intentarlo.")
     }
     val modeLabel = if (selectedExerciseIds.isNullOrEmpty()) "completa" else "parcial"
     return SessionEditorSaveResult(

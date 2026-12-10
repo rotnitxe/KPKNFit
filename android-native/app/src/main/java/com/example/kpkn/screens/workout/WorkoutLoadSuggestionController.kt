@@ -14,10 +14,13 @@ import com.example.kpkn.domain.calculations.percentLoadReferenceKg
 import com.example.kpkn.data.protocols.LoadBasis
 import com.example.kpkn.domain.exercises.ExerciseMuscleResolver
 import com.example.kpkn.domain.workout.BaseLoadPolicy
+import com.example.kpkn.domain.workout.LiveSetHistoryResolver
 import com.example.kpkn.domain.workout.LoadSuggestionEngine
+import com.example.kpkn.domain.workout.WorkoutTagResolver
 import com.example.kpkn.data.models.WorkoutContextProfile
 import com.example.kpkn.data.models.SharedLoadReferenceKind
 import com.example.kpkn.data.models.UnitModeV2
+import com.example.kpkn.data.models.WorkoutTag
 import com.example.kpkn.data.models.plannedRepAnchor
 import com.example.kpkn.data.models.toUnitModeV2
 import com.example.kpkn.data.repository.SharedExerciseLoadReferenceRepository
@@ -166,8 +169,14 @@ class WorkoutLoadSuggestionController(
         activeTag: String? = null,
         side: String? = null,
     ): WeightSuggestion? = buildLoadSuggestionForSet(exercise, setIdx, activeTag, side)?.let {
-        WeightSuggestion(it.suggestedWeight, it.reason, suggestedLoadMode = it.suggestedLoadMode,
-            isCalibrationAssignment = it.isCalibrationAssignment)
+        WeightSuggestion(
+            suggestedWeight = it.suggestedWeight,
+            reason = it.reason,
+            suggestedLoadMode = it.suggestedLoadMode,
+            isCalibrationAssignment = it.isCalibrationAssignment,
+            isDownwardAdjustment = it.isDownwardAdjustment,
+            referenceLoadKg = it.referenceLoadKg,
+        )
     }
 
     fun getWarmupWorkingWeightAnchor(exercise: Exercise, activeTag: String? = null): Double? =
@@ -195,32 +204,113 @@ class WorkoutLoadSuggestionController(
         // APRE/progression owns its native proposal and confirmation workflow.
         if (LoadSuggestionEngine.shouldDeferToNativeProgression(exercise, setIdx, side)) return null
         val set = exercise.sets.getOrNull(setIdx) ?: return null
-        val manual = state.manualLoadOverrides[workoutSetKey(exercise.id, setIdx, side)]
-            ?: if (side != null) state.manualLoadOverrides[workoutSetKey(exercise.id, setIdx)] else null
-        val authored = calculateSuggestedLoad(exercise, set) ?: set.weight ?: set.consolidatedWeight
-            ?: exercise.consolidatedWeight?.weightKg
-        val shared = if (authored == null && manual == null) sharedReferenceWeight(state, exercise, setIdx, set, mode) else null
+        val tagId = state.activeTagsByExercise[exercise.id]?.firstOrNull() ?: exercise.workoutTagId
+        val exKey = ports.canonicalExerciseKey(exercise)
+        val exerciseTags = state.userCreatedTags[exKey].orEmpty()
+        val activeTagObj: WorkoutTag? = tagId?.let { id -> exerciseTags.firstOrNull { it.id == id } }
+            ?: activeTag?.takeIf { it.isNotBlank() }?.let { token ->
+                WorkoutTagResolver.resolveTag(token, exerciseTags)
+            }
+        val canInheritAuthored = when {
+            activeTagObj != null ->
+                activeTagObj.isDefault || activeTagObj.ownsUntaggedHistory || exercise.workoutTagId == activeTagObj.id
+            tagId != null ->
+                WorkoutTagResolver.isDefaultName(activeTag) || exercise.workoutTagId == tagId
+            !activeTag.isNullOrBlank() ->
+                WorkoutTagResolver.isDefaultName(activeTag) || exercise.workoutTagId == activeTag
+            else -> true
+        }
+        val baseSetKey = workoutSetKey(exercise.id, setIdx, side)
+        val manual = tagId?.let { state.manualLoadOverrides[tagScopedWorkoutSetDraftKey(baseSetKey, it)] }
+            ?: if (side != null && tagId != null) state.manualLoadOverrides[tagScopedWorkoutSetDraftKey(workoutSetKey(exercise.id, setIdx), tagId)] else null
+            ?: state.manualLoadOverrides[baseSetKey]?.takeIf { canInheritAuthored || tagId == null }
+            ?: if (side != null && (canInheritAuthored || tagId == null)) state.manualLoadOverrides[workoutSetKey(exercise.id, setIdx)] else null
+        val shared = if (manual == null) sharedReferenceWeight(state, exercise, setIdx, set, mode) else null
+        val apreBlock = com.example.kpkn.domain.training.resolveLiveApreBlock(exercise)
+        if (apreBlock != null && setIdx in apreBlock.indices) {
+            val sideWeight = if (side != null) {
+                if (side == "left") set.leftTarget?.weight else set.rightTarget?.weight
+            } else null
+            val authoredApreWeight = sideWeight?.takeIf { it.isFinite() && it > 0.0 }
+                ?: calculateSuggestedLoad(exercise, set)
+                ?: set.weight?.takeIf { it.isFinite() && it > 0.0 }
+                ?: set.consolidatedWeight?.takeIf { it.isFinite() && it > 0.0 }
+            val apreWeight = (manual
+                ?: shared?.takeIf { !canInheritAuthored }
+                ?: authoredApreWeight.takeIf { canInheritAuthored })
+                ?: return null
+            if (!apreWeight.isFinite() || apreWeight <= 0.0) return null
+            return WorkoutLoadSuggestionUi(
+                suggestedWeight = apreWeight,
+                originalWeight = apreWeight,
+                reason = when {
+                    manual != null -> "Carga manual confirmada"
+                    shared != null && !canInheritAuthored -> "Referencia inteligente de la etiqueta"
+                    else -> "Carga del plan"
+                },
+                isRecalculated = false,
+                source = when {
+                    manual != null -> WorkoutLoadSuggestionSource.MANUAL_BASE
+                    shared != null && !canInheritAuthored -> WorkoutLoadSuggestionSource.SHARED_REFERENCE
+                    else -> WorkoutLoadSuggestionSource.PROGRAM
+                },
+                suggestedLoadMode = mode,
+            )
+        }
+        val authored = if (canInheritAuthored) {
+            calculateSuggestedLoad(exercise, set) ?: set.weight ?: set.consolidatedWeight
+                ?: exercise.consolidatedWeight?.weightKg
+        } else null
         val homologated = if (authored == null && manual == null && shared == null) {
             homologatedHistoryWeight(state, exercise, set, mode)
         } else null
-        val tagId = state.activeTagsByExercise[exercise.id]?.firstOrNull() ?: exercise.workoutTagId
         val unitMode = set.unitModeV2 ?: exercise.trainingMode.toUnitModeV2()
         val stepKg = ports.loadIncrementKg(exercise, setIdx)?.takeIf { it.isFinite() && it > 0.0 }
             ?: LoadRounding.DEFAULT_INCREMENT_KG
-        val priorSetsInSession = state.completedSets.entries
+        val activeMachineBrand = ports.activeContextProfile(exercise.id)?.machineBrand
+        val effectiveTagForSession = activeTagObj ?: tagId?.let { id ->
+            WorkoutTag(
+                id = id,
+                name = activeTag ?: state.exerciseTags[exercise.id].orEmpty(),
+                ownsUntaggedHistory = WorkoutTagResolver.isDefaultName(activeTag),
+            )
+        }
+        val priorSetEntries = state.completedSets.entries
             .mapNotNull { (key, completed) ->
                 val parsed = parseCompletedSetKey(key) ?: return@mapNotNull null
                 if (parsed.exerciseId != exercise.id || parsed.setIdx >= setIdx) return@mapNotNull null
                 if (side != null && parsed.side != null && parsed.side != side) return@mapNotNull null
+                if (effectiveTagForSession != null) {
+                    val hasTagMeta = !completed.tagId.isNullOrBlank() || !completed.tagName.isNullOrBlank()
+                    val matchesTag = if (hasTagMeta) {
+                        LiveSetHistoryResolver.setMatchesTagStrict(
+                            set = completed,
+                            tag = effectiveTagForSession,
+                            allTags = exerciseTags.ifEmpty { listOf(effectiveTagForSession) },
+                            logExerciseTag = null,
+                            logExerciseTagId = null,
+                            activeMachineBrand = activeMachineBrand,
+                        )
+                    } else {
+                        canInheritAuthored
+                    }
+                    if (!matchesTag) return@mapNotNull null
+                }
                 parsed.setIdx to completed
             }
             .sortedBy { it.first }
-            .map { it.second }
+        val priorSetsInSession = priorSetEntries.map { it.second }
+        val lastCompletedSetIdx = priorSetEntries.lastOrNull { (_, completed) ->
+            !completed.isWarmup && !completed.skipped &&
+                completed.techniqueStatus != com.example.kpkn.data.models.RecordedTechniqueStatus.OPEN &&
+                completed.dropSets.isEmpty() && completed.restPauses.isEmpty() &&
+                completed.weight > 0.0 && completed.reps > 0
+        }?.first ?: (setIdx - 1)
         val intraSession = if (manual == null && mode == LoadModeV2.LOAD && unitMode == UnitModeV2.REPS && priorSetsInSession.isNotEmpty()) {
             WorkoutSetLoadAdaptation.suggestNextSetLoad(
                 priorSetsInSession = priorSetsInSession,
                 nextSet = set,
-                previousPlannedSet = exercise.sets.getOrNull(setIdx - 1),
+                previousPlannedSet = exercise.sets.getOrNull(lastCompletedSetIdx),
                 expectedSide = side,
                 expectedLoadMode = mode,
                 expectedUnitMode = unitMode,
@@ -235,55 +325,71 @@ class WorkoutLoadSuggestionController(
                 isRecalculated = intraSession.isAdjusted,
                 source = if (intraSession.isAdjusted) WorkoutLoadSuggestionSource.ADAPTATION else WorkoutLoadSuggestionSource.HISTORY,
                 suggestedLoadMode = mode,
+                isDownwardAdjustment = intraSession.isDownwardAdjustment,
+                referenceLoadKg = intraSession.referenceLoadKg,
             )
         }
         val previousActual = if (manual == null && mode == LoadModeV2.LOAD && unitMode == UnitModeV2.REPS) {
             ports.lastComparableSet(exercise, setIdx, side, tagId, mode, unitMode)
         } else null
-        val actualLoad = previousActual?.let { LoadSuggestionEngine.inputLoad(it, mode) }
-        val reduction = previousActual?.let {
-            WorkoutSetLoadAdaptation.reductionPercent(it, set, side, mode, unitMode)
+        val crossSession = if (manual == null && previousActual != null && mode == LoadModeV2.LOAD && unitMode == UnitModeV2.REPS) {
+            WorkoutSetLoadAdaptation.suggestCrossSessionLoad(
+                previousActual = previousActual,
+                targetSet = set,
+                authoredWeight = authored,
+                stepKg = stepKg,
+            )
+        } else null
+        if (crossSession != null) {
+            val authoredDiffers = authored != null && kotlin.math.abs(crossSession.weightKg - authored) >= 0.01
+            return WorkoutLoadSuggestionUi(
+                suggestedWeight = crossSession.weightKg,
+                originalWeight = authored ?: crossSession.referenceLoadKg,
+                reason = crossSession.reason ?: "Último antecedente comparable de la etiqueta",
+                isRecalculated = crossSession.isDownwardAdjustment || authoredDiffers,
+                source = if (crossSession.isDownwardAdjustment) {
+                    WorkoutLoadSuggestionSource.ADAPTATION
+                } else {
+                    WorkoutLoadSuggestionSource.HISTORY
+                },
+                suggestedLoadMode = mode,
+                isDownwardAdjustment = crossSession.isDownwardAdjustment,
+                referenceLoadKg = crossSession.referenceLoadKg,
+            )
         }
-        val adapted = if (reduction != null && actualLoad != null) {
-            WorkoutSetLoadAdaptation.reducedLoadKg(actualLoad, reduction, stepKg)
-        } else null
-        val historical = if (actualLoad != null && previousActual != null) {
-            if (previousActual.reps == (set.targetReps ?: set.plannedRepAnchor()) && reduction == null) actualLoad
-            else StrengthModel.estimate1RM(previousActual).takeIf { it > 0.0 }?.let { StrengthModel.weightFor(it, set) }
-        } else null
-        val value = manual ?: authored ?: shared ?: homologated?.suggestedWeightKg ?: historical
-            ?: if (mode == LoadModeV2.BODYWEIGHT) 0.0 else return null
+        val value = (manual
+            ?: (if (canInheritAuthored) (authored ?: shared) else shared)
+            ?: homologated?.suggestedWeightKg
+            ?: if (mode == LoadModeV2.BODYWEIGHT) 0.0 else null)
+            ?: return null
         if (!value.isFinite() || value < 0.0) return null
-        val roundedValue = when {
+        val suggestedWeight = when {
             manual != null -> manual
             mode == LoadModeV2.BODYWEIGHT || value <= 0.0 -> value
             else -> LoadRounding.roundToStep(value, stepKg, LoadRoundDirection.NEAREST)
         }
-        val suggestedWeight = adapted ?: roundedValue
         return WorkoutLoadSuggestionUi(
             suggestedWeight = suggestedWeight,
             originalWeight = authored ?: homologated?.ownReferenceWeightKg ?: suggestedWeight,
             reason = when {
-                adapted != null && reduction == 20 -> "Reducir 20 % · reps bajo el mínimo o ROM incompleto"
-                adapted != null && reduction == 15 -> "Reducir 15 % · esfuerzo mayor al objetivo"
                 manual != null -> "Carga manual confirmada"
                 authored != null -> "Carga del plan"
                 shared != null -> "Referencia inteligente de la etiqueta"
                 homologated != null -> "Carga homologada · referencia propia ${homologated.ownReferenceWeightKg.toTrimmedNumberString()} kg"
-                historical != null -> "Último antecedente comparable de la etiqueta"
                 else -> "Carga del plan"
             },
-            isRecalculated = adapted != null,
+            isRecalculated = false,
             source = when {
-                adapted != null -> WorkoutLoadSuggestionSource.ADAPTATION
                 manual != null -> WorkoutLoadSuggestionSource.MANUAL_BASE
                 authored != null -> WorkoutLoadSuggestionSource.PROGRAM
                 shared != null -> WorkoutLoadSuggestionSource.SHARED_REFERENCE
                 homologated != null -> WorkoutLoadSuggestionSource.HOMOLOGATED
-                historical != null -> WorkoutLoadSuggestionSource.HISTORY
                 else -> WorkoutLoadSuggestionSource.PROGRAM
             },
-            suggestedLoadMode = mode)
+            suggestedLoadMode = mode,
+            isDownwardAdjustment = false,
+            referenceLoadKg = null,
+        )
     }
 
     private fun sharedReferenceWeight(

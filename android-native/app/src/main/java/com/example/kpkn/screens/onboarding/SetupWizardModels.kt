@@ -1037,16 +1037,49 @@ private fun SetupWizardDraft.withDerivedOnConfirm(step: SetupStepId): SetupWizar
 /** «1 · Aprendiendo»: la técnica que se asume (y se rotula como derivada) para quien empieza. */
 internal const val NOVICE_TECHNIQUE_POINTS = 1
 
+/**
+ * Indica si [step] es un paso opcional (`allowSkip`) que actualmente no tiene respuesta del usuario.
+ * Permite que confirmar con el botón central registre `ABSENT` sin fabricar datos.
+ */
+internal fun SetupWizardDraft.isOptionalStepEmpty(step: SetupStepId): Boolean {
+    if (SetupStepDefinitions.of(step)?.allowSkip != true) return false
+    return when (step) {
+        SetupStepId.NAME -> name.isBlank()
+        SetupStepId.NUTRITION_DIRECTION ->
+            nutritionDraft?.direction == null && selectedValues(step).isEmpty()
+        SetupStepId.NUTRITION_TARGET ->
+            nutritionDraft?.targetWeightText.isNullOrBlank() && inputTexts[step.name].isNullOrBlank()
+        SetupStepId.NUTRITION_HISTORY_CONTEXT ->
+            weightTrend == null && previousMaximumWeightKg == null && inputTexts[step.name].isNullOrBlank()
+        SetupStepId.NUTRITION_WEIGH_INS -> historicalWeighIns.isEmpty()
+        SetupStepId.AVOIDED_EXERCISES -> avoidedExercises.isEmpty()
+        SetupStepId.ARM_STYLE -> armStyle == null
+        SetupStepId.CARDIO_BASE -> cardioBase == null
+        else -> selectedValues(step).isEmpty() && inputTexts[step.name].isNullOrBlank()
+    }
+}
+
 private fun SetupWizardDraft.confirmStepRecord(step: SetupStepId): SetupWizardDraft {
     val atReview = step == SetupStepId.REVIEW_ACTIVATE
     val nextStep = SetupStepGraph.next(step, stepContext())
     val landedOnReview = atReview || nextStep == SetupStepId.REVIEW_ACTIVATE
     val question = SetupStepGraph.questionForStep(step)
+    val optionalEmpty = isOptionalStepEmpty(step)
     val declared = isStepDeclared(step)
+    val provenance = when {
+        optionalEmpty -> SetupAnswerProvenance.USER_DECLARED
+        declared -> SetupAnswerProvenance.USER_DECLARED
+        else -> SetupAnswerProvenance.SUGGESTED
+    }
+    val valueState = when {
+        optionalEmpty -> SetupValueState.ABSENT
+        declared -> SetupValueState.DECLARED
+        else -> SetupValueState.ESTIMATED
+    }
     val recorded = stepProgress.recordAnswer(
         step,
-        if (declared) SetupAnswerProvenance.USER_DECLARED else SetupAnswerProvenance.SUGGESTED,
-        if (declared) SetupValueState.DECLARED else SetupValueState.ESTIMATED,
+        provenance,
+        valueState,
     ).at(nextStep ?: step, stepContext())
     val nextQuestion = if (landedOnReview) WizChatQuestionId.REVIEW
     else SetupStepGraph.questionForStep(nextStep ?: step) ?: wizChat.currentQuestionId
@@ -1069,7 +1102,11 @@ private fun SetupWizardDraft.confirmStepRecord(step: SetupStepId): SetupWizardDr
 
 /** Legacy mirror of a confirmed step: the envelope the old conversational flow would have kept. */
 private fun SetupWizardDraft.confirmationMirrorRecord(step: SetupStepId, question: WizChatQuestionId): WizChatAnswerRecord {
-    val declared = isStepDeclared(step)
+    val source = when {
+        isOptionalStepEmpty(step) -> WizChatAnswerSource.OMITTED
+        isStepDeclared(step) -> WizChatAnswerSource.DECLARED
+        else -> WizChatAnswerSource.SUGGESTED_ACCEPTED
+    }
     return WizChatAnswerRecord(
         questionId = question,
         kind = WizChatGraph.question(question)?.kind ?: WizChatAnswerKind.ACTION,
@@ -1093,7 +1130,7 @@ private fun SetupWizardDraft.confirmationMirrorRecord(step: SetupStepId, questio
             WizChatQuestionId.P_WEIGHT -> weightKg
             else -> null
         },
-        source = if (declared) WizChatAnswerSource.DECLARED else WizChatAnswerSource.SUGGESTED_ACCEPTED,
+        source = source,
         revision = wizChat.revision + 1,
     )
 }
@@ -1780,12 +1817,11 @@ object SetupWizardValidation {
                     else -> ok("eligibility")
                 }
             }
-            SetupStepId.NUTRITION_DIRECTION -> if (draft.nutritionDraft?.direction != null || draft.isAnswered(step)) ok("direction")
-                else absent("direction", "Elige hacia dónde quieres llevar tu alimentación")
+            SetupStepId.NUTRITION_DIRECTION -> ok("direction")
             SetupStepId.NUTRITION_RHYTHM -> if (draft.isAnswered(step)) ok("rhythm")
                 else absent("rhythm", "Elige el ritmo de cambio")
             SetupStepId.NUTRITION_TARGET -> {
-                val raw = draft.inputTexts[step.name]
+                val raw = draft.inputTexts[step.name]?.takeIf { it.isNotBlank() }
                     ?: draft.nutritionDraft?.targetWeightText.orEmpty().ifBlank { null }
                 val parsed = raw?.let { parseLocalizedNumber(it) }
                 val unit = if (draft.inputTexts[step.name] != null) draft.weightUnit else draft.nutritionDraft?.weightUnit ?: draft.weightUnit
@@ -1794,14 +1830,10 @@ object SetupWizardValidation {
                 when {
                     raw != null && (parsed == null || kg == null || !kg.isFinite()) -> invalid("targetWeight", "Escribe un peso válido")
                     kg != null && kg !in 20.0..500.0 -> invalid("targetWeight", "Usa un peso entre $range")
-                    raw == null && !draft.isAnswered(step) ->
-                        absent("targetWeight", "Indica tu peso objetivo o usa omitir")
                     else -> ok("targetWeight")
                 }
             }
-            // Contexto de historia OBLIGATORIO-PERO-OPCIONAL en sus dos filas:
-            // tender o máximo ausentes requiere respuesta u omisión explícita;
-            // nunca se inventan registros de pesaje aquí.
+            // Contexto de historia opcional: avanzar con el check sin datos registra omisión sin inventar nada.
             SetupStepId.NUTRITION_HISTORY_CONTEXT -> {
                 val rawMax = draft.inputTexts[step.name]
                 val parsed = rawMax?.takeIf { it.isNotBlank() }?.let { parseLocalizedNumber(it) }
@@ -1809,8 +1841,6 @@ object SetupWizardValidation {
                 when {
                     rawMax != null && rawMax.isNotBlank() && parsed == null -> invalid("historyMax", "Escribe un peso válido")
                     (parsed ?: maximum)?.let { it !in 20.0..500.0 } == true -> invalid("historyMax", "Usa un peso entre 20 y 500 kg")
-                    draft.weightTrend == null && maximum == null && !draft.isAnswered(step) ->
-                        absent("historyContext", "Declara la tendencia, el máximo anterior o usa omitir")
                     else -> ok("historyContext")
                 }
             }
@@ -1842,7 +1872,6 @@ object SetupWizardValidation {
                 }
                 when {
                     broken != null -> invalid("weighIns", "Revisa la fecha y el peso de tus pesajes")
-                    rows.isEmpty() && !draft.isAnswered(step) -> absent("weighIns", "Añade tus pesajes o usa omitir")
                     else -> ok("weighIns")
                 }
             }

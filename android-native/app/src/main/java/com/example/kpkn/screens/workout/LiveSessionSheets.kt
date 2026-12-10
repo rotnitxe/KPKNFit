@@ -101,6 +101,7 @@ internal fun LiveSessionSheetsHost(
     onOpenRestSuggestion: (() -> Unit)? = null,
     /** Pulsar una carga de la calculadora RM la lleva a la serie actual y cierra la hoja. */
     onUseRmWeight: ((Double) -> Unit)? = null,
+    onOpenRest: (() -> Unit)? = null,
 ) {
     val bodyStates = rememberSaveableStateHolder()
     val storyLaunchScope = rememberCoroutineScope()
@@ -211,6 +212,7 @@ internal fun LiveSessionSheetsHost(
                     activeStepKey = activeStepKey,
                     onSelectStep = { key -> onSelectStep(key); onDestination(null) },
                     ultraFastApplied = ultraFastApplied,
+                    onOpenRest = onOpenRest?.let { open -> { onDestination(null); open() } },
                 )
                 LiveSessionDestination.MILESTONES -> LiveSessionMilestonesContent(exercises, completedSets, milestones, sessionAccentColor)
                 LiveSessionDestination.PHOTOS -> LaunchedEffect(Unit) { onDestination(null); onOpenPhotos() }

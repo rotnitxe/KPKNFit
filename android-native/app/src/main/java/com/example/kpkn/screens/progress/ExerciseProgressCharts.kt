@@ -3,40 +3,53 @@ package com.example.kpkn.screens.progress
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.kpkn.data.models.LoadModeV2
 import com.example.kpkn.domain.training.ExerciseProgressMetric
 import com.example.kpkn.domain.training.ExerciseProgressPoint
+import com.example.kpkn.domain.training.ExerciseProgressReport
 import com.example.kpkn.screens.onboarding.design.WizardColors
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
+import com.example.kpkn.screens.progress.design.charts.EffortDisplayScale
+import com.example.kpkn.screens.progress.design.charts.EffortScaleMiniToggle
+import com.example.kpkn.screens.progress.design.charts.KpknInteractiveTrendChart
+import com.example.kpkn.ui.components.icons.KpknLineIcons
 import com.example.kpkn.ui.design.KpknChip
 import com.example.kpkn.ui.design.KpknSurface
 import com.example.kpkn.ui.design.KpknType
-import kotlin.math.roundToInt
+import kotlin.math.abs
 
 internal fun formatProgressNumber(value: Double): String =
     java.math.BigDecimal.valueOf(value)
@@ -74,17 +87,152 @@ fun ExerciseMiniSparkline(
         if (values.size == 1) {
             drawCircle(accent, radius = 3.dp.toPx(), center = pt(0))
         } else {
-            val path = Path()
-            values.indices.forEach { idx ->
-                val p = pt(idx)
-                if (idx == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            val pts = values.indices.map(::pt)
+            val strokePath = Path().apply {
+                moveTo(pts.first().x, pts.first().y)
+                for (i in 1 until pts.size) {
+                    val prev = pts[i - 1]
+                    val curr = pts[i]
+                    val midX = (prev.x + curr.x) * 0.5f
+                    cubicTo(midX, prev.y, midX, curr.y, curr.x, curr.y)
+                }
+            }
+            val fillPath = Path().apply {
+                addPath(strokePath)
+                lineTo(pts.last().x, size.height - pad)
+                lineTo(pts.first().x, size.height - pad)
+                close()
             }
             drawPath(
-                path = path,
+                path = fillPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(accent.copy(alpha = 0.20f), Color.Transparent),
+                    startY = pad,
+                    endY = size.height - pad,
+                ),
+            )
+            drawPath(
+                path = strokePath,
                 color = accent,
                 style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
             )
-            drawCircle(accent, radius = 3.dp.toPx(), center = pt(values.lastIndex))
+            drawCircle(accent, radius = 2.75.dp.toPx(), center = pts.last())
+        }
+    }
+}
+
+@Composable
+fun WeeklyActivityPulseBars(
+    counts: List<Int>,
+    modifier: Modifier = Modifier,
+    accent: Color = SymbolPalette.musculo,
+) {
+    val buckets = if (counts.isEmpty()) List(8) { 0 } else counts.takeLast(8)
+    val maxCount = (buckets.maxOrNull() ?: 0).coerceAtLeast(1)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("progress-hub-weekly-pulse"),
+        ) {
+            val n = buckets.size.coerceAtLeast(1)
+            val gap = 8.dp.toPx()
+            val totalGap = gap * (n - 1)
+            val slotWidth = ((size.width - totalGap) / n).coerceAtLeast(6.dp.toPx())
+            val barWidth = slotWidth.coerceAtMost(28.dp.toPx())
+            val barOffset = (slotWidth - barWidth) * 0.5f
+            val minBarH = 5.dp.toPx()
+            val maxBarH = (size.height - 6.dp.toPx()).coerceAtLeast(minBarH)
+
+            buckets.forEachIndexed { idx, count ->
+                val left = idx * (slotWidth + gap) + barOffset
+                val fraction = count.toFloat() / maxCount.toFloat()
+                val barH = if (count == 0) minBarH else (minBarH + fraction * (maxBarH - minBarH))
+                val top = size.height - barH
+                val isCurrentWeek = idx == buckets.lastIndex
+                val barColor = when {
+                    count == 0 -> Color.White.copy(alpha = 0.09f)
+                    isCurrentWeek -> accent
+                    else -> WizardColors.text.copy(alpha = 0.58f)
+                }
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(left, top),
+                    size = Size(barWidth, barH),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Hace ${buckets.size} sem.",
+                style = KpknType.caption,
+                color = WizardColors.textMuted,
+            )
+            Text(
+                text = "Esta semana · ${buckets.lastOrNull() ?: 0} ses.",
+                style = KpknType.caption,
+                color = accent,
+            )
+        }
+    }
+}
+
+@Composable
+fun ExerciseAdherenceRing(
+    percentage: Int,
+    label: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    accent: Color = SymbolPalette.musculo,
+) {
+    val pct = percentage.coerceIn(0, 100)
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(KpknSurface.inset)
+            .border(1.dp, KpknSurface.moduleBorder, RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(modifier = Modifier.size(64.dp), contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val strokeW = 7.dp.toPx()
+                val arcInset = strokeW / 2f
+                val arcSize = Size(size.width - strokeW, size.height - strokeW)
+                drawArc(
+                    color = Color.White.copy(alpha = 0.10f),
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = Offset(arcInset, arcInset),
+                    size = arcSize,
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                )
+                drawArc(
+                    color = accent,
+                    startAngle = -90f,
+                    sweepAngle = 360f * (pct / 100f),
+                    useCenter = false,
+                    topLeft = Offset(arcInset, arcInset),
+                    size = arcSize,
+                    style = Stroke(width = strokeW, cap = StrokeCap.Round),
+                )
+            }
+            Text(
+                text = "$pct%",
+                style = KpknType.bodyStrong.copy(fontWeight = FontWeight.Bold),
+                color = WizardColors.text,
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(text = label, style = KpknType.bodyStrong, color = WizardColors.text)
+            Text(text = subtitle, style = KpknType.caption, color = WizardColors.textMuted)
         }
     }
 }
@@ -96,50 +244,62 @@ fun ExerciseProgressInteractiveChart(
     selectedIndex: Int?,
     onSelectPoint: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    report: ExerciseProgressReport? = null,
+    selectedTrajectoryFilter: String = ExerciseProgressChartModel.ALL_FILTER_KEY,
+    onSelectTrajectoryFilter: (String) -> Unit = {},
+    effortScale: EffortDisplayScale = EffortDisplayScale.RIR,
+    onEffortScaleChange: (EffortDisplayScale) -> Unit = {},
 ) {
-    if (points.isEmpty()) return
+    val effectiveReport = remember(report, points, metric) {
+        report ?: ExerciseProgressReport(
+            choice = null,
+            metric = metric,
+            available = setOf(metric),
+            points = points,
+            records = emptyList(),
+        )
+    }
+    val projection = remember(effectiveReport, selectedTrajectoryFilter, effortScale) {
+        ExerciseProgressChartModel.project(
+            report = effectiveReport,
+            activeFilterKey = selectedTrajectoryFilter,
+            effortScale = effortScale,
+        )
+    }
+    if (projection.points.isEmpty()) return
+
     val ink = WizardColors.text
     val muted = WizardColors.textMuted
-    val accent = SymbolPalette.musculo
     val prAccent = Color(0xFF7FE3B0)
-    val low = points.minOf { it.value }
-    val high = points.maxOf { it.value }
-    val mid = (low + high) / 2.0
-    val span = (high - low).takeIf { it > 0.0 } ?: 1.0
-    val unitLabel = progressPointUnit(points.last(), metric)
+    val activeIdx = (selectedIndex ?: projection.points.lastIndex).coerceIn(projection.points.indices)
+    val activePoint = projection.points[activeIdx]
 
-    val coordinates = remember(points, low, span) {
-        points.mapIndexed { index, point ->
-            Offset(
-                x = if (points.size == 1) 0.5f else index.toFloat() / (points.size - 1),
-                y = (1.0 - (point.value - low) / span).toFloat(),
-            )
-        }
-    }
-
-    val summary = "${metric.title}: ${points.size} puntos. De ${formatProgressNumber(low)} a ${formatProgressNumber(high)}. " +
-        "${points.count { it.isPr }} marcas PR. ${points.count { it.breaksBefore }} cortes no comparables."
-
-    val activeIdx = (selectedIndex ?: points.lastIndex).coerceIn(points.indices)
-    val activePoint = points[activeIdx]
+    val semanticSummary = "${metric.title}: ${projection.points.size} puntos. ${projection.dateRangeLabel.orEmpty()}."
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // Escala superior + valor activo
+        // Cabecera editorial: valor activo tabular + insignia PR + delta del período / toggle RIR-RPE
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "${formatProgressNumber(high)} / ${formatProgressNumber(low)} $unitLabel",
-                style = KpknType.caption,
-                color = muted,
-            )
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (activePoint.isPr) {
+                BasicText(
+                    text = activePoint.formattedValue,
+                    style = KpknType.metricL.copy(
+                        color = ink,
+                        fontFeatureSettings = "'tnum' 1",
+                    ),
+                    maxLines = 1,
+                    softWrap = false,
+                    autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 24.sp, stepSize = 0.5.sp),
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (activePoint.isAbsolutePr) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -148,208 +308,160 @@ fun ExerciseProgressInteractiveChart(
                     ) {
                         Text("PR", style = KpknType.caption, color = prAccent)
                     }
+                } else if (activePoint.repPrBadge != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(KpknSurface.inset)
+                            .border(1.dp, KpknSurface.moduleBorder, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(activePoint.repPrBadge, style = KpknType.caption, color = muted)
+                    }
                 }
-                Text(
-                    text = "${formatProgressNumber(activePoint.value)} $unitLabel",
-                    style = KpknType.metricM,
-                    color = ink,
+            }
+
+            if (metric == ExerciseProgressMetric.EFFORT) {
+                EffortScaleMiniToggle(
+                    scale = effortScale,
+                    onSelect = onEffortScaleChange,
                 )
+            } else {
+                projection.periodDelta?.let { delta ->
+                    val improves = if (activePoint.sourcePoint.higherIsBetter) delta > 0.05 else delta < -0.05
+                    val deltaColor = when {
+                        abs(delta) < 0.05 -> muted
+                        improves -> prAccent
+                        else -> muted
+                    }
+                    Text(
+                        text = ExerciseProgressChartModel.formatSignedDelta(delta, projection.unitLabel),
+                        style = KpknType.bodyStrong.copy(fontFeatureSettings = "'tnum' 1"),
+                        color = deltaColor,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
-        // Lienzo interactivo con coordenadas X exactas (padding horizontal 12.dp)
-        Canvas(
+        val subReadout = listOfNotNull(
+            activePoint.bubbleTitle,
+            projection.trueMeanLabel,
+        ).joinToString(" · ")
+        Text(
+            text = subReadout,
+            style = KpknType.caption.copy(fontFeatureSettings = "'tnum' 1"),
+            color = muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+
+        // Filtro contextual de reps/carga cuando coexisten múltiples trayectorias
+        if (projection.filterOptions.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                projection.filterOptions.forEach { option ->
+                    KpknChip(
+                        text = option.label,
+                        selected = option.key == projection.activeFilterKey,
+                        onClick = { onSelectTrajectoryFilter(option.key) },
+                    )
+                }
+            }
+        }
+
+        // Lienzo interactivo compartido con eje temporal real, curva Bezier suave y burbuja flotante táctil
+        KpknInteractiveTrendChart(
+            points = projection.trendPoints,
+            selectedIndex = selectedIndex,
+            onSelectPoint = onSelectPoint,
+            contentDescription = semanticSummary,
+            chartTestTag = "exercise-progress-chart",
+            revealKey = "${effectiveReport.choice?.id.orEmpty()}:${metric.name}:${projection.activeFilterKey}",
+            height = 200.dp,
+            prColor = prAccent,
+            showFooterDates = true,
+            showBubbleOnActive = false,
+        )
+
+        // Pie limpio: detalle de la sesión activa + navegación accesible anterior/siguiente
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(210.dp)
-                .testTag("exercise-progress-chart")
-                .semantics { contentDescription = summary }
-                .pointerInput(points) {
-                    detectTapGestures { offset ->
-                        val pad = 12.dp.toPx()
-                        val usableWidth = (size.width - 2 * pad).coerceAtLeast(1f)
-                        val index = (((offset.x - pad) / usableWidth) * (points.size - 1))
-                            .roundToInt()
-                            .coerceIn(points.indices)
-                        onSelectPoint(index)
-                    }
-                }
-                .pointerInput(points) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        val pad = 12.dp.toPx()
-                        val usableWidth = (size.width - 2 * pad).coerceAtLeast(1f)
-                        val index = (((change.position.x - pad) / usableWidth) * (points.size - 1))
-                            .roundToInt()
-                            .coerceIn(points.indices)
-                        onSelectPoint(index)
-                    }
-                },
-        ) {
-            val padding = 12.dp.toPx()
-            val usableW = (size.width - 2 * padding).coerceAtLeast(1f)
-            val usableH = (size.height - 2 * padding).coerceAtLeast(1f)
-            fun at(index: Int) = Offset(
-                x = padding + coordinates[index].x * usableW,
-                y = padding + coordinates[index].y * usableH,
-            )
-
-            // Líneas horizontales de guía (techo, medio, base)
-            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx()), 0f)
-            listOf(0f, 0.5f, 1f).forEach { fraction ->
-                val y = padding + fraction * usableH
-                drawLine(
-                    color = muted.copy(alpha = if (fraction == 1f) 0.32f else 0.14f),
-                    start = Offset(padding, y),
-                    end = Offset(size.width - padding, y),
-                    strokeWidth = 1.dp.toPx(),
-                    pathEffect = if (fraction == 1f) null else dashEffect,
-                )
-            }
-
-            // Segmentos continuos por linaje con relleno degradado bajo la curva
-            var segStart = 0
-            for (i in 1..points.size) {
-                val isEnd = i == points.size || points[i].breaksBefore
-                if (isEnd) {
-                    if (i - segStart >= 2) {
-                        val areaPath = Path().apply {
-                            val firstPt = at(segStart)
-                            moveTo(firstPt.x, size.height - padding)
-                            for (k in segStart until i) {
-                                val p = at(k)
-                                lineTo(p.x, p.y)
-                            }
-                            val lastPt = at(i - 1)
-                            lineTo(lastPt.x, size.height - padding)
-                            close()
-                        }
-                        drawPath(
-                            path = areaPath,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(accent.copy(alpha = 0.24f), Color.Transparent),
-                                startY = padding,
-                                endY = size.height - padding,
-                            ),
-                        )
-
-                        val strokePath = Path().apply {
-                            for (k in segStart until i) {
-                                val p = at(k)
-                                if (k == segStart) moveTo(p.x, p.y) else lineTo(p.x, p.y)
-                            }
-                        }
-                        drawPath(
-                            path = strokePath,
-                            color = ink.copy(alpha = 0.85f),
-                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                        )
-                    }
-                    segStart = i
-                }
-            }
-
-            // Guía vertical del punto seleccionado
-            val selectedOffset = at(activeIdx)
-            drawLine(
-                color = accent.copy(alpha = 0.45f),
-                start = Offset(selectedOffset.x, padding),
-                end = Offset(selectedOffset.x, size.height - padding),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = dashEffect,
-            )
-
-            // Puntos y marcas PR
-            points.indices.forEach { index ->
-                val center = at(index)
-                val isPr = points[index].isPr
-                val isSelected = index == activeIdx
-                if (isSelected) {
-                    drawCircle(
-                        color = accent.copy(alpha = 0.28f),
-                        radius = 10.dp.toPx(),
-                        center = center,
-                    )
-                }
-                if (isPr) {
-                    drawCircle(
-                        color = prAccent.copy(alpha = 0.28f),
-                        radius = 8.dp.toPx(),
-                        center = center,
-                    )
-                    drawCircle(
-                        color = prAccent,
-                        radius = 5.5.dp.toPx(),
-                        center = center,
-                    )
-                } else {
-                    drawCircle(
-                        color = if (isSelected) accent else ink,
-                        radius = if (isSelected) 5.dp.toPx() else 3.5.dp.toPx(),
-                        center = center,
-                    )
-                }
-            }
-        }
-
-        // Leyenda de escala e intervalo
+                .height(1.dp)
+                .background(Color.White.copy(alpha = 0.08f)),
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "${points.first().date} → ${points.last().date}",
-                style = KpknType.caption,
-                color = muted,
-            )
-            Text(
-                text = "Media: ${formatProgressNumber(mid)} $unitLabel · PR en verde",
-                style = KpknType.caption,
-                color = muted,
-            )
-        }
-
-        // Tarjeta de inspección del punto seleccionado
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(KpknSurface.inset)
-                .border(1.dp, KpknSurface.moduleBorder, RoundedCornerShape(14.dp))
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = "${activePoint.date} · ${activePoint.session}",
-                style = KpknType.bodyStrong,
-                color = ink,
-            )
-            Text(
-                text = activePoint.explanation,
-                style = KpknType.body,
-                color = muted,
-            )
-            Text(
-                text = "${activePoint.sets} series · ${activePoint.context.ifBlank { "Contexto estándar" }}${if (activePoint.isPr) " · PR" else ""}",
-                style = KpknType.caption,
-                color = muted,
-            )
-        }
-
-        // Alternativa accesible con objetivos táctiles ≥48 dp
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            points.forEachIndexed { index, point ->
-                KpknChip(
-                    text = "${point.date}${if (point.isPr) " · PR" else ""}",
-                    selected = index == activeIdx,
-                    onClick = { onSelectPoint(index) },
-                )
+            Text(
+                text = activePoint.bubbleSubtitle ?: activePoint.bubbleTitle,
+                style = KpknType.caption.copy(fontFeatureSettings = "'tnum' 1"),
+                color = muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (projection.points.size > 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val canPrev = activeIdx > 0
+                    val canNext = activeIdx < projection.points.lastIndex
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                enabled = canPrev,
+                                role = Role.Button,
+                                onClick = { onSelectPoint((activeIdx - 1).coerceAtLeast(0)) },
+                            )
+                            .alpha(if (canPrev) 1f else 0.35f)
+                            .semantics { contentDescription = "Sesión anterior" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = KpknLineIcons.ChevronLeft,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = ink,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(
+                                enabled = canNext,
+                                role = Role.Button,
+                                onClick = { onSelectPoint((activeIdx + 1).coerceAtMost(projection.points.lastIndex)) },
+                            )
+                            .alpha(if (canNext) 1f else 0.35f)
+                            .semantics { contentDescription = "Sesión siguiente" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = KpknLineIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = ink,
+                        )
+                    }
+                }
             }
+        }
+
+        if (projection.hasDashedContextTransitions) {
+            Text(
+                text = "Trazo discontinuo: cambio de reps o contexto",
+                style = KpknType.caption,
+                color = muted,
+            )
         }
     }
 }

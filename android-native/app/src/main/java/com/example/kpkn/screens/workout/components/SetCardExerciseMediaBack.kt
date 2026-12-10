@@ -1336,15 +1336,32 @@ internal fun ExpandedMediaOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer { alpha = ((p * ExpandMillis - 120f) / 200f).coerceIn(0f, 1f) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(title, modifier = Modifier.fillMaxWidth(), style = androidx.compose.ui.text.TextStyle(
-                        fontFamily = com.example.kpkn.screens.onboarding.design.WizardFonts.display, fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp, lineHeight = 24.sp), color = WizardColors.text)
+                    Text(
+                        title,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = androidx.compose.ui.text.TextStyle(
+                            fontFamily = com.example.kpkn.screens.onboarding.design.WizardFonts.display,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            lineHeight = 20.sp,
+                        ),
+                        color = WizardColors.text,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
                     if (subtitle.isNotBlank()) {
-                        Text(subtitle, modifier = Modifier.fillMaxWidth(), style = KpknType.caption, color = WizardColors.textMuted)
+                        Text(
+                            subtitle,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = KpknType.caption,
+                            color = WizardColors.textMuted,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 // «Plegar» es la gemela con nombre de «Expandir»; el «Álbum» del encabezado sobraba porque «Ver álbum» ya está en el escenario.

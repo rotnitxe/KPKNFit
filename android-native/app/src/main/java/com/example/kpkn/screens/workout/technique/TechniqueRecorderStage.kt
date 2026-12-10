@@ -33,17 +33,24 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -94,8 +101,10 @@ import com.example.kpkn.screens.workout.components.CameraXProcessUseCaseOwner
 import com.example.kpkn.screens.workout.components.WorkoutCameraSwitchButton
 import com.example.kpkn.screens.workout.technique.design.FramingChip
 import com.example.kpkn.screens.workout.technique.design.FramingGuideOverlay
+import com.example.kpkn.screens.workout.technique.design.LiveTrackingPreviewOverlay
 import com.example.kpkn.screens.workout.technique.design.RecTimerPill
 import com.example.kpkn.screens.workout.technique.design.RecordButton
+import com.example.kpkn.screens.workout.technique.design.TapTargetSelection
 import com.example.kpkn.services.workout.TechniqueCaptureStartResult
 import com.example.kpkn.services.workout.TechniqueCaptureStopResult
 import com.example.kpkn.services.workout.TechniqueCaptureVoiceLink
@@ -296,6 +305,8 @@ internal fun TechniqueRecorderStage(
     var activeSession by remember { mutableStateOf<RecorderSession?>(null) }
     var plateDiameterMm by remember(defaultPlateDiameterMm) { mutableStateOf<Int?>(defaultPlateDiameterMm) }
     var plateBadgeExpanded by remember { mutableStateOf(false) }
+    var tapTarget by remember(request.exercise?.id) { mutableStateOf<TapTargetSelection?>(null) }
+    LaunchedEffect(lens) { tapTarget = null }
 
     val isRecordingFlow = remember(mediaCapture) { mediaCapture?.isRecording ?: MutableStateFlow(false) }
     val isRecordingState by isRecordingFlow.collectAsStateWithLifecycle()
@@ -355,6 +366,7 @@ internal fun TechniqueRecorderStage(
             spec = framingSpec,
             context = context,
             gravityRollProvider = { latestMetadataRecorder.currentRollDeg },
+            plateDiameterMmProvider = { plateDiameterMm ?: defaultPlateDiameterMm },
         ) else null
     }
     DisposableEffect(framingController) { onDispose { framingController?.close() } }
@@ -377,8 +389,10 @@ internal fun TechniqueRecorderStage(
         MutableStateFlow(FramingVerdict(ok = false, issues = emptyList(), view = null))
     }
     val inactiveFramingStatus = remember { MutableStateFlow(FramingCheckStatus.UNAVAILABLE) }
+    val inactivePreviewSnapshot = remember { MutableStateFlow(LiveFramingPreviewSnapshot()) }
     val framingVerdict by (framingController?.verdict ?: inactiveFramingVerdict).collectAsStateWithLifecycle()
     val framingStatus by (framingController?.status ?: inactiveFramingStatus).collectAsStateWithLifecycle()
+    val previewSnapshot by (framingController?.previewSnapshot ?: inactivePreviewSnapshot).collectAsStateWithLifecycle()
 
     val guidePolicy = remember { SpokenFramingGuidePolicy() }
     val guideTts = remember(context, analysisEnabledForTake) {
@@ -531,6 +545,10 @@ internal fun TechniqueRecorderStage(
             framingWarning = if (analysisEnabledForTake && (ignoreFramingGate || !framingStatus.allowsCapture(framingVerdict))) {
                 FramingInstruction.spoken(framingVerdict, framingStatus, preferredView)
             } else null,
+            tapTargetKind = tapTarget?.kind?.wireKey,
+            tapTargetX = tapTarget?.xNorm,
+            tapTargetY = tapTarget?.yNorm,
+            tapTargetRadiusNorm = tapTarget?.radiusNorm,
         )
         completion.start(
             onResult = { result ->
@@ -780,6 +798,10 @@ internal fun TechniqueRecorderStage(
                 )
             }
         },
+        previewSnapshot = previewSnapshot,
+        tapTarget = tapTarget,
+        onSelectTapTarget = { tapTarget = it },
+        onClearTapTarget = { tapTarget = null },
     )
 }
 
@@ -829,209 +851,444 @@ internal fun TechniqueRecorderStageContent(
     onSwitchCamera: () -> Unit = {},
     preview: @Composable () -> Unit = {},
     isProcessing: Boolean = false,
+    previewSnapshot: LiveFramingPreviewSnapshot = LiveFramingPreviewSnapshot(),
+    tapTarget: TapTargetSelection? = null,
+    onSelectTapTarget: (TapTargetSelection) -> Unit = {},
+    onClearTapTarget: () -> Unit = {},
 ) {
     val available = hasPermission && hasCamera
     val framingReady = framingStatus.allowsCapture(verdict)
     val captureTitle = when {
-        available && !cameraStreamReady && !isStarting && !isSaving -> "Conectando cámara…"
-        isSaving || isStopping -> "Guardando vídeo…"
-        isStarting -> "Iniciando captura…"
-        isRecording && isPaused -> "Grabación en pausa"
-        isRecording -> "Grabación en curso"
+        available && !cameraStreamReady && !isStarting && !isSaving -> "Conectando…"
+        isSaving || isStopping -> "Guardando…"
+        isStarting -> "Iniciando…"
+        isRecording && isPaused -> "En pausa"
+        isRecording -> "Grabando"
         !analysisEnabledForTake -> "Grabación libre"
-        framingStatus == FramingCheckStatus.CHECKING -> "Comprobando encuadre"
-        framingReady -> "Listo para grabar"
-        else -> "Ajusta el encuadre"
-    }
-    val captureHint = when {
-        available && !cameraStreamReady && !isStarting && !isSaving -> "Espera la vista previa; si tarda, podrás reintentar"
-        isSaving || isStopping -> "El vídeo se está guardando en el álbum de esta serie"
-        isStarting -> "Preparando la cámara"
-        isRecording && isPaused -> "Reanuda o detén la grabación"
-        isRecording -> "Pausa o detén la grabación"
-        !analysisEnabledForTake -> "Análisis apagado para esta toma; puedes analizar el vídeo manualmente después"
-        framingStatus == FramingCheckStatus.CHECKING -> "Comprobando encuadre; puedes grabar igualmente"
-        framingStatus == FramingCheckStatus.UNAVAILABLE -> "No se pudo comprobar el encuadre; puedes grabar igualmente"
-        else -> "El encuadre se revisa antes de comenzar"
+        framingStatus == FramingCheckStatus.CHECKING -> "Comprobando"
+        framingReady -> "Listo"
+        else -> "Encuadra mejor"
     }
     val guideCaption = if (isRecording) {
         FramingInstruction.RECORDING_CAPTION
     } else {
         FramingInstruction.spoken(verdict, framingStatus, preferredView)
     }
-    var showFramingGuide by remember { mutableStateOf(false) }
-    Box(
-        modifier = modifier.fillMaxSize().testTag(TechniqueRecorderStageTag)
-            .clip(RoundedCornerShape(24.dp)).background(KpknSurface.inset),
+    var showOptionsSheet by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag(TechniqueRecorderStageTag)
+            .clip(RoundedCornerShape(24.dp))
+            .background(KpknSurface.inset),
     ) {
-        preview()
-        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                KpknSegmentedControl(
-                    options = listOf("Foto", "Vídeo"), selectedIndex = 1,
-                    onSelect = { if (it == 0) onSwitchToPhoto() },
-                    modifier = Modifier.width(154.dp).testTag("technique_mode"),
-                    size = KpknSegmentedSize.Compact,
-                    descriptions = listOf("Cambiar a foto", "Vídeo de técnica"),
+        // ---- A. Visor limpio de cámara (sin controles ni párrafos superpuestos) ----
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                .testTag("technique_guide_area"),
+        ) {
+            preview()
+
+            when {
+                !hasPermission -> RecorderNoticeCard(
+                    title = "Permite la cámara para grabar",
+                    actionLabel = if (isPermanentlyDenied) "Abrir ajustes" else "Permitir cámara",
+                    onAction = onRequestPermission,
                 )
-                Spacer(Modifier.weight(1f))
-                WorkoutCameraSwitchButton(cameraChoice, available && !isRecording && !isProcessing, onSwitchCamera)
-                if (onOpenFicha != null) MediaOverlayPill(
-                    description = "Ficha del ejercicio", onClick = onOpenFicha,
-                ) { Text("Ficha", style = KpknType.chip, color = WizardColors.text) }
-            }
-            Box(Modifier.weight(1f).fillMaxWidth().testTag("technique_guide_area").zIndex(1f)) {
-                when {
-                    !hasPermission -> RecorderNoticeCard(
-                        title = "Permite la cámara para grabar",
-                        actionLabel = if (isPermanentlyDenied) "Abrir ajustes" else "Permitir cámara",
-                        onAction = onRequestPermission,
+                !hasCamera -> RecorderNoticeCard(
+                    title = "No se pudo abrir la cámara",
+                    actionLabel = "Reintentar",
+                    onAction = onRetryCamera,
+                )
+                available && !isRecording && analysisEnabledForTake && !framingReady && tapTarget == null -> {
+                    FramingGuideOverlay(
+                        preferredView = preferredView,
+                        hasBarbell = showsPlateBadge,
+                        profileId = profileId,
+                        expandedScene = true,
+                        showSilhouette = true,
+                        showGuideText = false,
                     )
-                    !hasCamera -> RecorderNoticeCard(
-                        title = "No se pudo abrir la cámara", actionLabel = "Reintentar", onAction = onRetryCamera,
-                    )
-                    analysisEnabledForTake -> FramingGuideOverlay(
-                        preferredView = preferredView, hasBarbell = showsPlateBadge, profileId = profileId,
-                        expandedScene = true, showSilhouette = !isRecording, showGuideText = false,
-                    )
-                    else -> Box(Modifier.fillMaxSize())
                 }
-                // `.v2-framing-corners`: el marco de cuatro esquinas, ámbar mientras falta y verde al estar listo.
-                if (available && analysisEnabledForTake) FramingCornerFrame(ready = framingReady && !isRecording,
-                    Modifier.matchParentSize().padding(start = 28.dp, end = 28.dp, top = 39.dp, bottom = 32.dp))
-                if (available && analysisEnabledForTake && !isRecording) Row(
-                    Modifier.align(Alignment.TopStart).fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.Top,
+            }
+
+            if (available && !isRecording && !isProcessing) {
+                LiveTrackingPreviewOverlay(
+                    snapshot = previewSnapshot,
+                    needsPlate = showsPlateBadge,
+                    tapTarget = tapTarget,
+                    onSelectTapTarget = onSelectTapTarget,
+                    onClearTapTarget = onClearTapTarget,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+
+            if (available && analysisEnabledForTake && !isRecording) {
+                FramingCornerFrame(
+                    ready = framingReady,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(start = 24.dp, end = 24.dp, top = 62.dp, bottom = 24.dp),
+                )
+            }
+
+            // Barra superior minimalista con gradiente sutil; durante REC mantiene solo cámara deshabilitada en esquina superior derecha
+            if (!isRecording) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color(0xA6000000), Color.Transparent)))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    FramingChip(
-                        verdict = verdict, isFrontPreferred = preferredView == ViewKind.FRONT, visualMode = true,
-                        status = framingStatus, hasBarbell = showsPlateBadge,
-                        modifier = Modifier.weight(1f).testTag("technique_framing"),
+                    KpknSegmentedControl(
+                        options = listOf("Foto", "Vídeo"),
+                        selectedIndex = 1,
+                        onSelect = { if (it == 0) onSwitchToPhoto() },
+                        modifier = Modifier.width(142.dp).testTag("technique_mode"),
+                        size = KpknSegmentedSize.Compact,
+                        descriptions = listOf("Cambiar a foto", "Vídeo de técnica"),
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Column(
-                        horizontalAlignment = Alignment.End,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    Spacer(Modifier.weight(1f))
+                    WorkoutCameraSwitchButton(cameraChoice, available && !isProcessing, onSwitchCamera)
+                    if (onOpenFicha != null) {
+                        MediaOverlayPill(description = "Ficha del ejercicio", onClick = onOpenFicha) {
+                            Text("Ficha", style = KpknType.chip, color = WizardColors.text, maxLines = 1)
+                        }
+                    }
+                    MediaOverlayPill(
+                        description = "Opciones de captura",
+                        onClick = { showOptionsSheet = true },
+                        modifier = Modifier.testTag("technique_options_button"),
                     ) {
-                        if (is60FpsGranted) Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) { FpsBadge() }
-                        if (showsPlateBadge) PlateDiameterBadge(
-                            diameterMm = plateDiameterMm, expanded = plateBadgeExpanded,
-                            onToggleExpanded = onTogglePlateExpanded,
-                            onSelectDiameterMm = onSelectPlateDiameterMm,
-                            visualMode = true,
+                        androidx.compose.material3.Icon(
+                            imageVector = com.example.kpkn.ui.components.icons.KpknLineIcons.Sliders,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = WizardColors.text,
                         )
                     }
                 }
-                // `.v2-framing-recording`: «PREPARAR CAPTURA» o «● GRABANDO» con el tiempo, abajo a la derecha.
-                if (available) Row(
-                    Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 10.dp).testTag("technique_recording_state"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (isRecording) Box(Modifier.size(5.dp).clip(RoundedCornerShape(percent = 50)).background(Color(0xFFFF9C97)))
-                    Text(
-                        if (isRecording) "GRABANDO · ${elapsedSeconds / 60}:${(elapsedSeconds % 60).toString().padStart(2, '0')}" else "PREPARAR CAPTURA",
-                        style = KpknType.caption.copy(fontSize = 8.sp, letterSpacing = .5.sp), color = WizardColors.text,
-                    )
-                }
-                if (available && (onOpenGallery != null || onOpenAlbum != null || !isRecording)) Row(
-                    Modifier.align(Alignment.BottomStart).padding(4.dp),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    // `.v2-framing-view`: «Vista lateral · cómo encuadrar» abre «Preparar el encuadre».
-                    if (!isRecording && analysisEnabledForTake) Text(
-                        "${framingViewLabel(preferredView)} · cómo encuadrar",
-                        // Con letra grande cede ancho (y pasa a dos líneas) en vez de aplastar «Ver álbum».
-                        Modifier.weight(1f, fill = false).heightIn(min = 32.dp).wrapContentHeight(Alignment.CenterVertically)
-                            .clickable(role = Role.Button) { showFramingGuide = true }
-                            .clip(RoundedCornerShape(7.dp)).background(Color(0xCC111111)).padding(horizontal = 7.dp, vertical = 5.dp)
-                            .testTag("technique_framing_view"),
-                        style = KpknType.caption.copy(fontSize = 8.sp, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
-                        color = Color(0xFFD9D5CD),
-                    )
-                    if (onOpenGallery != null) MediaOverlayPill("Abrir galería", onOpenGallery) {
-                        Text("Galería", style = KpknType.chip, color = WizardColors.text)
-                    }
-                    if (onOpenAlbum != null) MediaAlbumPill(onOpenAlbum)
+            } else {
+                Box(Modifier.align(Alignment.TopEnd).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    WorkoutCameraSwitchButton(cameraChoice, false, onSwitchCamera)
                 }
             }
+
+            // Un único indicador flotante: estado de encuadre en preparación o tiempo Zen durante REC
             if (available) {
-                CaptureGuidePanel(
-                    caption = guideCaption,
-                    analysisEnabledForTake = analysisEnabledForTake,
-                    onToggleAnalysisEnabledForTake = onToggleAnalysisEnabledForTake,
-                    onRepeatGuide = onRepeatGuide,
-                    voiceCommandsEnabled = voiceCommandsEnabled,
-                    onToggleVoiceCommands = onToggleVoiceCommands,
+                if (isRecording) {
+                    RecTimerPill(
+                        elapsedSeconds = elapsedSeconds,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 14.dp)
+                            .testTag("technique_recording_state"),
+                    )
+                } else {
+                    if (analysisEnabledForTake) {
+                        FramingChip(
+                            verdict = verdict,
+                            isFrontPreferred = preferredView == ViewKind.FRONT,
+                            visualMode = false,
+                            status = framingStatus,
+                            hasBarbell = showsPlateBadge,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 56.dp, start = 16.dp, end = 16.dp)
+                                .widthIn(max = 290.dp)
+                                .testTag("technique_framing"),
+                        )
+                    }
+                    if (is60FpsGranted) {
+                        Box(Modifier.align(Alignment.BottomEnd).padding(10.dp)) { FpsBadge() }
+                    }
+                }
+            }
+        }
+
+        // ---- B. Dock inferior sólido ----
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF0E0E10))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .testTag("technique_controls"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (captureError != null) {
+                Text(
+                    captureError,
+                    style = KpknType.caption,
+                    color = WizardColors.danger,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (captureError != null) Text(captureError, style = KpknType.caption, color = WizardColors.danger)
-            // Una sola fila de acciones como el prototipo: REC, estado y comando.
-            Row(
-                Modifier.fillMaxWidth().testTag("technique_controls"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                // `.v2-record-control`: círculo crema de 49 con la cámara (o la pausa al grabar).
-                if (!isRecording && !isProcessing) Ref02RecordControl(
-                    isRecording = false,
-                    onClick = { if (canRecord) onRecord() else onRecordAnyway() },
-                    modifier = Modifier.testTag("technique_record"),
-                    enabled = available && (canRecord || canRecordAnyway),
-                ) else if (isRecording) {
-                    RecorderTextAction("Detener", onStop, modifier = Modifier.testTag("technique_record_stop"), color = WizardColors.danger)
-                } else Box(
-                    Modifier.size(49.dp).testTag("technique_record").semantics {
-                        disabled()
-                        contentDescription = "Procesando vídeo"
-                        stateDescription = "Procesando vídeo"
-                    },
-                    contentAlignment = Alignment.Center,
+
+            if (available && !isRecording) {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("…", style = KpknType.metricM, color = WizardColors.textMuted)
+                    DockQuickChip(
+                        label = if (analysisEnabledForTake) "Análisis: Sí" else "Análisis: No",
+                        active = analysisEnabledForTake,
+                        modifier = Modifier
+                            .toggleable(
+                                value = analysisEnabledForTake,
+                                role = Role.Switch,
+                                onValueChange = onToggleAnalysisEnabledForTake,
+                            )
+                            .testTag("technique_analysis_toggle"),
+                        onClick = null,
+                    )
+                    DockQuickChip(
+                        label = "Guía",
+                        active = showOptionsSheet || analysisEnabledForTake,
+                        modifier = Modifier.testTag("technique_guide_text"),
+                        onClick = { showOptionsSheet = true },
+                    )
+                    DockQuickChip(
+                        label = if (voiceCommandsEnabled) "Voz: Activa" else "Voz",
+                        active = voiceCommandsEnabled,
+                        modifier = Modifier.testTag("technique_voice_action"),
+                        onClick = onToggleVoiceCommands,
+                    )
+                    if (showsPlateBadge) {
+                        val cm = ((plateDiameterMm ?: 450) / 10)
+                        DockQuickChip(
+                            label = "Ø $cm cm",
+                            active = true,
+                            modifier = Modifier.testTag("technique_plate_chip"),
+                            onClick = { showOptionsSheet = true },
+                        )
+                    }
+                    if (analysisEnabledForTake) {
+                        DockQuickChip(
+                            label = "Escuchar",
+                            active = false,
+                            modifier = Modifier
+                                .testTag("technique_guide_repeat")
+                                .semantics { contentDescription = "Escuchar guía de ejemplo" },
+                            onClick = onRepeatGuide,
+                        )
+                    }
                 }
-                Column(Modifier.weight(1f).testTag("technique_capture_state")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
                         text = captureTitle,
-                        style = KpknType.bodyStrong,
-                        color = WizardColors.text,
-                        modifier = Modifier.testTag("technique_capture_title"),
-                    )
-                    Text(
-                        text = captureHint,
                         style = KpknType.caption,
                         color = WizardColors.textMuted,
-                        modifier = Modifier.testTag("technique_capture_hint"),
+                        maxLines = 1,
+                        modifier = Modifier.testTag("technique_capture_title"),
                     )
-                    if (isRecording) {
-                        RecorderTextAction(
-                            text = if (isPaused) "Reanudar" else "Pausar",
-                            onClick = onPauseResume,
-                            modifier = Modifier.testTag("technique_record_pause_resume"),
+                    if (voiceCommandsEnabled) {
+                        val useForceStart = analysisEnabledForTake && !canRecord
+                        CaptureCommandPill(
+                            text = "«Iniciar vídeo»",
+                            enabled = available && !isProcessing && (canRecord || canRecordAnyway),
+                            modifier = Modifier.testTag("technique_voice_command"),
+                            onClick = if (useForceStart) onRecordAnyway else onRecord,
                         )
                     }
                 }
-                val useForceStart = !isRecording && analysisEnabledForTake && !canRecord
-                CaptureCommandPill(
-                    text = when {
-                        isRecording -> "«Detener vídeo»"
-                        else -> "«Iniciar vídeo»"
-                    },
-                    enabled = voiceCommandsEnabled && available && !isProcessing &&
-                        (isRecording || canRecord || canRecordAnyway),
-                    modifier = Modifier.testTag("technique_voice_command"),
-                    onClick = if (useForceStart) onRecordAnyway else onRecord,
-                )
+            }
+
+            if (isRecording) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RecorderTextAction(
+                        text = if (isPaused) "Reanudar" else "Pausar",
+                        onClick = onPauseResume,
+                        modifier = Modifier.testTag("technique_record_pause_resume"),
+                    )
+                    RecorderTextAction(
+                        text = "Detener",
+                        onClick = onStop,
+                        modifier = Modifier.testTag("technique_record_stop"),
+                        color = WizardColors.danger,
+                    )
+                    if (voiceCommandsEnabled) {
+                        CaptureCommandPill(
+                            text = "«Detener vídeo»",
+                            enabled = available && !isProcessing,
+                            modifier = Modifier.testTag("technique_voice_command"),
+                            onClick = onStop,
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (onOpenGallery != null) {
+                            MediaOverlayPill("Abrir galería", onOpenGallery) {
+                                Text("Galería", style = KpknType.chip, color = WizardColors.text, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    if (!isProcessing) {
+                        Ref02RecordControl(
+                            isRecording = false,
+                            onClick = { if (canRecord) onRecord() else onRecordAnyway() },
+                            modifier = Modifier.testTag("technique_record"),
+                            enabled = available && (canRecord || canRecordAnyway),
+                        )
+                    } else {
+                        Box(
+                            Modifier.size(49.dp).testTag("technique_record").semantics {
+                                disabled()
+                                contentDescription = "Procesando vídeo"
+                                stateDescription = "Procesando vídeo"
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("…", style = KpknType.metricM, color = WizardColors.textMuted)
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterEnd,
+                    ) {
+                        if (onOpenAlbum != null) {
+                            MediaAlbumPill(onOpenAlbum)
+                        }
+                    }
+                }
             }
         }
     }
-    if (showFramingGuide && analysisEnabledForTake) {
-        // `framing-guide` del prototipo 02: los cuatro pasos para preparar el encuadre.
-        com.example.kpkn.screens.workout.components.LiveSheet(title = "Preparar el encuadre", onDismiss = { showFramingGuide = false },
-            tag = "technique_framing_guide") {
-            com.example.kpkn.screens.workout.components.LiveSheetSubtitle("${framingViewLabel(preferredView)} para este ejercicio.")
-            FRAMING_GUIDE_STEPS.forEach { (title, body) -> FramingGuideStep(title, body) }
+
+    if (showOptionsSheet) {
+        RecorderOptionsSheet(
+            preferredView = preferredView,
+            caption = guideCaption,
+            analysisEnabledForTake = analysisEnabledForTake,
+            onToggleAnalysisEnabledForTake = onToggleAnalysisEnabledForTake,
+            onRepeatGuide = onRepeatGuide,
+            voiceCommandsEnabled = voiceCommandsEnabled,
+            onToggleVoiceCommands = onToggleVoiceCommands,
+            showsPlateBadge = showsPlateBadge,
+            plateDiameterMm = plateDiameterMm,
+            onSelectPlateDiameterMm = onSelectPlateDiameterMm,
+            onDismiss = { showOptionsSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun DockQuickChip(
+    label: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)?,
+) {
+    Surface(
+        modifier = modifier
+            .height(34.dp)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
+        shape = KpknShape.pill,
+        color = if (active) Color(0x28D6FF47) else Color(0x16FFFFFF),
+        border = BorderStroke(1.dp, if (active) Color(0x66D6FF47) else Color(0x24FFFFFF)),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = KpknType.chip,
+                color = if (active) Color(0xFFF2EEE6) else WizardColors.textMuted,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecorderOptionsSheet(
+    preferredView: ViewKind,
+    caption: String,
+    analysisEnabledForTake: Boolean,
+    onToggleAnalysisEnabledForTake: (Boolean) -> Unit,
+    onRepeatGuide: () -> Unit,
+    voiceCommandsEnabled: Boolean,
+    onToggleVoiceCommands: () -> Unit,
+    showsPlateBadge: Boolean,
+    plateDiameterMm: Int?,
+    onSelectPlateDiameterMm: (Int?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    com.example.kpkn.screens.workout.components.LiveSheet(
+        title = "Opciones y guía",
+        eyebrow = framingViewLabel(preferredView),
+        onDismiss = onDismiss,
+        tag = "technique_options_sheet",
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CaptureGuidePanel(
+                analysisEnabledForTake = analysisEnabledForTake,
+                onToggleAnalysisEnabledForTake = onToggleAnalysisEnabledForTake,
+                caption = caption,
+                onRepeatGuide = onRepeatGuide,
+                voiceCommandsEnabled = voiceCommandsEnabled,
+                onToggleVoiceCommands = onToggleVoiceCommands,
+            )
+
+            if (showsPlateBadge) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Diámetro del disco", style = KpknType.bodyStrong, color = WizardColors.text)
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (mm in listOf(450, 390, 350, 300, 250)) {
+                            val selected = (plateDiameterMm ?: 450) == mm
+                            DockQuickChip(
+                                label = "${mm / 10} cm",
+                                active = selected,
+                                modifier = Modifier.testTag("technique_plate_option_$mm"),
+                                onClick = { onSelectPlateDiameterMm(mm) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (analysisEnabledForTake) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Cómo encuadrar", style = KpknType.bodyStrong, color = WizardColors.text)
+                    FRAMING_GUIDE_STEPS.forEach { (title, body) -> FramingGuideStep(title, body) }
+                }
+            }
         }
     }
 }
@@ -1145,13 +1402,13 @@ private fun CaptureGuidePanel(
                 checked = analysisEnabledForTake,
                 onCheckedChange = onToggleAnalysisEnabledForTake,
                 modifier = Modifier
-                    .testTag("technique_analysis_toggle")
+                    .testTag("technique_sheet_analysis_toggle")
                     .semantics { contentDescription = "Guía de encuadre opcional" },
             )
         }
         if (analysisEnabledForTake) {
             Row(
-                Modifier.fillMaxWidth().testTag("technique_guide_text"),
+                Modifier.fillMaxWidth().testTag("technique_sheet_guide_text"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1165,8 +1422,8 @@ private fun CaptureGuidePanel(
                     text = "Escuchar",
                     onClick = onRepeatGuide,
                     modifier = Modifier
-                        .testTag("technique_guide_repeat")
-                        .semantics { contentDescription = "Escuchar guía de ejemplo" },
+                        .testTag("technique_sheet_guide_repeat")
+                        .semantics { contentDescription = "Escuchar guía de ejemplo en opciones" },
                 )
             }
         }
@@ -1181,7 +1438,7 @@ private fun CaptureGuidePanel(
             RecorderTextAction(
                 text = if (voiceCommandsEnabled) "Desactivar comandos" else "Activar Modo Voz",
                 onClick = onToggleVoiceCommands,
-                modifier = Modifier.testTag("technique_voice_action"),
+                modifier = Modifier.testTag("technique_sheet_voice_action"),
             )
         }
         Text(

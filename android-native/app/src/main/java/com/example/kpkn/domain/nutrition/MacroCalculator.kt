@@ -634,6 +634,68 @@ fun resolveDayGoalsByDate(
 }
 
 /**
+ * Respaldo para días con comidas YA registradas que quedaron sin [DailyGoalSnapshot] en la tira o calendario
+ * (p. ej., registros retroactivos o medianoches pasadas sin abrir la app). Solo actúa cuando hay un plan activo
+ * o metas explícitas en ajustes (modo solo registro / ausencia real de metas siguen devolviendo [DayGoalsResult.Absent]).
+ */
+fun resolveLoggedDayGoalsFallback(
+    date: LocalDate,
+    resolved: DayGoalsResult,
+    hasLoggedIntake: Boolean,
+    settings: Settings,
+    activePlan: NutritionPlan?,
+    snapshots: List<DailyGoalSnapshot>,
+): DayGoalsResult {
+    if (resolved is DayGoalsResult.Present) return resolved
+    if (settings.nutritionTrackingOnly) return resolved
+    if (!hasLoggedIntake) return resolved
+    if ((resolved as? DayGoalsResult.Absent)?.reason != GoalsAbsence.NO_GOAL) return resolved
+
+    if (activePlan != null) {
+        val forecastEntry = activePlan.calculationSnapshot?.inputs?.get(WEEKLY_FORECAST_KEY)
+            ?.let(::decodeWeeklyForecast)
+            ?.firstOrNull { it.date == date }
+        if (forecastEntry != null) {
+            return dayGoalsOf(planDayTargetForDate(activePlan, date, NutritionGoalSource.PLAN_FORECAST), settings)
+        }
+        val planCreatedDate = parseGoalDatePrefix(activePlan.createdAt)
+        if (planCreatedDate != null && planCreatedDate.isAfter(date)) {
+            val prevSnapshot = snapshots
+                .mapNotNull { snap ->
+                    val snapDate = parseGoalDatePrefix(snap.date) ?: return@mapNotNull null
+                    if (!snapDate.isBefore(date) || (snap.calorieTargetKcal ?: 0) <= 0) return@mapNotNull null
+                    snapDate to snap
+                }
+                .maxByOrNull { it.first }
+                ?.second
+            if (prevSnapshot != null) {
+                return DayGoalsResult.Present(
+                    MacroGoals(
+                        calorieGoal = prevSnapshot.calorieTargetKcal,
+                        proteinGoal = prevSnapshot.proteinGoalG,
+                        carbGoal = prevSnapshot.carbGoalG,
+                        fatGoal = prevSnapshot.fatGoalG,
+                        fiberGoal = settings.dailyFiberGoal,
+                        sugarLimit = settings.dailySugarLimit,
+                        sodiumLimitMg = settings.dailySodiumLimitMg,
+                        potassiumGoalMg = settings.dailyPotassiumGoalMg,
+                        hydrationGoalMl = settings.dailyHydrationGoalMl,
+                        showOverages = settings.nutritionShowOverages,
+                    ),
+                )
+            }
+        }
+        val planTarget = planDayTargetForDate(activePlan, date, NutritionGoalSource.PLAN_FORECAST)
+        if (planTarget.hasGoalValues()) {
+            return dayGoalsOf(planTarget, settings)
+        }
+    }
+
+    val settingsTarget = settingsDayTargetOf(settings, NutritionGoalSource.PLAN_FORECAST) ?: return resolved
+    return dayGoalsOf(settingsTarget, settings)
+}
+
+/**
  * Metas vigentes (plan + ajustes) sin fabricar defaults: un campo sin
  * evidencia queda null. No distingue [GoalsAbsence]; para metas por fecha usa
  * [resolveDayGoals], que es lo que deben consumir las pantallas.

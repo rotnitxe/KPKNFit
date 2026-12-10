@@ -14,13 +14,10 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +65,7 @@ private val GoalViewBox = Rect(12f, 44f, 188f, 136f)
 
 /** Segundo en el que aparecen el título y la línea, y en el que se habilita «Continuar». */
 private const val GOAL_TEXT_AT = 3.5f
-private const val GOAL_CTA_AT = 3.9f
+private const val GOAL_CTA_AT = 0.35f
 
 /** Radios de la órbita de la comida, por anillo (horizontal y vertical). */
 private val GOAL_RX = floatArrayOf(66f, 74f, 82f)
@@ -138,9 +135,9 @@ fun NutritionGoalOverlay(
             contentAlignment = Alignment.Center,
         ) {
             val aspect = GoalViewBox.width / GoalViewBox.height
-            val sceneWidth = minOf(maxWidth * 0.9f, 380.dp, (maxHeight - 350.dp).coerceAtLeast(150.dp) * aspect)
+            val sceneWidth = minOf(maxWidth * 0.9f, 380.dp, (maxHeight - 400.dp).coerceAtLeast(150.dp) * aspect)
             Column(
-                Modifier.padding(24.dp),
+                Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 128.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -199,23 +196,28 @@ fun NutritionGoalOverlay(
                             .graphicsLayer { alpha = textA },
                     )
                 }
-                Spacer(Modifier.height(24.dp))
-                Button(
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = WizardSpacing.gutter, vertical = 20.dp)
+                    .graphicsLayer { alpha = ctaA; translationY = (1f - ctaA) * 16f },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Continuar",
+                    style = WizardTypography.note,
+                    color = WizardColors.textMuted,
+                    textAlign = TextAlign.Center,
+                )
+                WizardCheckButton(
+                    enabled = ctaA > 0.2f,
+                    label = "Continuar",
                     onClick = { leave(onContinue) },
-                    enabled = ctaA > 0.5f,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = WizardColors.text, contentColor = WizardColors.ctaContent,
-                        disabledContainerColor = WizardColors.text, disabledContentColor = WizardColors.ctaContent,
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .widthIn(min = 168.dp)
-                        .then(if (ctaTag != null) Modifier.testTag(ctaTag) else Modifier)
-                        .graphicsLayer { alpha = ctaA; translationY = (1f - ctaA) * 20f },
-                ) {
-                    Text("Continuar", fontFamily = Syne, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                }
+                    testTag = ctaTag ?: "setup-milestone-continue",
+                )
             }
         }
     }

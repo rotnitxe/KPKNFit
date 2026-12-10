@@ -152,6 +152,12 @@ internal fun RomBand(
         } else {
             value
         }
+        val tipOverride = when {
+            !useTargetMode -> null
+            activeTarget?.mode == com.example.kpkn.data.models.RomScaleMode.PERCENT ->
+                LiveRom.tipText((activeTarget.numericValue ?: sliderValue).coerceIn(LiveRom.MIN, LiveRom.MAX))
+            else -> displayText
+        }
         val handleFractionChange: ((Float) -> Unit)? = if (useTargetMode) {
             { rawFraction ->
                 val currentMode = (recordedRomTarget ?: plannedRom)!!.mode
@@ -178,7 +184,7 @@ internal fun RomBand(
             fractionOverride = activeFraction,
             onFractionChange = handleFractionChange,
             planMarkFraction = planMarkFraction,
-            tipTextOverride = if (useTargetMode) displayText else null,
+            tipTextOverride = tipOverride,
             stateDescriptionOverride = if (useTargetMode) displayText else null,
         )
         Box(
@@ -322,22 +328,40 @@ internal fun RomSlider(
             if (focused) Box(Modifier.matchParentSize().kpknRing(KpknShadow.AnilloFoco, RoundedCornerShape(10.dp)))
             if (tipProgress > 0.001f) {
                 // Burbuja de la zona sobre el pulgar (`.lv-rtip`: bottom 34 dp de la pista de 36). pulido:lv-S20
-                Text(
-                    tipTextOverride ?: LiveRom.tipText(v),
-                    Modifier.offset { IntOffset(thumbX.roundToInt(), 0) }
-                        .graphicsLayer { alpha = tipProgress; translationY = (1f - tipProgress) * 4.dp.toPx() }
-                        .layout { measurable, _ ->
-                            val placeable = measurable.measure(Constraints())
-                            layout(0, 0) { placeable.place(-placeable.width / 2, 2.dp.roundToPx() - placeable.height) }
-                        }
-                        .kpknShadow(KpknShadow.Caida820Capas, RoundedCornerShape(10.dp))
-                        .background(Color(0xFF242426), RoundedCornerShape(10.dp))
-                        .kpknInset(KpknShadow.Caida820Capas, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("live-rom-tip"),
-                    style = TextStyle(fontFamily = WizardFonts.body, fontSize = 11.sp, fontWeight = FontWeight.SemiBold),
-                    color = RomInk, maxLines = 1, softWrap = false,
-                )
+                val tipText = tipTextOverride?.takeIf { it.isNotBlank() } ?: LiveRom.tipText(v)
+                Box(
+                    Modifier.layout { measurable, _ ->
+                        val placeable = measurable.measure(Constraints())
+                        val maxX = (widthPx.roundToInt() - placeable.width).coerceAtLeast(0)
+                        val placedX = (thumbX.roundToInt() - placeable.width / 2).coerceIn(0, maxX)
+                        val placedY = 2.dp.roundToPx() - placeable.height
+                        layout(0, 0) { placeable.place(placedX, placedY) }
+                    },
+                ) {
+                    Box(
+                        Modifier
+                            .graphicsLayer { alpha = tipProgress; translationY = (1f - tipProgress) * 4.dp.toPx() }
+                            .kpknShadow(KpknShadow.Caida820Capas, RoundedCornerShape(10.dp))
+                            .background(Color(0xFF242426), RoundedCornerShape(10.dp))
+                            .kpknInset(KpknShadow.Caida820Capas, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("live-rom-tip"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tipText,
+                            style = TextStyle(
+                                fontFamily = WizardFonts.body,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = RomInk,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
             }
         }
     }

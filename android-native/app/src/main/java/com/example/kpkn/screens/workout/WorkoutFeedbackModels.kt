@@ -186,6 +186,8 @@ data class WeightSuggestion(
     val reason: String,
     val suggestedLoadMode: LoadModeV2? = null,
     val isCalibrationAssignment: Boolean = false,
+    val isDownwardAdjustment: Boolean = false,
+    val referenceLoadKg: Double? = null,
 )
 
 data class WorkoutLoadSuggestionUi(
@@ -196,6 +198,16 @@ data class WorkoutLoadSuggestionUi(
     val source: WorkoutLoadSuggestionSource = WorkoutLoadSuggestionSource.PROGRAM,
     val suggestedLoadMode: LoadModeV2? = null,
     val isCalibrationAssignment: Boolean = false,
+    val isDownwardAdjustment: Boolean = false,
+    val referenceLoadKg: Double? = null,
+)
+
+data class ResolvedSetLoadUi(
+    val weightKg: Double?,
+    val isFromDraft: Boolean = false,
+    val isDownwardAdjustment: Boolean = false,
+    val reason: String? = null,
+    val referenceLoadKg: Double? = null,
 )
 
 enum class WorkoutLoadSuggestionSource {

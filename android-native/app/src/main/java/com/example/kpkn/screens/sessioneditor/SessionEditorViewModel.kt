@@ -135,7 +135,7 @@ class SessionEditorViewModel(
             exercise.reference1RM?.let { it.isFinite() && it > 0.0 } == true ||
             exercise.referenceTrainingMax?.let { it.isFinite() && it > 0.0 } == true
         val tagId = exercise.workoutTagId ?: if (hasReference) ensureDefaultLoadReferenceTag(exerciseKey) else null
-        val taggedExercise = if (tagId == exercise.workoutTagId) exercise else exercise.copy(workoutTagId = tagId)
+        val taggedExercise = exercise
         val unitMode = taggedExercise.trainingMode.toUnitModeV2()
         val loadMode = taggedExercise.sets.firstNotNullOfOrNull { it.loadModeV2 } ?: LoadModeV2.LOAD
         val now = System.currentTimeMillis()
@@ -269,7 +269,7 @@ class SessionEditorViewModel(
                     tmRef.sourceId != "editor-tm:${exercise.id}")
             )
         val resolvedTm = if (shouldSyncTm) tmRef?.suggestedValueKg() ?: exercise.referenceTrainingMax else exercise.referenceTrainingMax
-        val resolvedTagId = exercise.workoutTagId ?: tagId.takeIf { resolved1Rm != null || resolvedTm != null }
+        val resolvedTagId = exercise.workoutTagId
         return exercise.copy(
             workoutTagId = resolvedTagId,
             reference1RM = resolved1Rm,
@@ -517,7 +517,7 @@ class SessionEditorViewModel(
             if (!_uiState.value.autoSaveEnabled) return@launch
             val outcome = draftStore.writer.enqueueWrite(key, generation, draft).await()
             if (outcome.status == DraftWriteStatus.FAILED && isCurrentDraftKey(key)) {
-                updateUi { it.copy(snackbarMessage = "No se pudo guardar el borrador. Vuelve a intentarlo.") }
+                runCatching { android.util.Log.w("SessionEditor", "Background autosave draft write failed", outcome.failure) }
             }
         }
     }
@@ -668,7 +668,7 @@ class SessionEditorViewModel(
         viewModelScope.launch {
             val outcome = write.await()
             if (outcome.status == DraftWriteStatus.FAILED && isCurrentDraftKey(key)) {
-                updateUi { it.copy(snackbarMessage = "No se pudo guardar el borrador. Vuelve a intentarlo.") }
+                runCatching { android.util.Log.w("SessionEditor", "Background persistDraft failed", outcome.failure) }
             }
         }
         return true
@@ -731,7 +731,7 @@ class SessionEditorViewModel(
         viewModelScope.launch {
             val outcome = write.await()
             if (outcome.status == DraftWriteStatus.FAILED && isCurrentDraftKey(key)) {
-                updateUi { it.copy(snackbarMessage = "No se pudo guardar el borrador. Vuelve a intentarlo.") }
+                runCatching { android.util.Log.w("SessionEditor", "Background persistDraft failed", outcome.failure) }
             }
         }
     }
@@ -747,7 +747,7 @@ class SessionEditorViewModel(
             if (latest?.status == DraftWriteStatus.FAILED) {
                 val retried = persistRecoverableSession(state)
                 if (!retried) {
-                    updateUi { it.copy(snackbarMessage = "No se pudo guardar el borrador. Vuelve a intentarlo.") }
+                    updateUi { it.copy(snackbarMessage = "No se pudieron guardar tus cambios. Vuelve a intentarlo.") }
                 }
                 return retried
             }
@@ -755,7 +755,7 @@ class SessionEditorViewModel(
         }
         val saved = persistRecoverableSession(state)
         if (!saved) {
-            updateUi { it.copy(snackbarMessage = "No se pudo guardar el borrador. Vuelve a intentarlo.") }
+            updateUi { it.copy(snackbarMessage = "No se pudieron guardar tus cambios. Vuelve a intentarlo.") }
         }
         return saved
     }
@@ -791,7 +791,7 @@ class SessionEditorViewModel(
         val session = state.session ?: return false
         val preferencesPreserved = preserveEditorRuleBaselineForDiscard(session.id, state.toSavedRulePreferences())
         if (!preferencesPreserved) {
-            updateUi { it.copy(snackbarMessage = "No se pudieron preservar las preferencias del editor; el borrador sigue disponible.") }
+            updateUi { it.copy(snackbarMessage = "No se pudieron descartar tus cambios. Vuelve a intentarlo.") }
             return false
         }
         val cleared = clearPersistedDraft(
@@ -801,7 +801,7 @@ class SessionEditorViewModel(
             sessionId = session.id,
         )
         if (!cleared) {
-            updateUi { it.copy(snackbarMessage = "No se pudo descartar el borrador. Vuelve a intentarlo.") }
+            updateUi { it.copy(snackbarMessage = "No se pudieron descartar tus cambios. Vuelve a intentarlo.") }
             return false
         }
         val restored = state.originalSession
@@ -985,7 +985,7 @@ class SessionEditorViewModel(
                 if (weekSession.id == sessionId) weekSession.replaceVariantPreservingOtherVariants(pending.variant, pending.remote) else weekSession
             },
             pendingLiveEditConflict = null,
-            snackbarMessage = "Cambios de la sesión combinados. Revisa y guarda el borrador.",
+            snackbarMessage = "Cambios combinados.",
         ) }
         scheduleEditorAnalysis()
         scheduleAutoSave()
@@ -1135,7 +1135,7 @@ class SessionEditorViewModel(
                 session = draft.ensureModifiedTimestamp(),
             )
             if (!saved && importedProgramStore != null) {
-                return SessionEditorLoadResult.Failed("No pudimos guardar la sesión en el borrador de importación.")
+                return SessionEditorLoadResult.Failed("No pudimos guardar la sesión importada.")
             }
         }
         val resolvedRuleDefaults = editorRulePreferences.global.current
@@ -1682,10 +1682,10 @@ calculateSessionTimeBreakdown(
                         },
                     ) ?: error("La sesión dejó de estar disponible para restaurar la versión.")
                 }.onSuccess {
-                    updateUi { it.copy(activeVariant = sourceVariant, snackbarMessage = "Restaurando versión y guardando un nuevo historial.") }
+                    updateUi { it.copy(activeVariant = sourceVariant, snackbarMessage = "Restaurando versión…") }
                 }.onFailure { error ->
                     Log.w("SessionEditor", "Unable to restore durable program version", error)
-                    updateUi { it.copy(snackbarMessage = "No se pudo restaurar la versión. El borrador actual sigue intacto.") }
+                    updateUi { it.copy(snackbarMessage = "No se pudo restaurar la versión. Tus cambios actuales siguen intactos.") }
                 }
             }
             return

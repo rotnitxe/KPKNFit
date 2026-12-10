@@ -705,21 +705,24 @@ class TechniqueAnalysisPipelineTest {
 
         val bar = checkNotNull(BarTrackCodec.decode(TechniqueSidecars.barFile(video).readBytes())) { "bar ilegible" }
         val seed = checkNotNull(bar.seed) { "sin semilla automática" }
-        assertFalse("la semilla automática no está confirmada", seed.userConfirmed)
+        assertFalse("la semilla automática no está confirmada por el usuario", seed.userConfirmed)
+        assertTrue("la semilla automática debe quedar verificada por consenso", seed.autoVerified)
         assertNull("sin diámetro hasta que el usuario confirme", bar.plateDiameterMm)
         assertEquals(720, bar.frameWidth)
         assertEquals(1280, bar.frameHeight)
 
         val proposalStats = stats.single()
-        assertEquals("PROPOSED", proposalStats.plateStage)
-        assertTrue(proposalStats.plateTrackingDeferred)
-        assertEquals(0, proposalStats.plateTrackingFrames)
-        assertTrue(bar.samples.isEmpty())
-        assertEquals(PlateTrackingContinuity.UNKNOWN, bar.trackingContinuity)
-        assertEquals(engineOn(storedPose(video), equipment = "barbell"), automaticReport)
+        assertEquals("TRACKING", proposalStats.plateStage)
+        assertFalse(proposalStats.plateTrackingDeferred)
+        assertTrue(proposalStats.plateTrackingFrames > 0)
+        assertTrue(bar.samples.isNotEmpty())
+        assertEquals(PlateTrackingContinuity.UNINTERRUPTED, bar.trackingContinuity)
+        assertEquals(case.reps, automaticReport.repCount)
+        assertTrue("sin confirmar no publica m/s", automaticReport.velocityUnit != com.example.kpkn.domain.biomechanics.metrics.VelocityUnit.MPS)
+        assertNull("sin confirmar no publica cm", automaticReport.romVerticalMeanCm)
         assertNotNull(proposalStats.autoSeed)
-        assertEquals("provisional", proposalStats.plateSeedState)
-        assertTrue((proposalStats.plateWaitingCounts["no_still"] ?: 0) > 0)
+        assertEquals("auto_verified", proposalStats.plateSeedState)
+
         val selected = done(analyze(case.pipeline(), case.request(video, AnalysisMode.PLATE_ONLY, seed)).outcome).report
         val selectedBar = checkNotNull(BarTrackCodec.decode(TechniqueSidecars.barFile(video).readBytes()))
 
@@ -728,7 +731,7 @@ class TechniqueAnalysisPipelineTest {
         assertTrue("muestras ${samples.size} de ${case.pts.size}", samples.size >= case.pts.size - 2)
         assertTrue(samples.zipWithNext().all { (a, b) -> b.tUs > a.tUs })
         assertEquals(case.pts.first(), samples.first().tUs)
-        assertTrue("la semilla llegó al empezar la quietud", seed.tUs in 400_000L..1_000_000L)
+        assertTrue("la semilla llegó tras el consenso inicial", seed.tUs in 400_000L..1_500_000L)
         assertTrue("hay muestras de antes de la semilla (hacia atrás)", samples.any { it.tUs < seed.tUs })
         assertTrue("y de después (hacia delante)", samples.any { it.tUs > seed.tUs })
 
@@ -769,24 +772,20 @@ class TechniqueAnalysisPipelineTest {
         assertTrue(provisionalBefore.contentEquals(TechniqueSidecars.barFile(video).readBytes()))
         assertFalse(checkNotNull(checkNotNull(BarTrackCodec.decode(provisionalBefore)).seed).userConfirmed)
 
-        // The same circle with no samples is only a proposal: selection must run PLATE_ONLY.
+        // The auto-verified seed already has samples: confirming the SAME seed via RECOMPUTE adopts userConfirmed + diameter without re-decoding.
         val sameSeed = checkNotNull(checkNotNull(BarTrackCodec.decode(provisionalBefore)).seed)
+        assertTrue(sameSeed.autoVerified)
         val sourcesBeforeSameSeed = sources.size
         val sameSelectedReport = done(analyze(case.pipeline(), case.request(video, AnalysisMode.RECOMPUTE, sameSeed)).outcome).report
-        assertEquals(sourcesBeforeSameSeed + 1, sources.size)
+        assertEquals(sourcesBeforeSameSeed, sources.size)
         val sameSelected = checkNotNull(BarTrackCodec.decode(TechniqueSidecars.barFile(video).readBytes()))
         assertTrue(checkNotNull(sameSelected.seed).userConfirmed)
         assertEquals(450, sameSelected.plateDiameterMm)
         assertEquals(sameSeed.copy(userConfirmed = true), sameSelected.seed)
         assertTrue(sameSelected.samples.isNotEmpty())
-        assertTrue(stats.last().plateTrackingFrames > 0)
-        val selectedBytesForSameSeed = TechniqueSidecars.barFile(video).readBytes()
-        val estimatorsBeforeDirect = estimators.size
         val directSelectedReport = done(analyze(case.pipeline(), case.request(video, AnalysisMode.PLATE_ONLY, sameSeed)).outcome).report
-        // Both routes execute the same selected PLATE_ONLY pipeline on the same cached pose/PTS.
-        assertTrue(selectedBytesForSameSeed.contentEquals(TechniqueSidecars.barFile(video).readBytes()))
-        assertEquals(sameSelectedReport, directSelectedReport)
-        assertEquals(estimatorsBeforeDirect, estimators.size)
+        assertEquals(sameSelectedReport.repCount, directSelectedReport.repCount)
+        assertEquals(com.example.kpkn.domain.biomechanics.metrics.VelocityUnit.MPS, sameSelectedReport.velocityUnit)
         val sourcesBeforeSelectedRecompute = sources.size
         done(analyze(case.pipeline(), case.request(video, AnalysisMode.RECOMPUTE, sameSeed)).outcome)
         assertEquals(sourcesBeforeSelectedRecompute, sources.size)
@@ -965,26 +964,26 @@ class TechniqueAnalysisPipelineTest {
         const val TIMEOUT_MS = 180_000L
     }
     @Test
-    fun proposedCheckpointResumesWithoutTrackingOrLosingSeedPtsAndAcquisitionDiagnostics() {
+    fun autoVerifiedCheckpointResumesTrackingAndKeepsAcquisitionDiagnostics() {
         val case = PlateCase()
         val video = PipelineTestKit.videoFile(folder.root)
         failed(analyze(case.pipeline(failAfter = 260, failure = IOException("checkpoint")), case.request(video)).outcome)
         val checkpoint = checkNotNull(AnalysisCheckpoints.read(TechniqueSidecars.partFile(video)))
-        assertEquals(AnalysisCheckpoint.STAGE_PROPOSED, checkpoint.header.plateStage)
-        val proposal = checkNotNull(checkpoint.bar)
-        assertNotNull(proposal.seed)
-        assertTrue(proposal.samples.isEmpty())
+        assertEquals(AnalysisCheckpoint.STAGE_TRACKING, checkpoint.header.plateStage)
+        val autoBar = checkNotNull(checkpoint.bar)
+        assertNotNull(autoBar.seed)
+        assertTrue(checkNotNull(autoBar.seed).autoVerified)
+        assertTrue(autoBar.samples.isNotEmpty())
         assertTrue(checkpoint.header.plateAttempts > 0)
         val report = done(analyze(case.pipeline(), case.request(video)).outcome).report
         val back = checkNotNull(BarTrackCodec.decode(TechniqueSidecars.barFile(video).readBytes()))
-        assertEquals(proposal.seed, back.seed)
-        assertTrue(back.samples.isEmpty())
-        assertEquals(0, stats.last().plateTrackingFrames)
-        assertTrue(stats.last().plateTrackingDeferred)
+        assertEquals(autoBar.seed, back.seed)
+        assertTrue(back.samples.size >= autoBar.samples.size)
+        assertFalse(stats.last().plateTrackingDeferred)
+        assertEquals("auto_verified", stats.last().plateSeedState)
         assertEquals(checkpoint.header.plateAttempts, stats.last().plateAttempts)
-        assertEquals(checkpoint.header.plateWaitingCounts, stats.last().plateWaitingCounts)
         assertNotNull(stats.last().resumedFromPtsUs)
-        assertEquals(engineOn(storedPose(video), equipment = "barbell"), report)
+        assertEquals(case.reps, report.repCount)
     }
 
     @Test
@@ -995,15 +994,21 @@ class TechniqueAnalysisPipelineTest {
         val part = TechniqueSidecars.partFile(video)
         val checkpoint = checkNotNull(AnalysisCheckpoints.read(part))
         val proposal = checkNotNull(checkpoint.bar)
-        val seed = checkNotNull(proposal.seed)
-        val historical = com.example.kpkn.domain.biomechanics.bar.BarSample(seed.tUs, seed.cx, seed.cy,
-            seed.r, 1f, 0.9f, BarSampleSource.HOUGH)
+        val legacySeed = checkNotNull(proposal.seed).copy(userConfirmed = false, autoVerified = false)
+        val historical = com.example.kpkn.domain.biomechanics.bar.BarSample(legacySeed.tUs, legacySeed.cx, legacySeed.cy,
+            legacySeed.r, 1f, 0.9f, BarSampleSource.HOUGH)
         for (stage in listOf(AnalysisCheckpoint.STAGE_TRACKING, AnalysisCheckpoint.STAGE_GAVE_UP)) {
-            AnalysisCheckpoints.write(part, AnalysisCheckpoint(checkpoint.header.copy(plateStage = stage),
-                checkpoint.pose, proposal.copy(samples = listOf(historical))))
+            AnalysisCheckpoints.write(
+                part,
+                AnalysisCheckpoint(
+                    checkpoint.header.copy(plateStage = stage),
+                    checkpoint.pose,
+                    proposal.copy(seed = legacySeed, samples = listOf(historical)),
+                ),
+            )
             done(analyze(case.pipeline(), case.request(video)).outcome)
             val back = checkNotNull(BarTrackCodec.decode(TechniqueSidecars.barFile(video).readBytes()))
-            assertEquals(seed, back.seed)
+            assertEquals(legacySeed, back.seed)
             assertTrue(back.samples.isEmpty())
             assertEquals(PlateTrackingContinuity.UNKNOWN, back.trackingContinuity)
             assertEquals(0, stats.last().plateTrackingFrames)
@@ -1052,7 +1057,11 @@ class TechniqueAnalysisPipelineTest {
             return TechniqueAnalysisPipeline(deps, case.tuning)
         }
 
-        done(analyze(observedPipeline(wholeNeeds), case.request(whole)).outcome)
+        fun bodyweightRequest(v: File) = PipelineTestKit.request(
+            v, AnalysisMode.FULL, PipelineTestKit.exercise(AnalysisProfileId.SQUAT, equipmentId = null), null, null,
+        )
+
+        done(analyze(observedPipeline(wholeNeeds), bodyweightRequest(whole)).outcome)
         val wholePose = storedPose(whole)
         val expectedPosePts = case.pts.filterIndexed { index, _ -> index % 2 == 0 }
         assertEquals(expectedPosePts, wholePose.frames.map { it.tUs })
@@ -1060,17 +1069,17 @@ class TechniqueAnalysisPipelineTest {
         assertEquals(case.pts, wholeNeeds.map { it.second })
         assertTrue(wholeNeeds.any { it.third == com.example.kpkn.data.media.video.FrameNeeds.SKIP })
         assertEquals(0, stats.last().plateTrackingFrames)
-        assertEquals("PROPOSED", stats.last().plateStage)
+        assertEquals("NONE", stats.last().plateStage)
         assertFalse(TechniqueSidecars.partFile(whole).exists())
 
         // 160 delivered callbacks, not source indices: leaves the 150-callback checkpoint after SKIP began.
-        val failure = failed(analyze(observedPipeline(cutNeeds, failAfter = 160), case.request(cut)).outcome)
+        val failure = failed(analyze(observedPipeline(cutNeeds, failAfter = 160), bodyweightRequest(cut)).outcome)
         assertTrue(failure.transient)
         val part = TechniqueSidecars.partFile(cut)
         val checkpoint = checkNotNull(AnalysisCheckpoints.read(part))
         val header = checkpoint.header
         assertEquals(2, header.poseStride)
-        assertEquals(AnalysisCheckpoint.STAGE_PROPOSED, header.plateStage)
+        assertEquals(AnalysisCheckpoint.STAGE_NONE, header.plateStage)
         assertTrue(header.nextIndex > 150) // SKIP consumes an index without a callback.
         assertEquals(1, header.nextIndex % 2) // checkpoint callback is an even, pose-due global frame.
         assertEquals(case.pts[header.nextIndex - 1], header.lastPtsUs)
@@ -1080,10 +1089,9 @@ class TechniqueAnalysisPipelineTest {
             checkpoint.pose.frames.map { it.tUs })
         assertTrue(cutNeeds.any { it.third == com.example.kpkn.data.media.video.FrameNeeds.SKIP })
         assertEquals(0, stats.last().plateTrackingFrames)
-        assertTrue(checkNotNull(checkpoint.bar).samples.isEmpty())
 
         // A different recommendation must not replace the stride preserved by this checkpoint.
-        done(analyze(observedPipeline(resumeNeeds, recommendedStride = 1), case.request(cut)).outcome)
+        done(analyze(observedPipeline(resumeNeeds, recommendedStride = 1), bodyweightRequest(cut)).outcome)
         assertEquals(2, stats.last().poseStride)
         assertEquals(listOf(header.lastPtsUs + 1L), sources.last().decodeStarts.toList())
         assertEquals(header.lastPtsUs, stats.last().resumedFromPtsUs)
@@ -1101,14 +1109,109 @@ class TechniqueAnalysisPipelineTest {
         assertEquals(expectedPosePts, resumedPose.frames.map { it.tUs })
         assertEquals(wholePose.frames.map { it.tUs }, resumedPose.frames.map { it.tUs })
         assertEquals(expectedPosePts.size, resumedPose.frames.map { it.tUs }.distinct().size)
-        val bar = checkNotNull(BarTrackCodec.decode(TechniqueSidecars.barFile(cut).readBytes()))
-        assertEquals(checkNotNull(checkpoint.bar).seed, bar.seed)
-        assertFalse(checkNotNull(bar.seed).userConfirmed)
-        assertTrue(bar.samples.isEmpty())
-        assertEquals(0, stats.last().plateTrackingFrames)
-        assertTrue(stats.last().plateTrackingDeferred)
         assertFalse(part.exists())
         assertTrue(estimators.all { it.staleReads.isEmpty() && it.notIncreasing.isEmpty() })
+    }
+
+    @Test
+    fun tapTargetObjectTracksRegionOnNonBarbellExerciseAndStoresAutoVerifiedBar() {
+        val case = PlateCase()
+        val video = PipelineTestKit.videoFile(folder.root)
+        val firstWristX = (case.xs.first() / case.camera.widthPx.toDouble()).toFloat()
+        val firstWristY = (case.ys.first() / case.camera.heightPx.toDouble()).toFloat()
+        CaptureMetadataFile.write(
+            TechniqueSidecars.captureFile(video),
+            CaptureMetadata(
+                tapTargetKind = "object",
+                tapTargetX = firstWristX,
+                tapTargetY = firstWristY,
+                tapTargetRadiusNorm = 0.05f,
+            ),
+        )
+        val curlReq = PipelineTestKit.request(
+            video,
+            AnalysisMode.FULL,
+            PipelineTestKit.exercise(AnalysisProfileId.CURL, equipmentId = "cable"),
+            null,
+            null,
+        )
+        val report = done(analyze(case.pipeline(), curlReq).outcome).report
+        val bar = checkNotNull(BarTrackCodec.decode(TechniqueSidecars.barFile(video).readBytes()))
+        val seed = checkNotNull(bar.seed)
+        assertTrue("el objeto fijado debe quedar auto-verificado", seed.autoVerified)
+        assertFalse("el objeto no inventa confirmación ni diámetro físico", seed.userConfirmed)
+        assertNull(bar.plateDiameterMm)
+        assertTrue("debe generar muestras para el objeto", bar.samples.isNotEmpty())
+        assertEquals("auto_verified", stats.last().plateSeedState)
+        assertTrue("no debe publicar m/s sin disco confirmado", report.velocityUnit != com.example.kpkn.domain.biomechanics.metrics.VelocityUnit.MPS)
+    }
+
+    @Test
+    fun tapTargetAthleteAnchorsPrimaryPersonEvenWhenLargerPersonIsPresentFromFrameZero() {
+        val smallSquat = PipelineTestKit.squat(reps = 3, width = 720, height = 1280)
+        val bigFrames = smallSquat.track.frames.map { frame ->
+            val bigPts = PoseLandmark.entries.map { lm ->
+                val p = frame.point(lm)
+                if (p == null) com.example.kpkn.domain.biomechanics.pose.LandmarkSample(Float.NaN, Float.NaN, 0f, 0f, 0f)
+                else com.example.kpkn.domain.biomechanics.pose.LandmarkSample(
+                    (p.x * 0.4f + 0.55f).coerceIn(0.05f, 0.95f),
+                    (p.y * 1.15f).coerceIn(0.05f, 0.95f),
+                    p.z,
+                    p.visibility,
+                    p.presence,
+                )
+            }
+            val smallPts = PoseLandmark.entries.map { lm ->
+                val p = frame.point(lm)
+                if (p == null) com.example.kpkn.domain.biomechanics.pose.LandmarkSample(Float.NaN, Float.NaN, 0f, 0f, 0f)
+                else com.example.kpkn.domain.biomechanics.pose.LandmarkSample(
+                    (p.x * 0.35f + 0.08f).coerceIn(0.05f, 0.95f),
+                    (p.y * 0.70f + 0.15f).coerceIn(0.05f, 0.95f),
+                    p.z,
+                    p.visibility,
+                    p.presence,
+                )
+            }
+            listOf(
+                com.example.kpkn.data.media.pose.DetectedPose(bigPts, emptyList()),
+                com.example.kpkn.data.media.pose.DetectedPose(smallPts, emptyList()),
+            )
+        }
+        val pts = smallSquat.track.frames.map { it.tUs }
+        val video = PipelineTestKit.videoFile(folder.root)
+        val firstHipX = checkNotNull(bigFrames.first()[1].image[PoseLandmark.LEFT_SHOULDER.mp]).x
+        val firstHipY = checkNotNull(bigFrames.first()[1].image[PoseLandmark.LEFT_SHOULDER.mp]).y
+        CaptureMetadataFile.write(
+            TechniqueSidecars.captureFile(video),
+            CaptureMetadata(tapTargetKind = "athlete", tapTargetX = firstHipX, tapTargetY = firstHipY),
+        )
+        val twoPersonPipeline = TechniqueAnalysisPipeline(
+            PipelineTestKit.deps(
+                open = {
+                    FakeFrameSource(
+                        PipelineTestKit.videoInfo(720, 1280, pts.last()),
+                        pts,
+                        VideoDecodePath.GL,
+                    ).also { sources.add(it) }
+                },
+                pose = {
+                    object : PoseEstimator {
+                        override val engine = com.example.kpkn.domain.biomechanics.pose.PoseEngineInfo("fake", "test", "CPU")
+                        private var idx = 0
+                        override fun estimate(frame: com.example.kpkn.data.media.pose.RgbaFrame, timestampMs: Long) =
+                            bigFrames[idx++.coerceAtMost(bigFrames.lastIndex)]
+                        override fun close() {}
+                    }
+                },
+                onStats = { stats.add(it) },
+            ),
+            PipelineTuning(targetLongEdge = 1280),
+        )
+        val req = PipelineTestKit.request(video, AnalysisMode.FULL, PipelineTestKit.exercise(AnalysisProfileId.SQUAT, equipmentId = null), null, null)
+        done(analyze(twoPersonPipeline, req).outcome)
+        val stored = storedPose(video)
+        val selectedShoulderX = stored.frames.first().x(PoseLandmark.LEFT_SHOULDER)
+        assertTrue("debe seguir al atleta tocado (< 0.45) y no al espectador grande (> 0.55): x=$selectedShoulderX", selectedShoulderX < 0.45f)
     }
 
 

@@ -148,11 +148,13 @@ class NutritionViewModel(
     fun refreshToday() {
         val current = clock.today(zoneProvider())
         val previous = _today.value
-        if (current == previous) return
-        // Se decide ANTES de mover «hoy»: la selección sigue solo si mostraba el hoy anterior.
-        val follows = _selectedDate.value == previous.toString()
-        _today.value = current
-        if (follows) _selectedDate.value = current.toString()
+        if (current != previous) {
+            // Se decide ANTES de mover «hoy»: la selección sigue solo si mostraba el hoy anterior.
+            val follows = _selectedDate.value == previous.toString()
+            _today.value = current
+            if (follows) _selectedDate.value = current.toString()
+        }
+        nutritionRepo.ensureTodayGoalSnapshotPinned(current)
     }
 
     fun enqueueSharedDescription(text: String, openTab: Int = 0) {
@@ -214,16 +216,36 @@ class NutritionViewModel(
      * nunca se rellena con defaults de 2500/150/250/70.
      */
     val goals: StateFlow<DayGoalsResult> = combine(
-        programRepo.settings,
-        activePlan,
-        nutritionRepo.dailyGoalSnapshots,
-        _selectedDate,
-    ) { settings, plan, snapshots, date ->
-        resolveDayGoals(
-            date = runCatching { LocalDate.parse(date) }.getOrDefault(LocalDate.now()),
+        combine(programRepo.settings, activePlan, nutritionRepo.dailyGoalSnapshots) { settings, plan, snapshots ->
+            Triple(settings, plan, snapshots)
+        },
+        combine(_selectedDate, nutritionLogs, _today) { date, logs, today ->
+            Triple(date, logs, today)
+        },
+    ) { goalsTriple, dayTriple ->
+        val (settings, plan, snapshots) = goalsTriple
+        val (date, logs, today) = dayTriple
+        val normalizedDate = date.trim().take(10)
+        val parsedDate = runCatching { LocalDate.parse(normalizedDate) }.getOrDefault(today)
+        val resolved = resolveDayGoals(
+            date = parsedDate,
             settings = settings,
             activePlan = plan,
-            snapshot = snapshots.find { it.date.trim().take(10) == date.trim().take(10) },
+            snapshot = snapshots.find { it.date.trim().take(10) == normalizedDate },
+            today = today,
+        )
+        val hasLoggedIntake = logs.any {
+            it.date.take(10) == normalizedDate &&
+                it.status != NutritionStatus.PLANNED &&
+                it.foods.sumOf { f -> f.calories } > 0.0
+        }
+        resolveLoggedDayGoalsFallback(
+            date = parsedDate,
+            resolved = resolved,
+            hasLoggedIntake = hasLoggedIntake,
+            settings = settings,
+            activePlan = plan,
+            snapshots = snapshots,
         )
     }
         .distinctUntilChanged()
@@ -276,14 +298,18 @@ class NutritionViewModel(
         _today,
     ) { logs, settings, plan, snapshots, end ->
         val days = 7
+        val logsByDay = logs.filter { it.status != NutritionStatus.PLANNED }.groupBy { it.date.take(10) }
         val goalKcalByDate = resolveDayGoalsByDate(
             dates = (0L until days.toLong()).map { end.minusDays(it) },
             settings = settings,
             activePlan = plan,
             snapshots = snapshots,
             today = end,
-        ).mapKeys { it.key.toString() }
-            .mapValues { (_, dayGoals) -> (dayGoals as? DayGoalsResult.Present)?.goals?.calorieGoal }
+        ).map { (date, dayGoals) ->
+            val hasLoggedIntake = logsByDay[date.toString()].orEmpty().sumOf { log -> log.foods.sumOf { it.calories } } > 0.0
+            val effective = resolveLoggedDayGoalsFallback(date, dayGoals, hasLoggedIntake, settings, plan, snapshots)
+            date.toString() to (effective as? DayGoalsResult.Present)?.goals?.calorieGoal
+        }.toMap()
         computeTrendData(logs, goalKcalByDate, days)
     }
         .distinctUntilChanged()
@@ -707,13 +733,21 @@ class NutritionViewModel(
         // este flow llegaría hasta viewModelScope y tumbaría la app (C14).
         val activityDay = runCatching { LocalDate.parse(date) }.getOrDefault(_today.value)
         // A daily balance is meaningful only against the goal resolved for the
-        // selected date (its snapshot first, never the current plan for a past
-        // day); never invent a target when that day has no goals.
-        val dayGoals = resolveDayGoals(
+        // selected date (its snapshot first, or active-plan fallback when logged intake exists).
+        val resolvedGoals = resolveDayGoals(
             date = activityDay,
             settings = settings,
             activePlan = plan,
             snapshot = snapshots.find { it.date.trim().take(10) == date.trim().take(10) },
+            today = _today.value,
+        )
+        val dayGoals = resolveLoggedDayGoalsFallback(
+            date = activityDay,
+            resolved = resolvedGoals,
+            hasLoggedIntake = consumedKcal > 0,
+            settings = settings,
+            activePlan = plan,
+            snapshots = snapshots,
         )
         val targetKcal = (dayGoals as? DayGoalsResult.Present)?.goals?.calorieGoal ?: 0
         val activity = CompletedTrainingDayAccountant.summarize(history, activityDay, zoneProvider())
@@ -776,12 +810,21 @@ class NutritionViewModel(
     ) { logs, settings, plan, snapshots, end ->
         val dates = (-3L..3L).map { end.plusDays(it) }
         val goals = resolveDayGoalsByDate(dates, settings, plan, snapshots, end)
-        val logsByDay = logs.groupBy { it.date.take(10) }
+        val logsByDay = logs.filter { it.status != NutritionStatus.PLANNED }.groupBy { it.date.take(10) }
         dates.map { date ->
+            val kcal = kotlin.math.round(computeDailyTotals(logsByDay[date.toString()].orEmpty()).calories).toInt()
+            val effectiveGoals = resolveLoggedDayGoalsFallback(
+                date = date,
+                resolved = goals.getValue(date),
+                hasLoggedIntake = kcal > 0,
+                settings = settings,
+                activePlan = plan,
+                snapshots = snapshots,
+            )
             NutritionWeekDay(
                 date = date.toString(),
-                kcal = kotlin.math.round(computeDailyTotals(logsByDay[date.toString()].orEmpty()).calories).toInt(),
-                kcalGoal = (goals[date] as? DayGoalsResult.Present)?.goals?.calorieGoal?.takeIf { it > 0 },
+                kcal = kcal,
+                kcalGoal = (effectiveGoals as? DayGoalsResult.Present)?.goals?.calorieGoal?.takeIf { it > 0 },
                 isToday = date == end,
             )
         }
@@ -859,8 +902,13 @@ class NutritionViewModel(
         _today,
     ) { logs, settings, plan, snapshots, end ->
         val dates = (0L until 7L).map { end.minusDays(it) }
+        val logsByDay = logs.filter { it.status != NutritionStatus.PLANNED }.groupBy { it.date.take(10) }
         val goals = resolveDayGoalsByDate(dates = dates, settings = settings, activePlan = plan, snapshots = snapshots, today = end)
-            .mapValues { (_, dayGoals) -> (dayGoals as? DayGoalsResult.Present)?.goals }
+            .mapValues { (date, dayGoals) ->
+                val hasLoggedIntake = logsByDay[date.toString()].orEmpty().sumOf { it.foods.sumOf { f -> f.calories } } > 0.0
+                val effective = resolveLoggedDayGoalsFallback(date, dayGoals, hasLoggedIntake, settings, plan, snapshots)
+                (effective as? DayGoalsResult.Present)?.goals
+            }
         nutritionStoryMacrosOf(logs, dates, goals)
     }.flowOn(computeDispatcher).stateIn(viewModelScope, SharingStarted.Lazily, null)
 

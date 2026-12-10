@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,9 +28,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -45,9 +45,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -214,15 +217,96 @@ fun WizardTopScrim(height: Dp, modifier: Modifier = Modifier) {
 }
 
 /**
- * Botón de confirmar anclado abajo con un velo propio que sube desde el borde de la pantalla:
+ * Botón circular central de confirmar («check») estandarizado para todo el wizard y sus overlays.
+ *
+ * - Siempre 64 dp de diámetro con borde sutil cuando está deshabilitado para mantener legibilidad sobre el contenido.
+ * - Publica `Role.Button`, `contentDescription = label` y `stateDescription` explícito para lectores de pantalla.
+ * - Al pulsar cuando está habilitado, suelta el foco y cierra el teclado antes de disparar [onClick].
+ */
+@Composable
+fun WizardCheckButton(
+    enabled: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    busy: Boolean = false,
+    testTag: String = "setup-continue",
+    stateHint: String? = null,
+) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled && !busy) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "wizard-check-press",
+    )
+    val effectiveEnabled = enabled && !busy
+    val accessibilityState = when {
+        busy -> "Procesando"
+        effectiveEnabled -> "Listo para continuar"
+        else -> stateHint ?: "Paso incompleto"
+    }
+    Box(
+        modifier = modifier
+            .size(WizardSpacing.dockButton)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .then(
+                if (effectiveEnabled) {
+                    Modifier.background(WizardColors.cta)
+                } else {
+                    // Deshabilitado: sólido, no translúcido, para que el texto inferior no se transparente.
+                    Modifier
+                        .background(WizardColors.ctaDisabled)
+                        .border(1.dp, WizardColors.glassBorder, CircleShape)
+                },
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = effectiveEnabled,
+                role = Role.Button,
+                onClick = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onClick()
+                },
+            )
+            .testTag(testTag)
+            .semantics {
+                contentDescription = label
+                stateDescription = accessibilityState
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp),
+                color = WizardColors.ctaDisabledContent,
+                strokeWidth = 2.5.dp,
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = null,
+                tint = if (effectiveEnabled) WizardColors.ctaContent else WizardColors.ctaDisabledContent,
+                modifier = Modifier.size(30.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Botón único de confirmar anclado abajo con un velo propio que sube desde el borde de la pantalla:
  * el contenido se desvanece hacia el negro bajo el botón y nunca queda tapado a medias.
  *
  * Sigue al teclado (`imePadding`) y a la barra de navegación. `setup-continue` identifica el
- * único CTA y el nodo publica `Role.Button` con el estado real (deshabilitado de verdad, no
- * solo atenuado) para TalkBack y para las pruebas.
- *
- * Con el botón habilitado, al confirmar suelta el foco y cierra el teclado antes de avisar: el
- * paso siguiente no queda tapado por el teclado del anterior.
+ * único CTA circular de check en todo el wizard.
  */
 @Composable
 fun WizardDock(
@@ -230,18 +314,12 @@ fun WizardDock(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Aviso breve justo encima del botón, sin caja. Anclado aparte: que aparezca no mueve el botón. */
+    /** Guía breve justo encima del botón (p. ej. qué falta o «Opcional · toca ✓ para omitir»). */
     note: String? = null,
-    /** Con texto, el botón es una píldora que lo muestra («Activar y entrar a KPKN»); sin él, el círculo con el check. */
-    textLabel: String? = null,
-    /** Acción secundaria opcional («Omitir»): texto a la izquierda del dock, sin caja. Sin [onSecondary], no se pinta. */
-    secondaryLabel: String? = null,
-    onSecondary: (() -> Unit)? = null,
+    busy: Boolean = false,
 ) {
     val density = LocalDensity.current
     val navBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     Box(modifier = modifier.fillMaxWidth().imePadding()) {
         Box(
             modifier = Modifier
@@ -251,126 +329,46 @@ fun WizardDock(
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.6f to Color.Black.copy(alpha = 0.78f),
-                        1f to Color.Black.copy(alpha = 0.96f),
+                        0.24f to WizardColors.background.copy(alpha = 0.88f),
+                        0.48f to WizardColors.background.copy(alpha = 0.98f),
+                        1f to WizardColors.background,
                     ),
                 ),
         )
-        Box(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            WizardDockButton(
+            if (note != null) {
+                Text(
+                    text = note,
+                    style = WizardTypography.note,
+                    color = WizardColors.textMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .padding(horizontal = 24.dp)
+                        .testTag("setup-dock-note")
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            WizardCheckButton(
                 enabled = enabled,
                 label = label,
-                textLabel = textLabel,
-                // Deshabilitado, el botón no llama a esta lambda: el foco se queda donde estaba.
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    keyboardController?.hide()
-                    onClick()
-                },
-            )
-        }
-        if (secondaryLabel != null && onSecondary != null) {
-            // A la izquierda y a la altura del círculo: el check conserva su sitio.
-            TextButton(
-                onClick = onSecondary,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .navigationBarsPadding()
-                    .padding(start = 8.dp, bottom = 24.dp)
-                    .defaultMinSize(minHeight = WizardSpacing.touchTarget)
-                    .testTag("setup-dock-secondary"),
-            ) {
-                Text(text = secondaryLabel, style = WizardTypography.controlLabel, color = WizardColors.text)
-            }
-        }
-        if (note != null) {
-            // El aviso va justo encima del botón, sea círculo o píldora.
-            val buttonHeight = if (textLabel == null) WizardSpacing.dockButton else WizardSpacing.ctaHeight
-            Text(
-                text = note,
-                style = WizardTypography.note,
-                color = WizardColors.textMuted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(start = 24.dp, end = 24.dp, bottom = 16.dp + buttonHeight + 10.dp),
+                onClick = onClick,
+                busy = busy,
+                stateHint = note,
             )
         }
     }
 }
 
 /** Alto del velo inferior sobre la barra de navegación. */
-val WizardDockScrimHeight: Dp = 130.dp
+val WizardDockScrimHeight: Dp = 160.dp
 
-/** Espacio que el contenido debe respetar por encima del borde inferior: botón, aire y velo. */
-val WizardDockClearance: Dp = WizardSpacing.dockButton + 16.dp + 20.dp
-
-@Composable
-private fun WizardDockButton(
-    enabled: Boolean,
-    label: String,
-    textLabel: String?,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "wizard-dock-press",
-    )
-    // Con texto, píldora de 56 dp de alto y ancho al contenido; sin él, el círculo de siempre con el check.
-    val sizeModifier = if (textLabel == null) Modifier.size(WizardSpacing.dockButton) else Modifier.height(WizardSpacing.ctaHeight)
-    Box(
-        modifier = sizeModifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(CircleShape)
-            .then(
-                if (enabled) {
-                    Modifier.background(WizardColors.cta)
-                } else {
-                    // Deshabilitado: sólido, no translúcido. Si no, el texto que pasa por debajo se lee a través
-                    // del botón y ensucia justo donde el usuario busca el estado.
-                    Modifier
-                        .background(WizardColors.ctaDisabled)
-                        .border(1.dp, WizardColors.glassBorder, CircleShape)
-                },
-            )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                enabled = enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .testTag("setup-continue")
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (textLabel == null) {
-            Icon(
-                imageVector = Icons.Filled.Check,
-                contentDescription = null,
-                tint = if (enabled) WizardColors.ctaContent else WizardColors.ctaDisabledContent,
-                modifier = Modifier.size(30.dp),
-            )
-        } else {
-            Text(
-                text = textLabel,
-                style = WizardTypography.cta,
-                color = if (enabled) WizardColors.ctaContent else WizardColors.ctaDisabledContent,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = 24.dp),
-            )
-        }
-    }
-}
+/** Espacio que el contenido debe respetar por encima del borde inferior: botón, nota, aire y velo. */
+val WizardDockClearance: Dp = WizardSpacing.dockButton + 56.dp + 20.dp

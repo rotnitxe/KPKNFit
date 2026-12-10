@@ -55,6 +55,8 @@ internal data class FinishProgressPoint(
     val loadKnown: Boolean = true,
     val comparableScore: Double = estimated1Rm,
     val mode: com.example.kpkn.data.models.LoadModeV2? = null,
+    val hadEffort: Boolean = false,
+    val rawEstimated1Rm: Double = estimated1Rm,
 )
 internal data class FinishLiftProgress(
     val exerciseId: String,
@@ -204,17 +206,35 @@ private fun finishDurationLabel(seconds: Int): String {
     }
 }
 
-private fun finishContextKey(set: CompletedSet): List<String> = listOf(
-    set.contextKey.orEmpty(),
-    set.recordedPayloadV3?.contextProfileId.orEmpty(),
-    set.homologatedResultV3?.contextKey.orEmpty(),
-    set.setOutcomeV2?.contextKey.orEmpty(),
-    set.setupProfileId.orEmpty(),
-    set.machineBrand.orEmpty(),
-    set.tagId.orEmpty(),
-    set.subTagIds.sorted().joinToString(","),
-    (set.side ?: set.recordedPayloadV3?.side).orEmpty(),
+private fun finishContextKey(set: CompletedSet): Pair<String, String> = Pair(
+    (set.tagId?.takeIf { it.isNotBlank() } ?: "").trim().lowercase(),
+    ((set.side ?: set.recordedPayloadV3?.side)?.takeIf { it.isNotBlank() } ?: "").trim().lowercase(),
 )
+
+internal fun finishSetHasEffort(set: CompletedSet): Boolean = finishPointHasEffort(set)
+
+internal fun finishSetRawOneRm(set: CompletedSet): Double? = finishPointRawEstimate(set)
+
+private fun finishPointHasEffort(set: CompletedSet): Boolean =
+    set.isFailure || set.rir != null || set.rpe != null ||
+        set.actualIntensityValue != null ||
+        set.recordedPayloadV3?.actualIntensityValue != null
+
+private fun finishPointRawEstimate(set: CompletedSet): Double? =
+    if (!com.example.kpkn.domain.workout.CompletedSetLoadSemantics.supportsEstimatedOneRm(set)) null
+    else StrengthModel.estimate1RM(
+        set.copy(
+            rir = null,
+            rpe = null,
+            actualIntensityMode = null,
+            actualIntensityValue = null,
+            isFailure = false,
+            recordedPayloadV3 = set.recordedPayloadV3?.copy(
+                actualIntensityMode = null,
+                actualIntensityValue = null,
+            ),
+        ),
+    )
 
 private fun finishComparableEstimate(set: CompletedSet): Double? =
     if (!com.example.kpkn.domain.workout.CompletedSetLoadSemantics.supportsEstimatedOneRm(set)) null
@@ -264,10 +284,9 @@ internal fun buildFinishLiftProgress(
 ): List<FinishLiftProgress> =
     completed.map { exercise ->
         val current = bestFinishSet(exercise)
-        val currentContext = current?.contextKey?.takeIf { it.isNotBlank() }
-        val currentSide = current?.side?.takeIf { it.isNotBlank() }
+        val currentSide = (current?.side ?: current?.recordedPayloadV3?.side)?.takeIf { it.isNotBlank() }
         val isCardio = exercise.cardioDetails != null
-        val currentMode = current?.let { com.example.kpkn.domain.workout.CompletedSetLoadSemantics.mode(it) }
+        val currentMode = current?.let { com.example.kpkn.domain.workout.CompletedSetLoadSemantics.mode(it) ?: com.example.kpkn.data.models.LoadModeV2.LOAD }
         val currentUnit = current?.let(::finishUnit)
         val currentContextKey = current?.let(::finishContextKey)
 
@@ -277,12 +296,13 @@ internal fun buildFinishLiftProgress(
             val candidateSets = matchingExercises.flatMap { it.sets }
                 .filter { !it.skipped && !it.isWarmup && !it.isFailedSet }
                 .filter { candidate ->
-                    val candContext = candidate.contextKey?.takeIf { it.isNotBlank() }
-                    val candSide = candidate.side?.takeIf { it.isNotBlank() }
-                    if (currentContext != candContext || currentSide != candSide) return@filter false
+                    val candSide = (candidate.side ?: candidate.recordedPayloadV3?.side)?.takeIf { it.isNotBlank() }
+                    if (currentSide != candSide) return@filter false
                     if (currentContextKey != finishContextKey(candidate)) return@filter false
                     if (finishUnit(candidate) != currentUnit) return@filter false
-                    isCardio || com.example.kpkn.domain.workout.CompletedSetLoadSemantics.mode(candidate) == currentMode
+                    val candMode = com.example.kpkn.domain.workout.CompletedSetLoadSemantics.mode(candidate)
+                        ?: com.example.kpkn.data.models.LoadModeV2.LOAD
+                    isCardio || candMode == currentMode
                 }
             if (candidateSets.isEmpty()) return null
 
@@ -355,6 +375,8 @@ internal fun buildFinishLiftProgress(
                 loadKnown = loadKnown,
                 comparableScore = comparableScore,
                 mode = currentMode,
+                hadEffort = finishPointHasEffort(best),
+                rawEstimated1Rm = finishPointRawEstimate(best) ?: estimate,
             )
         }
 

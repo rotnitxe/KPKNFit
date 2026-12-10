@@ -808,7 +808,9 @@ class WorkoutMediaRepository internal constructor(
     private fun persistCaptureChoice(entry: WorkoutMediaCaptureJournalEntry, media: WorkoutMedia): Boolean {
         if (entry.media.kind != WorkoutMediaKind.VIDEO) return true
         val hasPerTakeMetadata = entry.analysisRequestedForCapture != null ||
-            entry.framingGateBypassed != null || entry.framingWarning != null
+            entry.framingGateBypassed != null || entry.framingWarning != null ||
+            entry.tapTargetKind != null || entry.tapTargetX != null ||
+            entry.tapTargetY != null || entry.tapTargetRadiusNorm != null
         val hasTechnicalMetadata = entry.gravityRollDeg != null || entry.focalLengthPx != null ||
             entry.requestedFps != null || entry.grantedFps != null || entry.lens != null ||
             entry.deviceModel != null || entry.recordedAtMs != null || entry.gravityPitchDeg != null
@@ -828,6 +830,10 @@ class WorkoutMediaRepository internal constructor(
                     analysisRequestedForCapture = entry.analysisRequestedForCapture ?: current.analysisRequestedForCapture,
                     framingGateBypassed = entry.framingGateBypassed ?: current.framingGateBypassed,
                     framingWarning = entry.framingWarning ?: current.framingWarning,
+                    tapTargetKind = entry.tapTargetKind ?: current.tapTargetKind,
+                    tapTargetX = entry.tapTargetX ?: current.tapTargetX,
+                    tapTargetY = entry.tapTargetY ?: current.tapTargetY,
+                    tapTargetRadiusNorm = entry.tapTargetRadiusNorm ?: current.tapTargetRadiusNorm,
                 )
             }
             val written = CaptureMetadataFile.read(captureFile)
@@ -847,6 +853,10 @@ class WorkoutMediaRepository internal constructor(
                 fieldsNotPersisted += "framingGateBypassed"
             }
             if (entry.framingWarning != null && written.framingWarning != entry.framingWarning) fieldsNotPersisted += "framingWarning"
+            if (entry.tapTargetKind != null && written.tapTargetKind != entry.tapTargetKind) fieldsNotPersisted += "tapTargetKind"
+            if (entry.tapTargetX != null && written.tapTargetX != entry.tapTargetX) fieldsNotPersisted += "tapTargetX"
+            if (entry.tapTargetY != null && written.tapTargetY != entry.tapTargetY) fieldsNotPersisted += "tapTargetY"
+            if (entry.tapTargetRadiusNorm != null && written.tapTargetRadiusNorm != entry.tapTargetRadiusNorm) fieldsNotPersisted += "tapTargetRadiusNorm"
             if (fieldsNotPersisted.isNotEmpty()) {
                 Log.w(TAG, "Metadatos auxiliares incompletos para ${media.id}: ${fieldsNotPersisted.joinToString()}.")
                 false

@@ -94,8 +94,12 @@ object ModifierVocabularyV2 {
             "cocido", "cocida", "cocidos", "cocidas", "hervido", "hervida", "hervidos", "hervidas",
             "cooked", "boiled", "sancochado", "sancochada", "sancochados", "sancochadas",
         ),
+        FoodStateV2.SAUTEED to listOf(
+            "salteado", "salteada", "salteados", "salteadas", "sofrito", "sofrita", "sofritos", "sofritas",
+            "wokeado", "wokeada", "wokeados", "wokeadas", "al wok", "en wok", "sauteed", "stir fry", "stir fried",
+        ),
         FoodStateV2.FRIED to listOf(
-            "frito", "frita", "fritos", "fritas", "fried", "salteado", "salteada", "salteados", "salteadas",
+            "frito", "frita", "fritos", "fritas", "fried",
             "apanado", "apanada", "apanados", "apanadas", "breaded",
         ),
         FoodStateV2.GRILLED to listOf(

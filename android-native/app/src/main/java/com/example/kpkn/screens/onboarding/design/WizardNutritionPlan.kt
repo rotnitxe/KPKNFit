@@ -1,23 +1,35 @@
 package com.example.kpkn.screens.onboarding.design
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -28,9 +40,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.example.kpkn.R
 import com.example.kpkn.data.models.PlanDirection
 import com.example.kpkn.domain.nutrition.PlanMacro
 import com.example.kpkn.domain.nutrition.PlanTuning
@@ -38,6 +55,8 @@ import com.example.kpkn.domain.nutrition.PlanValues
 import com.example.kpkn.domain.nutrition.WizardPacePreset
 import com.example.kpkn.domain.nutrition.goalDateSpanText
 import com.example.kpkn.ui.theme.MacroColors
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Lo que dibuja el panel del plan de alimentación. Inmutable y sin Android: la parte viva (arrastres en
@@ -61,6 +80,10 @@ data class WizardNutritionPlanModel(
     val resetLabel: String = "Restablecer a la recomendación",
     /** Meta de peso: con ella y una dirección que no sea Mantener, el panel añade «Hasta tu objetivo». */
     val goal: WizardNutritionGoal? = null,
+    /** true cuando los números provienen de la recomendación automática de KPKN. */
+    val isRecommendation: Boolean = true,
+    /** false por defecto: muestra primero la propuesta en lectura y despliega deslizadores al tocar «Editar». */
+    val editingOpen: Boolean = false,
 )
 
 /** Meta de peso del plan: el peso de hoy y el objetivo, en kg; [unit] es la del alta, para mostrarlos. */
@@ -82,6 +105,7 @@ class WizardNutritionPlanCallbacks(
     val onChangeFinished: () -> Unit,
     val onReset: () -> Unit,
     val onSelectDay: (Int?) -> Unit,
+    val onToggleEditing: () -> Unit = {},
 )
 
 /** Lado máximo de los anillos: 260 dp (en una pantalla más estrecha ocupan todo el ancho). */
@@ -117,6 +141,13 @@ fun WizardNutritionPlanPanel(
     val loss = (tuning.weeklyChangeKg ?: 0.0) < 0.0
 
     Column(modifier = modifier.fillMaxWidth()) {
+        ProposalCalloutBanner(
+            isRecommendation = model.isRecommendation,
+            isEdited = tuning.isEdited,
+            modifier = Modifier.testTag("setup-nutrition-proposal-banner"),
+        )
+        Spacer(Modifier.height(18.dp))
+
         Box(Modifier.fillMaxWidth()) {
             WizardMacroRings(
                 kcal = shown.kcal,
@@ -132,24 +163,6 @@ fun WizardNutritionPlanPanel(
                     .fillMaxWidth()
                     .aspectRatio(1f),
             )
-            // Calificado: dentro del Column de arriba el AnimatedVisibility de ColumnScope no se puede llamar desde un Box.
-            androidx.compose.animation.AnimatedVisibility(
-                visible = model.editable && tuning.isEdited,
-                modifier = Modifier.align(Alignment.TopEnd),
-                enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(durationMillis = 200)),
-                exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(durationMillis = 150)),
-            ) {
-                IconButton(
-                    onClick = callbacks.onReset,
-                    modifier = Modifier.testTag("setup-nutrition-reset"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.RestartAlt,
-                        contentDescription = model.resetLabel,
-                        tint = WizardColors.textMuted,
-                    )
-                }
-            }
         }
 
         if (model.days.size > 1) {
@@ -165,27 +178,83 @@ fun WizardNutritionPlanPanel(
         Spacer(Modifier.height(8.dp))
         WizardPlanWarnings(warnings = tuning.warnings, loss = loss, reducedMotion = reducedMotion)
 
-        if (tuning.weeklyChangeKg != null) {
-            Spacer(Modifier.height(10.dp))
+        if (!model.editingOpen) {
+            Spacer(Modifier.height(12.dp))
             PanelDivider()
-            Spacer(Modifier.height(16.dp))
-            WizardPaceGauge(
+            Spacer(Modifier.height(14.dp))
+            MacroSummaryGrid(
                 tuning = tuning,
-                reducedMotion = reducedMotion,
-                editable = model.editable,
-                onRateChange = callbacks.onPaceRate,
-                onRateChangeFinished = callbacks.onChangeFinished,
-                onPreset = callbacks.onPacePreset,
+                shown = shown,
+                hasSelectedDay = day != null,
+                modifier = Modifier.testTag("setup-nutrition-macro-summary"),
             )
+            val paceWeeklyKg = tuning.weeklyChangeKg
+            if (paceWeeklyKg != null) {
+                Spacer(Modifier.height(14.dp))
+                PanelDivider()
+                Spacer(Modifier.height(12.dp))
+                PaceSummaryRow(
+                    weeklyChangeKg = paceWeeklyKg,
+                    modifier = Modifier.testTag("setup-nutrition-pace-summary"),
+                )
+            }
+            if (model.editable) {
+                Spacer(Modifier.height(16.dp))
+                NutritionEditToggleButton(
+                    editingOpen = false,
+                    onClick = callbacks.onToggleEditing,
+                )
+            }
         }
 
-        Spacer(Modifier.height(12.dp))
-        PanelDivider()
-        Spacer(Modifier.height(16.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            MacroRow(PlanMacro.PROTEIN, "Proteína", MacroColors.protein, "setup-nutrition-protein", model, callbacks)
-            MacroRow(PlanMacro.CARBS, "Hidratos", MacroColors.carbs, "setup-nutrition-carbs", model, callbacks)
-            MacroRow(PlanMacro.FAT, "Grasas", MacroColors.fat, "setup-nutrition-fat", model, callbacks)
+        AnimatedVisibility(
+            visible = model.editingOpen,
+            enter = if (reducedMotion) EnterTransition.None else fadeIn(tween(200)) + expandVertically(tween(240)),
+            exit = if (reducedMotion) ExitTransition.None else fadeOut(tween(150)) + shrinkVertically(tween(200)),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                if (tuning.weeklyChangeKg != null) {
+                    Spacer(Modifier.height(10.dp))
+                    PanelDivider()
+                    Spacer(Modifier.height(16.dp))
+                    WizardPaceGauge(
+                        tuning = tuning,
+                        reducedMotion = reducedMotion,
+                        editable = model.editable,
+                        onRateChange = callbacks.onPaceRate,
+                        onRateChangeFinished = callbacks.onChangeFinished,
+                        onPreset = callbacks.onPacePreset,
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+                PanelDivider()
+                Spacer(Modifier.height(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MacroRow(PlanMacro.PROTEIN, "Proteína", MacroColors.protein, "setup-nutrition-protein", model, callbacks)
+                    MacroRow(PlanMacro.CARBS, "Hidratos", MacroColors.carbs, "setup-nutrition-carbs", model, callbacks)
+                    MacroRow(PlanMacro.FAT, "Grasas", MacroColors.fat, "setup-nutrition-fat", model, callbacks)
+                }
+
+                if (model.editable) {
+                    Spacer(Modifier.height(16.dp))
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (tuning.isEdited) {
+                            NutritionResetProposalButton(
+                                onClick = callbacks.onReset,
+                                modifier = Modifier.testTag("setup-nutrition-reset"),
+                            )
+                        }
+                        NutritionEditToggleButton(
+                            editingOpen = true,
+                            onClick = callbacks.onToggleEditing,
+                        )
+                    }
+                }
+            }
         }
 
         // «Hasta tu objetivo»: solo con meta y una dirección que la lleve (Definir o Volumen), con el ritmo en vivo.
@@ -200,6 +269,202 @@ fun WizardNutritionPlanPanel(
             Spacer(Modifier.height(16.dp))
             WizardGoalSection(goal = goal, weeklyKg = weeklyKg)
         }
+    }
+}
+
+/** Aviso superior explícito: indica que estas calorías son la propuesta editable de KPKN (o ya editadas). */
+@Composable
+private fun ProposalCalloutBanner(
+    isRecommendation: Boolean,
+    isEdited: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val accent = when {
+        isRecommendation && !isEdited -> WizardColors.done
+        isRecommendation && isEdited -> WizardColors.cta
+        else -> WizardColors.text
+    }
+    val eyebrow = when {
+        isRecommendation && !isEdited -> "PROPUESTA DE KPKN"
+        isRecommendation && isEdited -> "PROPUESTA EDITADA POR TI"
+        else -> "TUS VALORES"
+    }
+    val body = when {
+        isRecommendation && !isEdited ->
+            "Estas calorías y macros son la propuesta recomendada por KPKN según tus datos. Puedes continuar así o editarlos cuando quieras."
+        isRecommendation && isEdited ->
+            "Ajustaste la propuesta recomendada por KPKN. Puedes restablecerla en cualquier momento."
+        else ->
+            "Calorías y macros definidos por ti según tu referencia."
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(WizardColors.cardFill, WizardShapes.card)
+            .border(1.dp, accent.copy(alpha = 0.38f), WizardShapes.card)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Image(
+                painter = painterResource(R.drawable.kpkn_simbolo),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(accent),
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = eyebrow,
+                style = WizardTypography.eyebrow,
+                color = accent,
+            )
+        }
+        Text(
+            text = body,
+            style = WizardTypography.bodySmall,
+            color = WizardColors.textMuted,
+        )
+    }
+}
+
+/** Resumen de macros en solo lectura para mostrar la propuesta sin abrumar con deslizadores. */
+@Composable
+private fun MacroSummaryGrid(
+    tuning: PlanTuning,
+    shown: PlanValues,
+    hasSelectedDay: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val totalKcal = shown.kcal.coerceAtLeast(1)
+    val proteinPct = if (hasSelectedDay) ((shown.proteinG * 4.0 / totalKcal) * 100.0).roundToInt() else tuning.proteinPercent
+    val carbsPct = if (hasSelectedDay) ((shown.carbsG * 4.0 / totalKcal) * 100.0).roundToInt() else tuning.carbsPercent
+    val fatPct = if (hasSelectedDay) ((shown.fatG * 9.0 / totalKcal) * 100.0).roundToInt() else tuning.fatPercent
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        MacroSummaryTile("Proteína", "${shown.proteinG} g", "$proteinPct %", MacroColors.protein, Modifier.weight(1f))
+        MacroSummaryTile("Hidratos", "${shown.carbsG} g", "$carbsPct %", MacroColors.carbs, Modifier.weight(1f))
+        MacroSummaryTile("Grasas", "${shown.fatG} g", "$fatPct %", MacroColors.fat, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun MacroSummaryTile(
+    label: String,
+    grams: String,
+    percent: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .background(WizardColors.cardFill, WizardShapes.card)
+            .border(1.dp, WizardColors.cardBorder, WizardShapes.card)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.size(7.dp).background(color, CircleShape))
+            Text(text = label, style = WizardTypography.note, color = WizardColors.textMuted)
+        }
+        Text(text = grams, style = WizardTypography.cardTitle, color = WizardColors.text)
+        Text(text = percent, style = WizardTypography.note, color = WizardColors.textFaint)
+    }
+}
+
+/** Línea breve en solo lectura del ritmo semanal mientras el editor de ritmo y macros está plegado. */
+@Composable
+private fun PaceSummaryRow(
+    weeklyChangeKg: Double,
+    modifier: Modifier = Modifier,
+) {
+    val rateLabel = when {
+        abs(weeklyChangeKg) < 0.02 -> "Mantenimiento (~0 kg/sem)"
+        weeklyChangeKg < 0.0 -> "-${formatDecimalEs(abs(weeklyChangeKg), 2)} kg/sem"
+        else -> "+${formatDecimalEs(weeklyChangeKg, 2)} kg/sem"
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = "Ritmo estimado", style = WizardTypography.note, color = WizardColors.textMuted)
+        Text(text = rateLabel, style = WizardTypography.controlLabel, color = WizardColors.text)
+    }
+}
+
+/** Botón dedicado para abrir o cerrar la edición de calorías y macros. */
+@Composable
+private fun NutritionEditToggleButton(
+    editingOpen: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(CircleShape)
+            .background(if (editingOpen) WizardColors.cta else WizardColors.glassFill, CircleShape)
+            .then(
+                if (editingOpen) Modifier else Modifier.border(1.dp, WizardColors.glassBorder, CircleShape),
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .testTag("setup-nutrition-edit-toggle"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (editingOpen) Icons.Filled.Check else Icons.Filled.Tune,
+            contentDescription = null,
+            tint = if (editingOpen) WizardColors.ctaContent else WizardColors.text,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = if (editingOpen) "Listo, ocultar edición" else "Editar calorías y macros",
+            style = WizardTypography.controlLabel,
+            color = if (editingOpen) WizardColors.ctaContent else WizardColors.text,
+        )
+    }
+}
+
+/** Botón claro dentro de la edición para volver a la propuesta recomendada por KPKN. */
+@Composable
+private fun NutritionResetProposalButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = WizardSpacing.touchTarget)
+            .clip(CircleShape)
+            .background(WizardColors.glassFill, CircleShape)
+            .border(1.dp, WizardColors.glassBorder, CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.RestartAlt,
+            contentDescription = null,
+            tint = WizardColors.textMuted,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = "Restablecer propuesta",
+            style = WizardTypography.controlLabel,
+            color = WizardColors.textMuted,
+        )
     }
 }
 

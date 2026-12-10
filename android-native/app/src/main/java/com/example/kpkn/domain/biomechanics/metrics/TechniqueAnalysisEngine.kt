@@ -107,7 +107,7 @@ object TechniqueAnalysisEngine {
         val calibratedBar: BarTrack? = if (scale != null && series.source == CountSeriesBuilder.SOURCE_PLATE) bar else null
         val calibration = if (calibratedBar != null && plate != null) PathCalibration.of(plate, calibratedBar.frameHeight) else null
 
-        val rom = RomMetrics.compute(ctx)
+        val rom = RomMetrics.compute(ctx, calibration)
         val depth = DepthRules.compute(ctx)
         val trunk = TrunkMetrics.compute(ctx)
         val path = PathMetrics.compute(ctx, calibration, bar)
@@ -120,7 +120,12 @@ object TechniqueAnalysisEngine {
         val cm = path.available && path.calibrated
 
         val reps = ctx.cycles.mapIndexed { k, cycle ->
-            repReport(ctx, cycle, rom.perRepDeg[k], depth.reps[k], trunk.reps[k], path, path.reps[k], velocity.reps[k], cm)
+            repReport(
+                ctx, cycle, rom.perRepDeg[k],
+                rom.perRepVerticalCm.getOrElse(k) { Double.NaN },
+                rom.perRepVerticalPct.getOrElse(k) { Double.NaN },
+                depth.reps[k], trunk.reps[k], path, path.reps[k], velocity.reps[k], cm,
+            )
         }
         val available = buildSet<MetricKey> {
             if (ctx.cycles.isNotEmpty()) add(MetricKey.REPS)
@@ -201,6 +206,8 @@ object TechniqueAnalysisEngine {
             fullAmplitude = fullAmplitude(seg),
             rangeReference = seg.reference,
             partialConfidence = if (ctx.cycles.isNotEmpty()) RepConfidence.partialLevel(seg, confidence, tuning) else null,
+            romSource = rom.source,
+            romVerticalMeanCm = round(rom.verticalMeanCm, 1),
         )
         // Las observaciones salen del informe ya armado (hechos con su cifra y su repetición, como mucho 3).
         val observations = Observations.evaluate(report, prepared, profile, report.scale ?: ScaleInfo.NONE, tuning, ctx, path, input.setHints)
@@ -255,6 +262,8 @@ object TechniqueAnalysisEngine {
         ctx: MetricContext,
         cycle: RepCycle,
         romDeg: Double,
+        romVerticalCm: Double,
+        romVerticalPct: Double,
         depth: RepDepth,
         trunk: RepTrunk,
         path: PathSummary,
@@ -303,6 +312,8 @@ object TechniqueAnalysisEngine {
             trunkMaxDeg = round(trunk.maxDeg, 1),
             zone = cycle.zone,
             amplitude = round(cycle.amplitude, 4),
+            romVerticalCm = round(romVerticalCm, 1),
+            romVerticalPct = round(romVerticalPct, 1),
         )
     }
 

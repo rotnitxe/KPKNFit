@@ -296,8 +296,7 @@ internal fun workoutStoryFrom(data: WorkoutStoryData, options: WorkoutStoryOptio
     val history = lift?.history.orEmpty()
     val best = lift?.best
     val exerciseLines = if (options.exerciseList) {
-        val visible = data.lifts.take(6).map { buildStoryExerciseLine(it, recordIds, options.improvements, options.milestones) }
-        if (data.lifts.size > 6) visible + WorkoutExerciseLine("…", "${data.lifts.size - 6} más") else visible
+        data.lifts.map { buildStoryExerciseLine(it, recordIds, options.improvements, options.milestones) }
     } else {
         emptyList()
     }
@@ -338,7 +337,7 @@ internal fun workoutStoryFrom(data: WorkoutStoryData, options: WorkoutStoryOptio
             exerciseEyebrow = "LASTRE"
             exerciseUnit = if (ext != null) "kg" else null
             exerciseValue = ext?.let(::workoutKgText)
-            exercisePoints = lastreHistory.takeLast(8).map { it.weight }
+            exercisePoints = lastreHistory.takeLast(8).map { it.weight }.ifEmpty { listOfNotNull(ext) }
             exerciseDelta = if (diff > 0 && workoutTenths(diff) > 0) "+${workoutKgText(diff)} kg" else null
         }
         bestMode == LoadModeV2.ASSISTED && best != null -> {
@@ -348,25 +347,31 @@ internal fun workoutStoryFrom(data: WorkoutStoryData, options: WorkoutStoryOptio
             exerciseEyebrow = "ASISTENCIA"
             exerciseUnit = if (assist != null) "kg" else null
             exerciseValue = assist?.let(::workoutKgText)
-            exercisePoints = assistHistory.takeLast(8).map { it.weight }
+            exercisePoints = assistHistory.takeLast(8).map { it.weight }.ifEmpty { listOfNotNull(assist) }
             exerciseDelta = if (diff < 0 && workoutTenths(-diff) > 0) "−${workoutKgText(-diff)} kg" else null
         }
         bestMode == LoadModeV2.BODYWEIGHT && best != null -> {
             exerciseEyebrow = "PESO CORPORAL"
             exerciseUnit = if (best.reps > 0) "reps" else "s"
             exerciseValue = if (best.reps > 0) best.reps.toString() else best.timeSeconds?.toString()
-            exercisePoints = if (best.reps > 0) history.map { it.reps.toDouble() }.takeLast(8) else emptyList()
+            exercisePoints = if (best.reps > 0) {
+                history.map { it.reps.toDouble() }.takeLast(8).ifEmpty { listOf(best.reps.toDouble()) }
+            } else emptyList()
             val diff = if (history.size >= 2) history.last().reps - history.first().reps else 0
             exerciseDelta = if (diff > 0) "+$diff reps" else null
         }
         supportsE1rm -> {
             val e1rmHistory = history.filter { it.estimated1Rm > 0.0 }
+            val todayE1rm = best?.let { set ->
+                com.example.kpkn.domain.performance.StrengthModel.estimate1RM(set)
+                    .takeIf { value -> value.isFinite() && value > 0.0 }
+            }
             val last = e1rmHistory.lastOrNull()
             val diff = if (e1rmHistory.size >= 2) e1rmHistory.last().estimated1Rm - e1rmHistory.first().estimated1Rm else 0.0
             exerciseEyebrow = "E1RM"
             exerciseUnit = "kg"
-            exerciseValue = last?.let { workoutKgText(it.estimated1Rm) }
-            exercisePoints = e1rmHistory.takeLast(8).map { it.estimated1Rm }
+            exerciseValue = (last?.estimated1Rm ?: todayE1rm)?.let(::workoutKgText)
+            exercisePoints = e1rmHistory.takeLast(8).map { it.estimated1Rm }.ifEmpty { listOfNotNull(todayE1rm) }
             exerciseDelta = if (diff > 0 && workoutTenths(diff) > 0) "+${workoutKgText(diff)} kg" else null
         }
         else -> {
@@ -413,53 +418,11 @@ internal fun workoutStoryFrom(data: WorkoutStoryData, options: WorkoutStoryOptio
 }
 
 /**
- * Historias de entreno para [data] y [options], con soporte de páginas de continuación (9:16)
- * cuando la lista de ejercicios de la plantilla General supera el espacio legible.
+ * Siempre devuelve una sola historia 9:16 por entrenamiento: si hay muchos ejercicios,
+ * la vista General adapta tipografía y columnas para que todos quepan en una sola imagen.
  */
-internal fun workoutStoryPagesFrom(data: WorkoutStoryData, options: WorkoutStoryOptions): List<WorkoutStory> {
-    val single = workoutStoryFrom(data, options)
-    if (options.template != WorkoutStoryTemplate.GENERAL || !options.exerciseList || data.lifts.isEmpty()) {
-        return listOf(single)
-    }
-    val recordIds = data.finishRecords.orEmpty().filter { !it.isInitialReference }.map { it.exerciseId }.toSet()
-    val estimatedTitleLines = when {
-        data.sessionName.length >= 30 -> 3
-        data.sessionName.length >= 16 -> 2
-        else -> 1
-    }
-    val extraHeaderPenalty = (estimatedTitleLines - 1).coerceAtLeast(0)
-    val firstPageCap = (6 - extraHeaderPenalty).coerceIn(3, 6)
-    val continuationCap = (8 - extraHeaderPenalty).coerceIn(5, 8)
-    if (data.lifts.size <= firstPageCap) {
-        return listOf(single.copy(exerciseLines = data.lifts.map { buildStoryExerciseLine(it, recordIds, options.improvements, options.milestones) }))
-    }
-    val allLifts = data.lifts
-    val page1Lifts = allLifts.take(firstPageCap)
-    val remaining = allLifts.drop(firstPageCap)
-    val chunks = remaining.chunked(continuationCap)
-    val totalPages = 1 + chunks.size
-    val programName = data.presentation.program?.name
-
-    val page1 = single.copy(
-        exerciseLines = page1Lifts.map { buildStoryExerciseLine(it, recordIds, options.improvements, options.milestones) },
-        meta = listOfNotNull(programName, "1/$totalPages").joinToString(" · "),
-    )
-    val continuationPages = chunks.mapIndexed { idx, chunk ->
-        val pageNum = idx + 2
-        WorkoutStory(
-            dateLine = workoutDateLine(data.presentation.today, data.presentation.weekNumber),
-            title = data.sessionName,
-            meta = listOfNotNull(programName, "Continuación · $pageNum/$totalPages").joinToString(" · "),
-            stats = emptyList(),
-            gains = emptyList(),
-            records = 0,
-            recordHighlights = emptyList(),
-            exerciseLines = chunk.map { buildStoryExerciseLine(it, recordIds, options.improvements, options.milestones) },
-            themeBackground = single.themeBackground,
-        )
-    }
-    return listOf(page1) + continuationPages
-}
+internal fun workoutStoryPagesFrom(data: WorkoutStoryData, options: WorkoutStoryOptions): List<WorkoutStory> =
+    listOf(workoutStoryFrom(data, options))
 
 /** Días de la semana y meses en español en mayúsculas, con tablas propias para no depender de la configuración regional. */
 private val workoutDaysEs = listOf("LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB", "DOM")
@@ -941,6 +904,98 @@ private class WorkoutRow(
     val height: Float = max(name.size.height.toFloat(), value.size.height.toFloat())
 }
 
+/** Mide una fila escalada para soportar listas extensas en una sola imagen. */
+private fun TextMeasurer.workoutRowScaled(
+    label: String,
+    value: String,
+    deltaLabel: String? = null,
+    isImproved: Boolean = false,
+    isRecord: Boolean = false,
+    columnWidth: Float = StoryCanvas.COLUMN_WIDTH,
+    nameSizeSp: Float = 38.9f,
+    valueSizeSp: Float = 56f,
+    deltaSizeSp: Float = 27f,
+): WorkoutRow {
+    val valueLayout = storyText(value, WorkoutType.rowValue.copy(fontSize = valueSizeSp.sp))
+    val deltaLayout = deltaLabel?.let { storyText(it, WorkoutType.statLabel.copy(fontSize = deltaSizeSp.sp, letterSpacing = 0.sp)) }
+    val scale = (nameSizeSp / 38.9f).coerceIn(0.45f, 1f)
+    val iconSpace = if (isRecord || isImproved) 34f * scale else 0f
+    val deltaSpace = deltaLayout?.let { it.size.width + 16f * scale } ?: 0f
+    val nameGap = 24f * scale
+    val nameWidth = (columnWidth - valueLayout.size.width - nameGap - iconSpace - deltaSpace).toInt().coerceAtLeast(80)
+    return WorkoutRow(
+        name = storyText(label, WorkoutType.rowName.copy(fontSize = nameSizeSp.sp), width = nameWidth, maxLines = 1, ellipsis = true),
+        value = valueLayout,
+        delta = deltaLayout,
+        isImproved = isImproved,
+        isRecord = isRecord,
+    )
+}
+
+/** Filas en cuadrícula de 2 columnas para 11+ ejercicios dentro de una sola imagen 9:16. */
+private fun DrawScope.drawWorkoutRowsGrid(
+    rows: List<WorkoutRow>,
+    top: Float,
+    rowPad: Float,
+    rowGap: Float,
+    colWidth: Float,
+    colGap: Float,
+    iconScale: Float,
+    theme: StoryThemePalette = storyThemePalette(LineCoverBackground.CARBON),
+) {
+    val rowCount = (rows.size + 1) / 2
+    for (r in 0 until rowCount) {
+        val leftRow = rows.getOrNull(r)
+        val rightRow = rows.getOrNull(r + rowCount)
+        val rowHeight = maxOf(leftRow?.height ?: 0f, rightRow?.height ?: 0f)
+        val rowTop = top + r * (WORKOUT_RULE + rowPad + rowHeight + rowGap)
+        listOf(
+            0f to leftRow,
+            (colWidth + colGap) to rightRow,
+        ).forEach { (dx, row) ->
+            if (row == null) return@forEach
+            val colLeft = StoryCanvas.LEFT + dx
+            val colRight = colLeft + colWidth
+            drawRect(
+                if (theme.isLight) Color.Black else Color.White,
+                topLeft = Offset(colLeft, rowTop),
+                size = Size(colWidth, WORKOUT_RULE),
+                alpha = theme.ruleAlpha,
+            )
+            val middle = rowTop + WORKOUT_RULE + rowPad + rowHeight / 2f
+            var nameX = colLeft
+            val symSize = 18f * iconScale
+            when {
+                row.isRecord -> {
+                    drawPath(
+                        workoutSparkle(Offset(colLeft + 9f * iconScale, middle), 8.5f * iconScale),
+                        color = theme.accent,
+                        style = Stroke(width = 2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    nameX += 28f * iconScale
+                }
+                row.isImproved -> {
+                    drawTrendSymbol(Offset(colLeft, middle - symSize / 2f), symSize, theme.progressColor, up = true)
+                    nameX += 24f * iconScale
+                }
+            }
+            drawText(row.name, color = theme.muted, topLeft = Offset(nameX, middle - row.name.size.height / 2f))
+            row.delta?.let { delta ->
+                drawText(
+                    delta,
+                    color = theme.progressColor,
+                    topLeft = Offset(colRight - row.value.size.width - 12f * iconScale - delta.size.width, middle - delta.size.height / 2f),
+                )
+            }
+            drawText(
+                row.value,
+                color = theme.ink,
+                topLeft = Offset(colRight - row.value.size.width, middle - row.value.size.height / 2f),
+            )
+        }
+    }
+}
+
 /** Mide una fila; el nombre tiene el ancho que deja libre el valor (y delta/icono) y se corta con puntos suspensivos. */
 private fun TextMeasurer.workoutRow(
     label: String,
@@ -948,20 +1003,7 @@ private fun TextMeasurer.workoutRow(
     deltaLabel: String? = null,
     isImproved: Boolean = false,
     isRecord: Boolean = false,
-): WorkoutRow {
-    val valueLayout = storyText(value, WorkoutType.rowValue)
-    val deltaLayout = deltaLabel?.let { storyText(it, WorkoutType.statLabel.copy(fontSize = 27f.sp, letterSpacing = 0.sp)) }
-    val iconSpace = if (isRecord || isImproved) 36f else 0f
-    val deltaSpace = deltaLayout?.let { it.size.width + 24f } ?: 0f
-    val nameWidth = (StoryCanvas.COLUMN_WIDTH - valueLayout.size.width - WORKOUT_ROW_NAME_GAP - iconSpace - deltaSpace).toInt().coerceAtLeast(120)
-    return WorkoutRow(
-        name = storyText(label, WorkoutType.rowName, width = nameWidth, maxLines = 1, ellipsis = true),
-        value = valueLayout,
-        delta = deltaLayout,
-        isImproved = isImproved,
-        isRecord = isRecord,
-    )
-}
+): WorkoutRow = workoutRowScaled(label, value, deltaLabel, isImproved, isRecord)
 
 /** Filas de texto: regla sutil, icono/símbolo de progreso opcional, nombre a la izquierda y valor a la derecha. */
 private fun DrawScope.drawWorkoutRows(
@@ -1207,7 +1249,14 @@ private const val WORKOUT_SAFE_TOP = 108f
 /** General: portada de ondas, fecha, título con el programa + progreso, rejilla de cifras, ejercicios realizados, marcas nuevas y pie. */
 private fun DrawScope.drawWorkoutGeneral(story: WorkoutStory, measurer: TextMeasurer, progress: Float) {
     val theme = storyThemePalette(story.themeBackground)
-    val artBottom = if (story.exerciseLines.isNotEmpty()) 585f else WORKOUT_GENERAL_ART_BOTTOM
+    val lineCount = story.exerciseLines.size
+    val useTwoColumns = lineCount >= 11
+    val artBottom = when {
+        useTwoColumns -> 420f
+        lineCount >= 6 -> 490f
+        lineCount > 0 -> 585f
+        else -> WORKOUT_GENERAL_ART_BOTTOM
+    }
     drawStoryBackdrop(
         cover = LineCoverSpec(LineCoverStyle.ONDAS, theme.background, seed = 4),
         measurer = measurer,
@@ -1216,11 +1265,6 @@ private fun DrawScope.drawWorkoutGeneral(story: WorkoutStory, measurer: TextMeas
         backgroundColor = theme.bg2,
     )
     val cells = story.stats.map { measurer.workoutStatCell(it) }
-    val rows = if (story.exerciseLines.isNotEmpty()) {
-        story.exerciseLines.map { measurer.workoutRow(it.name, it.detail, it.deltaLabel, it.isImproved, it.isRecord) }
-    } else {
-        (story.gains + story.recordHighlights).map { measurer.workoutRow(it.name, it.delta) }
-    }
     val badge = if (story.showMilestones) {
         story.records.takeIf { it > 0 }?.let { WorkoutBadge(measurer.storyText(workoutRecordsText(it), WorkoutType.badge)) }
     } else null
@@ -1233,10 +1277,108 @@ private fun DrawScope.drawWorkoutGeneral(story: WorkoutStory, measurer: TextMeas
         header.name.lineCount * WORKOUT_NAME_SIZE +
         (header.meta?.let { WORKOUT_NAME_META_GAP + it.size.height } ?: 0f) +
         WORKOUT_META_GAP
-    val rowsTopGap = if (cells.isNotEmpty() && rows.isNotEmpty()) WORKOUT_GRID_GAP else 0f
     val musclesHeight = musclesLayout?.let { 20f + it.size.height } ?: 0f
     val badgeHeight = badge?.let { WORKOUT_BADGE_GAP + it.height } ?: 0f
     val maxBodyHeight = (footTop - WORKOUT_FOOT_GAP - WORKOUT_SAFE_TOP - headerHeight).coerceAtLeast(200f)
+
+    if (story.exerciseLines.isNotEmpty()) {
+        val rowsTopGap = if (cells.isNotEmpty()) WORKOUT_GRID_GAP else 0f
+        val availableRowsHeight = (maxBodyHeight - gridHeight - musclesHeight - badgeHeight - rowsTopGap).coerceAtLeast(160f)
+        if (useTwoColumns) {
+            val colGap = 28f
+            val colWidth = (StoryCanvas.COLUMN_WIDTH - colGap) / 2f
+            val perCol = (lineCount + 1) / 2
+            var fontScale = (1f - (perCol - 6).coerceAtLeast(0) * 0.055f).coerceIn(0.42f, 0.64f)
+            var rowPad = 8f
+            var rowGap = 7f
+            var measuredRows: List<WorkoutRow>
+            var rowsHeight: Float
+            while (true) {
+                val nameSp = 38.9f * fontScale
+                val valSp = 48f * fontScale
+                val deltaSp = 24f * fontScale
+                measuredRows = story.exerciseLines.map {
+                    measurer.workoutRowScaled(
+                        label = it.name,
+                        value = it.detail,
+                        deltaLabel = it.deltaLabel,
+                        isImproved = it.isImproved,
+                        isRecord = it.isRecord,
+                        columnWidth = colWidth,
+                        nameSizeSp = nameSp,
+                        valueSizeSp = valSp,
+                        deltaSizeSp = deltaSp,
+                    )
+                }
+                val pairHeights = (0 until perCol).map { r ->
+                    maxOf(measuredRows.getOrNull(r)?.height ?: 0f, measuredRows.getOrNull(r + perCol)?.height ?: 0f)
+                }
+                rowsHeight = workoutStackHeight(pairHeights, rowPad, rowGap)
+                if (rowsHeight <= availableRowsHeight || fontScale <= 0.36f) break
+                fontScale = (fontScale * 0.90f).coerceAtLeast(0.36f)
+                rowPad = (rowPad * 0.85f).coerceAtLeast(4f)
+                rowGap = (rowGap * 0.85f).coerceAtLeast(4f)
+            }
+            val totalRowsBlock = rowsTopGap + rowsHeight
+            val contentTop = footTop - WORKOUT_FOOT_GAP - (gridHeight + totalRowsBlock + musclesHeight + badgeHeight)
+            drawWorkoutHeader(header, contentTop, theme = theme, volumeDelta = volumeDeltaLayout, volumeImproved = story.volumeImproved)
+            if (cells.isNotEmpty()) drawWorkoutGrid(cells, contentTop, theme = theme)
+            drawWorkoutRowsGrid(
+                rows = measuredRows,
+                top = contentTop + gridHeight + rowsTopGap,
+                rowPad = rowPad,
+                rowGap = rowGap,
+                colWidth = colWidth,
+                colGap = colGap,
+                iconScale = (fontScale / 0.64f).coerceIn(0.6f, 0.95f),
+                theme = theme,
+            )
+            musclesLayout?.let {
+                drawText(it, color = theme.faint, topLeft = Offset(StoryCanvas.LEFT, contentTop + gridHeight + totalRowsBlock + 16f))
+            }
+            badge?.let { drawWorkoutBadge(it, contentTop + gridHeight + totalRowsBlock + musclesHeight + WORKOUT_BADGE_GAP, accentColor = theme.accent) }
+            return
+        }
+
+        // 1..10 ejercicios: columna única con escala adaptativa cuando supera el aire estándar.
+        var fontScale = if (lineCount <= 5) 1f else (1f - (lineCount - 5) * 0.06f).coerceIn(0.68f, 0.92f)
+        var rowPad = if (lineCount <= 5) WORKOUT_ROW_PAD else 10f
+        var rowGap = if (lineCount <= 5) WORKOUT_ROW_GAP else 9f
+        var rows: List<WorkoutRow>
+        var rowsHeight: Float
+        while (true) {
+            rows = story.exerciseLines.map {
+                measurer.workoutRowScaled(
+                    label = it.name,
+                    value = it.detail,
+                    deltaLabel = it.deltaLabel,
+                    isImproved = it.isImproved,
+                    isRecord = it.isRecord,
+                    nameSizeSp = 38.9f * fontScale,
+                    valueSizeSp = 56f * fontScale,
+                    deltaSizeSp = 27f * fontScale,
+                )
+            }
+            rowsHeight = workoutStackHeight(rows.map { it.height }, rowPad, rowGap)
+            if (rowsHeight <= availableRowsHeight || fontScale <= 0.52f) break
+            fontScale = (fontScale * 0.90f).coerceAtLeast(0.52f)
+            rowPad = (rowPad * 0.85f).coerceAtLeast(6f)
+            rowGap = (rowGap * 0.85f).coerceAtLeast(6f)
+        }
+        val totalRowsBlock = rowsTopGap + rowsHeight
+        val contentTop = footTop - WORKOUT_FOOT_GAP - (gridHeight + totalRowsBlock + musclesHeight + badgeHeight)
+        drawWorkoutHeader(header, contentTop, theme = theme, volumeDelta = volumeDeltaLayout, volumeImproved = story.volumeImproved)
+        if (cells.isNotEmpty()) drawWorkoutGrid(cells, contentTop, theme = theme)
+        drawWorkoutRows(rows, contentTop + gridHeight + rowsTopGap, rowPad = rowPad, rowGap = rowGap, theme = theme)
+        musclesLayout?.let {
+            drawText(it, color = theme.faint, topLeft = Offset(StoryCanvas.LEFT, contentTop + gridHeight + totalRowsBlock + 16f))
+        }
+        badge?.let { drawWorkoutBadge(it, contentTop + gridHeight + totalRowsBlock + musclesHeight + WORKOUT_BADGE_GAP, accentColor = theme.accent) }
+        return
+    }
+
+    val rows = (story.gains + story.recordHighlights).map { measurer.workoutRow(it.name, it.delta) }
+    val rowsTopGap = if (cells.isNotEmpty() && rows.isNotEmpty()) WORKOUT_GRID_GAP else 0f
     var rowPad = WORKOUT_ROW_PAD
     var rowGap = WORKOUT_ROW_GAP
     val rowHeights = rows.map { it.height }

@@ -543,7 +543,7 @@ internal object RelatorContextBuilder {
         val next = RelatorNextResolver.resolve(
             upcomingIndex = state.currentSetIdx,
             setsTotal = current?.sets?.size ?: 0,
-            setKg = currentSet?.weight?.takeIf { it > 0.0 } ?: snapshot.suggestedWeight,
+            setKg = snapshot.suggestedWeight ?: currentSet?.weight?.takeIf { it > 0.0 },
             setReps = currentSet?.targetReps,
             nextExerciseName = nextExercise?.let(::displayWorkoutExerciseName),
             nextExerciseKg = nextKg,
@@ -690,12 +690,12 @@ internal object RelatorContextBuilder {
             nextSetNumber = nextPlanned?.let { nextIdx + 1 },
             nextSetTotal = nextPlanned?.let { total },
             nextSetWeightKg = nextPlanned?.let { next ->
-                next.weight?.takeIf { it > 0.0 } ?: queries.getWeightSuggestion(
+                queries.getWeightSuggestion(
                     exercise,
                     nextIdx,
                     state.exerciseTags[exercise.id],
                     parsed.side,
-                )?.suggestedWeight
+                )?.suggestedWeight ?: next.weight?.takeIf { it > 0.0 }
             },
             nextSetReps = nextPlanned?.targetReps,
         )

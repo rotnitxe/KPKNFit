@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -795,11 +796,15 @@ internal fun WizardWeighInsBody(
     onSave: (SetupWeighIn) -> Unit,
     onDelete: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onEditorOpenChange: (Boolean) -> Unit = {},
 ) {
     val byDate = remember(rows) { rows.sortedByDescending { it.dateIso } }
     var adding by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<SetupWeighIn?>(null) }
     val target = editing
+    val editorOpen = adding || target != null
+    LaunchedEffect(editorOpen) { onEditorOpenChange(editorOpen) }
+    DisposableEffect(Unit) { onDispose { onEditorOpenChange(false) } }
 
     Column(modifier = modifier.fillMaxWidth().testTag(WEIGHINS_BODY_TAG)) {
         WizardWeighInTrend(rows = rows, unit = unit)
@@ -822,7 +827,6 @@ internal fun WizardWeighInsBody(
         }
         Spacer(Modifier.height(12.dp))
         // El editor aparece donde estaba «Añadir pesaje» (220 ms; con movimiento reducido, de golpe) y sale sin animar.
-        val editorOpen = adding || target != null
         val motionMs = if (wizardReducedMotion()) 0 else EDITOR_MOTION_MS
         AnimatedVisibility(
             visible = editorOpen,

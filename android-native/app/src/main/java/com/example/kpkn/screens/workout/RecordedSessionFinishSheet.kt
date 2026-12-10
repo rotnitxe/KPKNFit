@@ -1,6 +1,7 @@
 package com.example.kpkn.screens.workout
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
@@ -29,7 +30,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.kpkn.data.models.CalibrationDecisionRecord
 import com.example.kpkn.data.models.CompletedExercise
 import com.example.kpkn.data.models.SessionChecklistItem
@@ -43,6 +46,8 @@ import kotlin.math.max
  * tres acciones rápidas; Anotaciones es un panel que entra desde la derecha. El estado vive aquí; el dibujo, en [FinishSheetContent].
  * `calibrationDecisions` se sigue aceptando (la decisión se guarda igual) pero el lienzo aprobado no tiene sitio para su resumen.
  */
+internal enum class FinishSheetStage { REVIEW, SAVED }
+
 @Composable
 internal fun RecordedSessionFinishSheet(
     name: String,
@@ -58,7 +63,7 @@ internal fun RecordedSessionFinishSheet(
     onToggleTask: (String) -> Unit = {},
     onRemoveTask: (String) -> Unit = {},
     onSummaryReady: (WorkoutSessionSummary) -> Unit = {},
-    onShareAfterSave: (WorkoutStoryData, WorkoutStoryOptions) -> Unit = { _, _ -> },
+    @Suppress("UNUSED_PARAMETER") onShareAfterSave: (WorkoutStoryData, WorkoutStoryOptions) -> Unit = { _, _ -> },
     onCancelShareAfterSave: () -> Unit = {},
     onNotes: (String) -> Unit,
     onAlbum: () -> Unit,
@@ -75,18 +80,19 @@ internal fun RecordedSessionFinishSheet(
     errorMessage: String? = null,
     /** Open the existing story preview when this sheet was requested from the live header/menu. */
     openStoryOnStart: Boolean = false,
+    /** True once durable Room save succeeded; switches single KpknSheet into Stage SAVED. */
+    sessionSaved: Boolean = false,
+    onFinishDone: () -> Unit = onDismiss,
     /** Await the note draft write when the user leaves the notes panel or finish sheet. */
     onNotesCommitted: (String) -> Unit = onNotes,
     pendingSeriesNotice: PendingSeriesNotice? = null,
     onContinuePending: () -> Unit = {},
+    pendingProgramChangesCount: Int = 0,
+    onSavePendingProgramChanges: () -> Unit = {},
+    onDiscardPendingProgramChanges: () -> Unit = {},
 ) {
     var notes by rememberSaveable { mutableStateOf(initialNotes) }
     var effort by rememberSaveable { mutableStateOf<Double?>(null) }
-    var shareAfterSave by rememberSaveable { mutableStateOf(false) }
-    var showStory by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(openStoryOnStart) {
-        if (openStoryOnStart) showStory = true
-    }
     var panelOpen by rememberSaveable { mutableStateOf(false) }
     var panelKind by rememberSaveable { mutableStateOf(FinishPanelKind.NOTES) }
     var showEmptyDiscardConfirmation by rememberSaveable { mutableStateOf(false) }
@@ -124,15 +130,6 @@ internal fun RecordedSessionFinishSheet(
         tier = tier, big = config.fontScale > 1.15f, dense = model.record != null || model.cardio != null, hasError = shownError != null,
         roomy = config.screenHeightDp * 0.94f / config.fontScale.coerceAtLeast(0.5f) >= 840f,
     )
-    val context = LocalContext.current
-    // Miniatura de la historia (la propia imagen a baja resolución), en segundo plano.
-    val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, story, storyOptions, model.empty) {
-        value = null
-        if (model.empty) return@produceState
-        value = try {
-            renderWorkoutStory(context.applicationContext, story, storyOptions, width = 114, height = 203).asImageBitmap()
-        } catch (error: CancellationException) { throw error } catch (_: Exception) { null }
-    }
     val ridges = remember(completedExercises) { finishRidges(completedExercises) }
     val ridgeRecord = remember(completedExercises, model.record) {
         model.record?.let { r -> completedExercises.filter { it.cardioDetails == null }.indexOfFirst { it.exerciseId == r.exerciseId } } ?: -1
@@ -142,10 +139,11 @@ internal fun RecordedSessionFinishSheet(
     }
     val state = FinishSheetState(
         model = model, dims = dims, saving = saving, errorMessage = shownError, blockedMessage = blocked, notes = notes,
-        photoCount = presentation.photos.size, shareAfterSave = shareAfterSave, panelOpen = panelOpen, panelKind = panelKind, checklist = checklist,
-        effortSelected = effort, storyThumb = thumb, ridges = ridges, ridgeRecordIndex = ridgeRecord,
+        photoCount = presentation.photos.size, shareAfterSave = false, panelOpen = panelOpen, panelKind = panelKind, checklist = checklist,
+        effortSelected = effort, storyThumb = null, ridges = ridges, ridgeRecordIndex = ridgeRecord,
         storyTemplateSummary = "${storyOptions.template.label} · $activeStoryBg",
         pendingSeriesNotice = pendingSeriesNotice,
+        pendingProgramChangesCount = pendingProgramChangesCount,
     )
     var lastCommittedNotes by rememberSaveable { mutableStateOf(initialNotes) }
     fun commitNotesIfChanged() {
@@ -155,69 +153,164 @@ internal fun RecordedSessionFinishSheet(
         }
     }
     val actions = FinishSheetActions(
-        onShare = { enabled ->
-            shareAfterSave = enabled
-            if (!enabled) onCancelShareAfterSave()
-        },
-        onPrepareStory = { showStory = true },
+        onShare = {},
+        onPrepareStory = {},
         onOpenNotes = { panelKind = FinishPanelKind.NOTES; panelOpen = true },
         onOpenRate = { panelKind = FinishPanelKind.EFFORT; panelOpen = true },
+        onOpenTasks = { panelKind = FinishPanelKind.TASKS; panelOpen = true },
         onClosePanel = {
             if (panelKind == FinishPanelKind.NOTES) commitNotesIfChanged()
             panelOpen = false
-        }, onPhotos = onAlbum,
+        },
+        onPhotos = onAlbum,
         onSave = {
-            if (shareAfterSave) onShareAfterSave(story, storyOptions) else onCancelShareAfterSave()
+            onCancelShareAfterSave()
             onConfirm(notes, effort)
         },
         onBack = {
             if (!saving) {
-                commitNotesIfChanged()
-                onDismiss()
+                if (sessionSaved) {
+                    onFinishDone()
+                } else {
+                    commitNotesIfChanged()
+                    onDismiss()
+                }
             }
         },
         onDiscard = { if (!saving && model.empty) showEmptyDiscardConfirmation = true },
         onNotes = { notes = it; onNotes(it) }, onEffort = { effort = it },
         onAddTask = onAddTask, onToggleTask = onToggleTask, onRemoveTask = onRemoveTask, onContinuePending = onContinuePending,
+        onSavePendingProgramChanges = onSavePendingProgramChanges,
+        onDiscardPendingProgramChanges = onDiscardPendingProgramChanges,
     )
 
-    // La hoja del lienzo: 94 % del alto (a lo que mida el contenido si no hay series), fondo #1B1B1D, radio 28 y asa de 40 × 4 a 8 dp del borde.
-    if (showStory) {
+    // Entrada puntual desde el menú de cabecera en vivo: abre directo la historia sin alterar la sesión ni activar «Guardar sesión».
+    if (openStoryOnStart && !sessionSaved) {
         WorkoutStorySheet(
             data = story,
             hazeState = remember { HazeState() },
             options = storyOptions,
             onOptionsChange = { storyOptions = it },
-            shareAfterSave = shareAfterSave,
-            onShareAfterSaveChange = { shareAfterSave = it },
+            shareAfterSave = false,
+            onShareAfterSaveChange = {},
             onDismiss = {
-                if (openStoryOnStart) {
-                    commitNotesIfChanged()
-                    onDismiss()
-                } else {
-                    showStory = false
-                }
+                commitNotesIfChanged()
+                onDismiss()
             },
             embedded = false,
+            showShareAfterSaveToggle = false,
         )
-    } else {
-        KpknSheet(
-            onDismissRequest = {
-                if (!saving) {
+        return
+    }
+
+    val stage = if (sessionSaved) FinishSheetStage.SAVED else FinishSheetStage.REVIEW
+    // Una única ventana KpknSheet con dos fases secuenciales: REVIEW -> SAVED.
+    KpknSheet(
+        onDismissRequest = {
+            if (!saving) {
+                if (sessionSaved) {
+                    onFinishDone()
+                } else {
                     commitNotesIfChanged()
                     onDismiss()
                 }
-            },
-            dismissible = !saving,
-            showDragHandle = false,
-            maxHeightFraction = 0.94f,
-            stableHeightFraction = if (model.empty) null else 0.94f,
-            backdropScrim = Color(0xA8000000),
-            surfaceColor = Color(0xFF1B1B1D),
-        ) {
-            Box(Modifier.fillMaxWidth().then(if (model.empty) Modifier else Modifier.fillMaxHeight())) {
-                FinishSheetContent(state, actions, scrollState = finishScrollState)
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(width = 40.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF)))
+            }
+        },
+        dismissible = !saving,
+        showDragHandle = false,
+        maxHeightFraction = 0.94f,
+        stableHeightFraction = if (model.empty && !sessionSaved) null else 0.94f,
+        backdropScrim = Color(0xA8000000),
+        surfaceColor = Color(0xFF1B1B1D),
+    ) {
+        androidx.compose.animation.AnimatedContent(
+            targetState = stage,
+            label = "finish-sheet-stage",
+        ) { currentStage ->
+            when (currentStage) {
+                FinishSheetStage.REVIEW -> {
+                    Box(Modifier.fillMaxWidth().then(if (model.empty) Modifier else Modifier.fillMaxHeight())) {
+                        FinishSheetContent(state, actions, scrollState = finishScrollState)
+                        Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(width = 40.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF)))
+                    }
+                }
+                FinishSheetStage.SAVED -> {
+                    androidx.compose.foundation.layout.Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight()
+                            .padding(top = 12.dp, bottom = 14.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .size(width = 40.dp, height = 4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0x33FFFFFF)),
+                        )
+                        androidx.compose.foundation.layout.Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                "Sesión guardada ✓",
+                                style = androidx.compose.ui.text.TextStyle(
+                                    fontFamily = com.example.kpkn.screens.onboarding.design.WizardFonts.display,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                    fontSize = 21.sp,
+                                    letterSpacing = (-0.5).sp,
+                                ),
+                                color = Color(0xFF7FE3B0),
+                                modifier = Modifier.testTag("finish-saved-header"),
+                            )
+                            Text(
+                                name,
+                                style = com.example.kpkn.screens.workout.components.Lx.inter(12.5.sp),
+                                color = Color(0xFF9C9892),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            WorkoutStorySheet(
+                                data = story,
+                                hazeState = remember { HazeState() },
+                                options = storyOptions,
+                                onOptionsChange = { storyOptions = it },
+                                shareAfterSave = false,
+                                onShareAfterSaveChange = {},
+                                onDismiss = onFinishDone,
+                                embedded = true,
+                                showShareAfterSaveToggle = false,
+                                showHeader = false,
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp)
+                                .height(50.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFFF2EEE6))
+                                .clickable(
+                                    role = androidx.compose.ui.semantics.Role.Button,
+                                    onClick = onFinishDone,
+                                )
+                                .testTag("finish-done-home"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Listo · Ir al inicio",
+                                style = com.example.kpkn.screens.workout.components.Lx.inter(
+                                    15.sp,
+                                    androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                ),
+                                color = Color(0xFF111111),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

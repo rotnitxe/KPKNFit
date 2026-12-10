@@ -166,11 +166,15 @@ object WorkoutEditingRules {
         }
 
         val intensityNormalized = if (metricNormalized.purpose.isAmrap) {
+            val preservedScale = when {
+                metricNormalized.intensityMode == IntensityMode.RIR || metricNormalized.intensityMode == IntensityMode.RPE -> metricNormalized.intensityMode
+                metricNormalized.targetRIR != null -> IntensityMode.RIR
+                metricNormalized.targetRPE != null -> IntensityMode.RPE
+                metricNormalized.isFailure -> IntensityMode.FAILURE
+                else -> IntensityMode.AMRAP
+            }
             metricNormalized.copy(
-                intensityMode = IntensityMode.AMRAP,
-                targetRPE = null,
-                targetRIR = null,
-                isFailure = false,
+                intensityMode = preservedScale,
             )
         } else if (metricNormalized.isFailure || metricNormalized.intensityMode == IntensityMode.FAILURE) {
             metricNormalized.copy(

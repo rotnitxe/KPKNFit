@@ -13,7 +13,10 @@ import com.example.kpkn.data.models.WorkoutLog
 import com.example.kpkn.data.models.plannedRepAnchor
 import com.example.kpkn.domain.exercises.resolvedCanonicalExerciseId
 import com.example.kpkn.data.protocols.LoadBasis
+import com.example.kpkn.domain.training.Apre
 import com.example.kpkn.domain.training.TrainingMaxResolver
+import com.example.kpkn.domain.training.observedApreXrmBlock
+import com.example.kpkn.domain.training.resolveLiveApreBlock
 import com.example.kpkn.domain.performance.StrengthModel
 import kotlin.math.exp
 import kotlin.math.pow
@@ -295,6 +298,30 @@ fun missingPercentReferences(exercise: Exercise, resolved1RM: Double?): MissingP
     return MissingPercentReferences(oneRm = needsOneRm, trainingMax = needsTm)
 }
 
+private fun resolveApreBlockSetWeight(
+    exercise: Exercise,
+    set: ExerciseSet,
+    history: List<WorkoutLog>?,
+): Double? {
+    val apreBlock = resolveLiveApreBlock(exercise) ?: return null
+    val blockIdx = apreBlock.indices.indexOfFirst { idx -> exercise.sets.getOrNull(idx)?.id == set.id }
+    if (blockIdx < 0) return null
+    set.weight?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
+    observedApreXrmBlock(exercise)?.let {
+        val capturedXrm = exercise.loadReference?.capturedLoadKg?.takeIf { kg -> kg.isFinite() && kg > 0.0 }
+        if (capturedXrm != null) {
+            val fraction = when (blockIdx) {
+                0 -> Apre.SET1_FRACTION
+                1 -> Apre.SET2_FRACTION
+                else -> 1.0
+            }
+            return roundSuggestedLoad(capturedXrm * fraction)
+        }
+    }
+    val oneRm = generatedLoadReference(exercise, set, history) ?: return null
+    return Apre.block(oneRm, apreBlock.variant).getOrNull(blockIdx)?.loadKg
+}
+
 fun calculateSuggestedLoad(exercise: Exercise, set: ExerciseSet): Double? {
     val loadMode = set.loadModeV2 ?: LoadModeV2.LOAD
     if (loadMode == LoadModeV2.BODYWEIGHT) return 0.0
@@ -316,6 +343,8 @@ fun calculateSuggestedLoad(exercise: Exercise, set: ExerciseSet): Double? {
         }
         return if (suggested > 0.0) roundSuggestedLoad(suggested) else null
     }
+
+    resolveApreBlockSetWeight(exercise, set, history = null)?.let { return it }
 
     if (exercise.trainingMode == TrainingMode.RM && set.loadBasis == LoadBasis.PERCENT_TM) {
         return explicitTrainingMaxLoad(exercise, set)
@@ -393,6 +422,8 @@ fun calculateSuggestedLoad(
         }
         return if (suggested > 0.0) roundSuggestedLoad(suggested) else null
     }
+
+    resolveApreBlockSetWeight(exercise, set, history = history)?.let { return it }
 
     if (exercise.trainingMode == TrainingMode.RM && set.loadBasis == LoadBasis.PERCENT_TM) {
         return explicitTrainingMaxLoad(exercise, set)

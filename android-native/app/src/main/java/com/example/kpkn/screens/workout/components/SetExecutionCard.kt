@@ -47,6 +47,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -124,6 +125,74 @@ import java.util.Locale
 /** Full range of motion; the slider's starting point only for exercises that track ROM. */
 private const val DEFAULT_ROM_PERCENT = 100
 
+private fun resolveTechniqueFollowUpReps(
+    currentSet: ExerciseSet,
+    resolvedPlannedUnitMode: UnitModeV2,
+    activeGuidedPhase: GuidedTechniquePhase?,
+    activeRestReps: Int,
+    scheduledPlan: com.example.kpkn.domain.workout.ScheduledTechniquePlan?,
+    scheduledPhaseIndex: Int,
+): Int? {
+    if (resolvedPlannedUnitMode != UnitModeV2.REPS) return null
+    return when {
+        activeGuidedPhase is GuidedTechniquePhase.DropSet -> RestPausePlanDefaults.Reps
+        activeGuidedPhase is GuidedTechniquePhase.RestPauseCountdown ||
+            activeGuidedPhase is GuidedTechniquePhase.RestPauseReps -> activeRestReps
+        scheduledPlan != null && scheduledPhaseIndex > 0 -> scheduledPlan.followUpReps
+        currentSet.techniqueScope() == SetTechniqueScope.VOLUME_REPLACED &&
+            !currentSet.isInlineEditorScheduledTechnique() ->
+            currentSet.targetReps?.takeIf { it in 1..6 }
+                ?: com.example.kpkn.domain.workout.ScheduledTechniqueDefaults.FOLLOW_UP_REPS
+        else -> null
+    }
+}
+
+private fun resolveTechniqueCtaLabel(
+    currentSet: ExerciseSet,
+    sessionCompletedSet: CompletedSet?,
+    showAmrapResult: Boolean,
+    activeGuidedPhase: GuidedTechniquePhase?,
+    scheduledPlan: com.example.kpkn.domain.workout.ScheduledTechniquePlan?,
+    scheduledMainCapturePresent: Boolean,
+    scheduledPhaseIndex: Int,
+): String? {
+    if (showAmrapResult) return null
+    if (activeGuidedPhase != null) {
+        val base = when {
+            activeGuidedPhase is GuidedTechniquePhase.DropSet -> "Registrar drop-set"
+            currentSet.isMyoReps() -> "Registrar myo-rep"
+            else -> "Registrar rest-pause"
+        }
+        val (step, total) = when (activeGuidedPhase) {
+            is GuidedTechniquePhase.DropSet -> (activeGuidedPhase.index + 1) to activeGuidedPhase.total
+            is GuidedTechniquePhase.RestPauseCountdown -> (activeGuidedPhase.index + 1) to activeGuidedPhase.total
+            is GuidedTechniquePhase.RestPauseReps -> (activeGuidedPhase.index + 1) to activeGuidedPhase.total
+        }
+        return if (total > 1) "$base $step/$total" else base
+    }
+    if (scheduledPlan != null && scheduledMainCapturePresent && scheduledPhaseIndex > 0) {
+        val base = when {
+            scheduledPlan.kind == com.example.kpkn.domain.workout.ScheduledTechniqueKind.DROP_SET -> "Registrar drop-set"
+            currentSet.isMyoReps() -> "Registrar myo-rep"
+            else -> "Registrar rest-pause"
+        }
+        val total = (scheduledPlan.phaseCount - 1).coerceAtLeast(1)
+        val step = scheduledPhaseIndex.coerceIn(1, total)
+        return if (total > 1) "$base $step/$total" else base
+    }
+    if (currentSet.techniqueScope() == SetTechniqueScope.VOLUME_REPLACED &&
+        !currentSet.isInlineEditorScheduledTechnique() &&
+        sessionCompletedSet == null
+    ) {
+        return when {
+            currentSet.isDropSet || currentSet.plannedIntensityTechniques.any { it.type == TechniqueType.DROP_SET } -> "Registrar drop-set"
+            currentSet.isMyoReps() -> "Registrar myo-rep"
+            else -> "Registrar rest-pause"
+        }
+    }
+    return null
+}
+
 private data class DropSetEntry(
     val weight: Double,
     val reps: Int,
@@ -132,7 +201,7 @@ private data class DropSetEntry(
 @Composable
 private fun VolumeReplacedTechniqueBand(label: String) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -140,7 +209,7 @@ private fun VolumeReplacedTechniqueBand(label: String) {
             modifier = Modifier
                 .weight(1f)
                 .height(1.dp)
-                .background(Color(0xFFE53935).copy(alpha = 0.85f)),
+                .background(Color(0x2EF2EEE6)),
         )
         Text(
             text = label,
@@ -150,23 +219,20 @@ private fun VolumeReplacedTechniqueBand(label: String) {
                 letterSpacing = 0.8.sp,
             ),
             fontWeight = FontWeight.Bold,
-            color = Color(0xFFE53935),
+            color = Color(0xD9F2EEE6),
             maxLines = 1,
         )
         Box(
             modifier = Modifier
                 .weight(1f)
                 .height(1.dp)
-                .background(Color(0xFFE53935).copy(alpha = 0.85f)),
+                .background(Color(0x2EF2EEE6)),
         )
     }
 }
 
-private fun activeRepRange(set: ExerciseSet, side: String?): RepRange? = when (side) {
-    "left" -> set.leftTarget?.targetRepsRange ?: set.targetRepsRange ?: set.effectiveRepRange()
-    "right" -> set.rightTarget?.targetRepsRange ?: set.targetRepsRange ?: set.effectiveRepRange()
-    else -> set.targetRepsRange ?: set.effectiveRepRange()
-}
+private fun activeRepRange(set: ExerciseSet, side: String?): RepRange? =
+    set.effectiveRepRangeForSide(side)
 
 // ─── AMRAP Config Sheet ────────────────────────────────────────────────
 
@@ -888,6 +954,8 @@ internal fun SetInputCardV2(
     weightSuggestion: WeightSuggestion? = null,
     previousSessionFirstSetWeight: Double? = null,
     thisSessionPreviousWorkingWeight: Double? = null,
+    thisSessionPreviousSet: CompletedSet? = null,
+    thisSessionPreviousSetLabel: String? = null,
     sessionAccentColor: Color = MaterialTheme.colorScheme.primary,
     isJustLogged: Boolean = false,
     lastOutcomeV2: SetOutcomeV2? = null,
@@ -968,6 +1036,7 @@ internal fun SetInputCardV2(
      * segundo valor es «Guardar también en el programa» (sin él, vale solo para esta sesión).
      */
     onTrackRomChange: ((Boolean, Boolean) -> Unit)? = null,
+    onPlannedRomChange: ((PlannedRomTarget, Boolean) -> Unit)? = null,
     availableSubTags: List<com.example.kpkn.data.models.WorkoutSubTag> = emptyList(),
     activeSubTagIds: List<String> = emptyList(),
     onToggleSubTag: ((String) -> Unit)? = null,
@@ -975,6 +1044,11 @@ internal fun SetInputCardV2(
     preferredInputDockMode: com.example.kpkn.domain.workout.LiveInputDockMode =
         com.example.kpkn.domain.workout.LiveInputDockMode.LENS,
     onPreferredInputDockModeChange: (com.example.kpkn.domain.workout.LiveInputDockMode) -> Unit = {},
+    preferredIntensityMetric: com.example.kpkn.data.models.IntensityMetric = com.example.kpkn.data.models.IntensityMetric.RPE,
+    exerciseEffortOverride: IntensityMode? = null,
+    onEffortMetricOverrideChange: ((IntensityMode) -> Unit)? = null,
+    unilateralImbalance: com.example.kpkn.domain.workout.UnilateralImbalanceReport? = null,
+    onImbalanceSymbolClick: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val liveBootCount = liveClockBootCount(context)
@@ -1130,6 +1204,11 @@ internal fun SetInputCardV2(
         !currentSet.isInlineEditorScheduledTechnique()
     ) "3" else null
 
+    val preferredEffortFallback = com.example.kpkn.screens.workout.resolvePreferredEffortMode(
+        set = currentSet,
+        exerciseOverride = exerciseEffortOverride,
+        settingsMetric = preferredIntensityMetric,
+    )
     var weightText by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
         mutableStateOf(draftWeightText ?: completedWeightText ?: initialTechniqueWeight ?: "")
     }
@@ -1155,9 +1234,9 @@ internal fun SetInputCardV2(
     val initialRightValue = ""
     val leftValueGhost = sideTargetValueText(currentSet.leftTarget)
     val rightValueGhost = sideTargetValueText(currentSet.rightTarget)
-    var leftWeightText by remember(exercise.id, setIndex, sessionCompletedSet) { mutableStateOf(initialLeftWeight) }
-    var rightWeightText by remember(exercise.id, setIndex, sessionCompletedSet) { mutableStateOf(initialRightWeight) }
-    var leftValueText by remember(exercise.id, setIndex, sessionCompletedSet) {
+    var leftWeightText by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) { mutableStateOf(initialLeftWeight) }
+    var rightWeightText by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) { mutableStateOf(initialRightWeight) }
+    var leftValueText by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
         mutableStateOf(
             if (initialSelectedSide == "left") {
                 (draftValueText ?: initialTechniqueValue ?: defaultValue).ifBlank { if (initialValueGhost == "0") "0" else leftValueGhost }
@@ -1166,7 +1245,7 @@ internal fun SetInputCardV2(
             },
         )
     }
-    var rightValueText by remember(exercise.id, setIndex, sessionCompletedSet) {
+    var rightValueText by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
         mutableStateOf(
             if (initialSelectedSide == "right") {
                 (draftValueText ?: initialTechniqueValue ?: defaultValue).ifBlank { if (initialValueGhost == "0") "0" else rightValueGhost }
@@ -1174,6 +1253,64 @@ internal fun SetInputCardV2(
                 initialTechniqueValue ?: if (initialValueGhost == "0") "0" else rightValueGhost
             },
         )
+    }
+    val planSignature = remember(
+        currentSet.id,
+        currentSet.targetReps,
+        currentSet.targetRepsRange,
+        currentSet.targetDuration,
+        currentSet.plannedTargetV2,
+        currentSet.amrapMinimumReps,
+        currentSet.weight,
+        currentSet.leftTarget,
+        currentSet.rightTarget,
+        currentSet.intensityMode,
+        currentSet.targetRIR,
+        currentSet.targetRPE,
+        currentSet.isFailure,
+    ) {
+        listOf(
+            currentSet.id,
+            currentSet.targetReps,
+            currentSet.targetRepsRange,
+            currentSet.targetDuration,
+            currentSet.plannedTargetV2,
+            currentSet.amrapMinimumReps,
+            currentSet.weight,
+            currentSet.leftTarget,
+            currentSet.rightTarget,
+            currentSet.intensityMode,
+            currentSet.targetRIR,
+            currentSet.targetRPE,
+            currentSet.isFailure,
+        )
+    }
+    var seenPlanValue by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
+        mutableStateOf(initialTechniqueValue ?: defaultValue.ifBlank { initialValueGhost })
+    }
+    var seenPlanLeftValue by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
+        mutableStateOf(initialTechniqueValue ?: if (initialValueGhost == "0") "0" else leftValueGhost)
+    }
+    var seenPlanRightValue by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
+        mutableStateOf(initialTechniqueValue ?: if (initialValueGhost == "0") "0" else rightValueGhost)
+    }
+    LaunchedEffect(planSignature) {
+        if (sessionCompletedSet != null) return@LaunchedEffect
+        val newMainValue = initialTechniqueValue ?: defaultValue.ifBlank { initialValueGhost }
+        if (newMainValue != seenPlanValue && (valueText == seenPlanValue || valueText.isBlank())) {
+            valueText = newMainValue
+        }
+        seenPlanValue = newMainValue
+        val newLeftValue = initialTechniqueValue ?: if (initialValueGhost == "0") "0" else leftValueGhost
+        if (newLeftValue != seenPlanLeftValue && (leftValueText == seenPlanLeftValue || leftValueText.isBlank())) {
+            leftValueText = newLeftValue
+        }
+        seenPlanLeftValue = newLeftValue
+        val newRightValue = initialTechniqueValue ?: if (initialValueGhost == "0") "0" else rightValueGhost
+        if (newRightValue != seenPlanRightValue && (rightValueText == seenPlanRightValue || rightValueText.isBlank())) {
+            rightValueText = newRightValue
+        }
+        seenPlanRightValue = newRightValue
     }
     val activeSideTarget = when (lockedSide) {
         "left" -> currentSet.leftTarget
@@ -1216,6 +1353,7 @@ internal fun SetInputCardV2(
     // Un valor ya guardado en una serie registrada o en el borrador se conserva: editar nunca borra un dato registrado.
     val tracksRom = exercise.trackRom
     val effectivePlannedRom = currentSet.plannedRom ?: exercise.plannedRom
+    val defaultRomTarget = effectivePlannedRom ?: com.example.kpkn.domain.workout.RomTargetCatalog.defaultForMode(RomScaleMode.PERCENT)
     val defaultPlannedRomPercent = effectivePlannedRom?.let {
         com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(it).coerceIn(LiveRom.MIN, LiveRom.MAX)
     } ?: DEFAULT_ROM_PERCENT
@@ -1226,10 +1364,10 @@ internal fun SetInputCardV2(
             restoredDraft?.rom ?: sessionCompletedSet?.rom ?: (if (tracksRom) defaultPlannedRomPercent else null),
         )
     }
-    val pristineRecordedRomTarget = sessionCompletedSet?.recordedRomTarget ?: (if (tracksRom) effectivePlannedRom else null)
+    val pristineRecordedRomTarget = sessionCompletedSet?.recordedRomTarget ?: (if (tracksRom) defaultRomTarget else null)
     var recordedRomTarget by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
         mutableStateOf(
-            restoredDraft?.recordedRomTarget ?: sessionCompletedSet?.recordedRomTarget ?: (if (tracksRom) effectivePlannedRom else null),
+            restoredDraft?.recordedRomTarget ?: sessionCompletedSet?.recordedRomTarget ?: (if (tracksRom) defaultRomTarget else null),
         )
     }
     // Si el interruptor del editor (o la hoja de otra serie) cambia `trackRom` con la tarjeta a la vista, esta serie lo sigue: se enciende al
@@ -1239,11 +1377,28 @@ internal fun SetInputCardV2(
         if (tracksRom != seenTracksRom) {
             seenTracksRom = tracksRom
             romValue = if (tracksRom) romValue ?: defaultPlannedRomPercent else if (sessionCompletedSet?.rom != null) romValue else null
-            recordedRomTarget = if (tracksRom) recordedRomTarget ?: effectivePlannedRom else if (sessionCompletedSet?.recordedRomTarget != null) recordedRomTarget else null
+            recordedRomTarget = if (tracksRom) recordedRomTarget ?: defaultRomTarget else if (sessionCompletedSet?.recordedRomTarget != null) recordedRomTarget else null
         }
     }
     // «Guardar también en el programa» de la hoja: por defecto, el ROM vale solo para esta sesión.
     var saveRomToProgram by remember(exercise.id) { mutableStateOf(false) }
+    fun updateRomSliderValue(nextRaw: Int, typed: Boolean = false) {
+        val next = if (typed) LiveRom.fromTyped(nextRaw) else nextRaw.coerceIn(LiveRom.MIN, LiveRom.MAX)
+        romValue = next
+        val activeMode = (recordedRomTarget ?: defaultRomTarget).mode
+        if (activeMode == RomScaleMode.PERCENT) {
+            recordedRomTarget = PlannedRomTarget(mode = RomScaleMode.PERCENT, numericValue = next)
+        }
+    }
+    fun updateRecordedRomTarget(nextTarget: PlannedRomTarget) {
+        val previousMode = (recordedRomTarget ?: effectivePlannedRom)?.mode ?: RomScaleMode.PERCENT
+        recordedRomTarget = nextTarget
+        romValue = com.example.kpkn.domain.workout.RomTargetCatalog.toApproxPercent(nextTarget)
+            .coerceIn(LiveRom.MIN, LiveRom.MAX)
+        if (nextTarget.mode != previousMode) {
+            onPlannedRomChange?.invoke(nextTarget, saveRomToProgram)
+        }
+    }
     var selectedSide by remember(exercise.id, setIndex, lockedSide, activeTag) { mutableStateOf(initialSelectedSide) }
     val sideKey = if (supportsIndependentSides) lockedSide ?: selectedSide else "B"
     var quantityError by remember(exercise.id, setIndex, sideKey) { mutableStateOf<String?>(null) }
@@ -1381,6 +1536,8 @@ internal fun SetInputCardV2(
         currentSet.weight,
         currentSet.targetReps,
         currentSet.isFailure,
+        currentSet.techniqueScope(),
+        hasManualWeightOverride,
         sessionCompletedSet,
         volumeReplacedTechnique,
     ) {
@@ -1389,11 +1546,19 @@ internal fun SetInputCardV2(
         // A scheduled technique is a volume policy, not an implicit failure
         // report.  The effort stays unmarked until the athlete picks it (LV8):
         // not even a set planned as FAILURE starts in FALLO.
+        if (resolvedPlannedUnitMode == UnitModeV2.REPS && !currentSet.isInlineEditorScheduledTechnique()) {
+            updateActiveValueText(
+                (currentSet.targetReps
+                    ?: currentSet.plannedTargetV2?.toInt()
+                    ?: com.example.kpkn.domain.workout.ScheduledTechniqueDefaults.FOLLOW_UP_REPS
+                ).toString()
+            )
+        }
         val techniqueWeight = (
             currentSet.weight?.takeIf { it > 0.0 }
                 ?: suggestedWeightText?.toDoubleOrNull()?.takeIf { it > 0.0 }
         )?.toLiveNumberString()
-        if (techniqueWeight != null) {
+        if (techniqueWeight != null && !hasManualWeightOverride) {
             updateActiveWeightText(techniqueWeight, markManual = false)
         }
     }
@@ -1687,18 +1852,17 @@ internal fun SetInputCardV2(
         sessionCompletedSet?.actualIntensityMode == IntensityMode.RIR -> IntensityMode.RIR
         sessionCompletedSet?.actualIntensityMode == IntensityMode.RPE -> IntensityMode.RPE
         sessionCompletedSet?.actualIntensityMode == IntensityMode.FAILURE -> IntensityMode.FAILURE
+        sessionCompletedSet?.rpe != null -> IntensityMode.RPE
+        sessionCompletedSet?.rir != null -> IntensityMode.RIR
         liveMode == LiveSetCardMode.SOLO_RPE -> IntensityMode.RPE
-        currentSet.targetRIR != null || plannedIntensityMode == IntensityMode.RIR -> IntensityMode.RIR
-        plannedIntensityMode == IntensityMode.FAILURE -> IntensityMode.FAILURE
-        plannedIntensityMode == IntensityMode.RPE -> IntensityMode.RPE
-        // %RM prescribes the load, not the perceived effort.  Keep the
-        // effort selector empty until the athlete explicitly picks RPE, RIR
-        // or FALLO; never manufacture an RPE 8 value.
-        isRmLoadPrescription -> null
-        else -> plannedIntensityMode
+        isRmLoadPrescription -> exerciseEffortOverride?.takeIf { it == IntensityMode.RIR || it == IntensityMode.RPE }
+        else -> preferredEffortFallback
     }
     var reportedIntensityMode by remember(exercise.id, setIndex, lockedSide, activeTag, sessionCompletedSet) {
-        mutableStateOf(restoredDraft?.effortMode ?: resolveDefaultReportedIntensityMode())
+        mutableStateOf(
+            restoredDraft?.effortMode?.takeIf { it == IntensityMode.RIR || it == IntensityMode.RPE }
+                ?: resolveDefaultReportedIntensityMode(),
+        )
     }
     var timerState by remember(
         exercise.id, setIndex, sideKey, plannedTarget,
@@ -1802,16 +1966,21 @@ internal fun SetInputCardV2(
     val effortScale = remember(
         plannedIntensityMode,
         currentSet.targetRIR,
+        currentSet.targetRPE,
         isRmLoadPrescription,
         sessionCompletedSet,
         activePlannedRir,
         activePlannedRpe,
+        exerciseEffortOverride,
+        preferredIntensityMetric,
+        reportedIntensityMode,
     ) {
         buildEffortScale(
             plannedIntensityMode = plannedIntensityMode,
             reportedIntensityMode = resolveDefaultReportedIntensityMode(),
             targetRir = activePlannedRir,
             targetRpe = activePlannedRpe,
+            preferredFallback = preferredEffortFallback,
         )
     }
     // La marca elegida (nula = sin marcar). Una serie ya registrada, o un borrador con un valor o con el fallo, llegan marcados.
@@ -1836,6 +2005,8 @@ internal fun SetInputCardV2(
         currentSet.isFailure,
         plannedIntensityMode,
         isRmLoadPrescription,
+        exerciseEffortOverride,
+        preferredIntensityMetric,
     ) {
         if (sessionCompletedSet != null || effortIndex != null) return@LaunchedEffect
         val next = resolveDefaultReportedIntensityMode()
@@ -2050,7 +2221,8 @@ internal fun SetInputCardV2(
             allowDecimal = resolvedPlannedUnitMode != UnitModeV2.REPS,
             allowColon = isTimeMode,
             kind = cardQtyKind,
-            previousValue = ghostSet?.reps?.takeIf { it > 0 }?.toString(),
+            previousValue = ghostSet?.reps?.takeIf { it > 0 }?.toString()
+                ?: thisSessionPreviousSet?.reps?.takeIf { it > 0 }?.toString(),
         ),
     )
     fun applyCardKeyboardFields(values: List<String>) {
@@ -2169,11 +2341,11 @@ internal fun SetInputCardV2(
             romValue = romValue,
             onRomToggle = { on ->
                 romValue = if (on) (romValue ?: defaultPlannedRomPercent) else null
-                recordedRomTarget = if (on) (recordedRomTarget ?: effectivePlannedRom) else null
+                recordedRomTarget = if (on) (recordedRomTarget ?: defaultRomTarget) else null
                 // El ejercicio registra ROM igual que si el editor lo dijera: el resto de sus series nacen con el slider.
                 if (on != tracksRom) onTrackRomChange?.invoke(on, saveRomToProgram)
             },
-            onRom = { romValue = LiveRom.fromTyped(it) },
+            onRom = { updateRomSliderValue(it, typed = true) },
             saveToProgram = saveRomToProgram,
             onSaveToProgramChange = onTrackRomChange?.let { change ->
                 { toProgram: Boolean ->
@@ -2187,7 +2359,7 @@ internal fun SetInputCardV2(
             isTimeMode = isTimeMode,
             plannedRom = currentSet.plannedRom ?: exercise.plannedRom,
             recordedRomTarget = recordedRomTarget,
-            onRecordedRomTargetChange = { recordedRomTarget = it },
+            onRecordedRomTargetChange = { updateRecordedRomTarget(it) },
             availableSubTags = availableSubTags,
             activeSubTagIds = activeSubTagIds,
             onToggleSubTag = onToggleSubTag,
@@ -2206,6 +2378,9 @@ internal fun SetInputCardV2(
             .height(stableCardHeight)
             .testTag("set_execution_card"),
     ) {
+    val activeGuidedPhase = if (!showAmrapResult && !currentSet.isInlineEditorScheduledTechnique()) guidedPhase else null
+    val isTechniqueCanvasActive = activeGuidedPhase != null || currentSet.volumeReplacedLabel() != null
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -2234,17 +2409,24 @@ internal fun SetInputCardV2(
                             else -> 0.dp
                         },
                     ),
-                // Módulo KPKN (LR1a): radio 24 dp, relleno `module` y filete blanco al 7 %, sin sombra ni brillo.
-                // `.v2-card`: radio 25 (Refinamiento 02), como la tarjeta del descanso que comparte el paginador.
-                // pulido:lv-S06 (sombra de la tarjeta: `0 14px 34px #000c`)
+                // Módulo KPKN (LR1a): radio 24 dp, relleno `module` y filete blanco al 7 %, con lienzo sutil de técnica si aplica.
                 shape = RoundedCornerShape(25.dp),
-                color = Color(0xFF111111),
+                color = if (isTechniqueCanvasActive) Color(0xFF151518) else Color(0xFF111111),
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
-                border = BorderStroke(1.dp, KpknSurface.moduleBorder),
+                border = BorderStroke(1.dp, if (isTechniqueCanvasActive) Color(0x38F2EEE6) else KpknSurface.moduleBorder),
             ) {
             // La caja deja poner ENCIMA de la tarjeta lo que antes se insertaba y la alargaba (ley 1, LV8): ver los avisos de abajo.
             Box(modifier = Modifier.fillMaxWidth()) {
+            if (isTechniqueCanvasActive) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(Color(0x8CF2EEE6))
+                        .align(Alignment.TopCenter),
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2290,14 +2472,50 @@ internal fun SetInputCardV2(
                         color = Ref02CardMuted,
                     )
                     if (supportsIndependentSides) {
-                        // `.v2-side`: el lado con borde de 1 px y radio 7.
+                        val sideImbalance = unilateralImbalance?.takeIf {
+                            it.exerciseId == exercise.id && it.laggingSide.sideKey == selectedSide
+                        }
+                        // `.v2-side`: el lado con borde de 1 px y radio 7 (+ símbolo persistente en el lado desbalanceado).
                         Box(
-                            Modifier.clip(RoundedCornerShape(7.dp)).border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(7.dp))
-                                .clickable(enabled = !sideLocked, role = Role.Button) { selectSide(if (selectedSide == "left") "right" else "left") }
-                                .padding(horizontal = 7.dp, vertical = 5.dp).testTag("live-card-side"),
+                            Modifier.clip(RoundedCornerShape(7.dp))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (sideImbalance != null) Color(0x88F49A6E) else Color(0x22FFFFFF),
+                                    shape = RoundedCornerShape(7.dp),
+                                )
+                                .clickable(enabled = !sideLocked, role = Role.Button) {
+                                    selectSide(if (selectedSide == "left") "right" else "left")
+                                }
+                                .padding(horizontal = 7.dp, vertical = 5.dp)
+                                .testTag("live-card-side"),
                         ) {
-                            Text(if (selectedSide == "left") "Izquierda" else "Derecha",
-                                style = TextStyle(fontFamily = WizardFonts.body, fontSize = 10.sp), color = WizardColors.text)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    if (selectedSide == "left") "Izquierda" else "Derecha",
+                                    style = TextStyle(fontFamily = WizardFonts.body, fontSize = 10.sp),
+                                    color = WizardColors.text,
+                                )
+                                if (sideImbalance != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable(role = Role.Button, onClick = onImbalanceSymbolClick)
+                                            .semantics { contentDescription = sideImbalance.sideSymbolTooltip }
+                                            .testTag("unilateral-imbalance-side-badge"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = Color(0xFFF49A6E),
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     Box(
@@ -2398,12 +2616,9 @@ internal fun SetInputCardV2(
                     "right" -> currentSet.rightTarget
                     else -> null
                 }
-                val repsRange = selectedSideTarget?.targetRepsRange
-                    ?: currentSet.targetRepsRange
-                    ?: currentSet.effectiveRepRange()
+                val repsRange = currentSet.effectiveRepRangeForSide(selectedSide)
                 val rirTarget = selectedSideTarget?.targetRIR ?: currentSet.targetRIR
                 val repsInstruction = repsRange?.let { "${it.format()} reps" }
-                    ?: currentSet.targetReps?.let { "$it reps" }
                     ?: "las reps indicadas"
                 val rirInstruction = rirTarget?.let { " dejando $it en reserva" }.orEmpty()
                 Text(
@@ -2416,7 +2631,6 @@ internal fun SetInputCardV2(
                 )
             }
 
-            val activeGuidedPhase = if (!showAmrapResult && !currentSet.isInlineEditorScheduledTechnique()) guidedPhase else null
             if (activeGuidedPhase != null) {
                 val guidedTitle = when (activeGuidedPhase) {
                     is GuidedTechniquePhase.DropSet -> "Drop-set · tramo ${activeGuidedPhase.index + 1} de ${activeGuidedPhase.total}"
@@ -2432,68 +2646,81 @@ internal fun SetInputCardV2(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = cardInset, vertical = 4.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(sessionAccentColor.copy(alpha = 0.12f))
-                        .border(1.dp, sessionAccentColor.copy(alpha = 0.36f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .padding(horizontal = cardInset, vertical = 2.dp)
                         .testTag("guided-technique-inline-banner"),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFF2EEE6)),
+                        )
                         Text(
                             text = guidedTitle,
-                            style = KpknType.eyebrow.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                            color = sessionAccentColor,
+                            style = TextStyle(
+                                fontFamily = WizardFonts.body,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color(0xFFF2EEE6),
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Terminar técnica con lo realizado",
+                            text = "Omitir resto",
                             style = TextStyle(fontFamily = WizardFonts.body, fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                             color = WizardColors.textMuted,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable(role = Role.Button) { guidedSkipAction[0]?.invoke() }
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
                                 .testTag("guided-technique-finish"),
                             maxLines = 1,
                         )
                     }
                     Text(
                         text = principalLine,
-                        style = TextStyle(fontFamily = WizardFonts.body, fontSize = 10.5.sp),
+                        style = TextStyle(fontFamily = WizardFonts.body, fontSize = 10.sp),
                         color = WizardColors.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (activeGuidedPhase is GuidedTechniquePhase.RestPauseCountdown) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = "Pausa · ${activeGuidedPhase.secondsLeft} s",
-                                style = TextStyle(fontFamily = WizardFonts.display, fontSize = 13.sp, fontWeight = FontWeight.Bold),
-                                color = WizardColors.text,
+                                style = TextStyle(fontFamily = WizardFonts.display, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                color = Color(0xFFF2EEE6),
                             )
                             androidx.compose.material3.LinearProgressIndicator(
                                 progress = {
                                     (activeGuidedPhase.secondsLeft.toFloat() / activeRestPauseSeconds.coerceAtLeast(1).toFloat())
                                         .coerceIn(0f, 1f)
                                 },
-                                modifier = Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(999.dp)),
-                                color = sessionAccentColor,
+                                modifier = Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(999.dp)),
+                                color = Color(0xFFF2EEE6),
                                 trackColor = Color.White.copy(alpha = 0.12f),
                             )
                         }
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                            .height(1.dp)
+                            .background(Color.White.copy(alpha = 0.08f)),
+                    )
                 }
             }
 
@@ -2533,6 +2760,15 @@ internal fun SetInputCardV2(
             } else {
                 plannedWeightGhost
             }
+            val activeScheduledPlan = currentSet.takeIf { it.isInlineEditorScheduledTechnique() }?.scheduledTechniquePlan()
+            val activeTechniqueTargetReps = resolveTechniqueFollowUpReps(
+                currentSet = currentSet,
+                resolvedPlannedUnitMode = resolvedPlannedUnitMode,
+                activeGuidedPhase = activeGuidedPhase,
+                activeRestReps = activeRestReps,
+                scheduledPlan = activeScheduledPlan,
+                scheduledPhaseIndex = scheduledPhaseIndex,
+            )
             val activeHeroValueText = when (activeGuidedPhase) {
                 is GuidedTechniquePhase.DropSet -> guidedDropRepsText
                 is GuidedTechniquePhase.RestPauseCountdown,
@@ -2540,7 +2776,7 @@ internal fun SetInputCardV2(
                 -> guidedRestPauseRepsText
                 null -> reportValueText
             }
-            val activeHeroValueGhost = when (activeGuidedPhase) {
+            val activeHeroValueGhost = activeTechniqueTargetReps?.toString() ?: when (activeGuidedPhase) {
                 is GuidedTechniquePhase.DropSet -> RestPausePlanDefaults.Reps.toString()
                 is GuidedTechniquePhase.RestPauseCountdown,
                 is GuidedTechniquePhase.RestPauseReps,
@@ -2640,6 +2876,8 @@ internal fun SetInputCardV2(
                     liveMode = liveMode,
                     rmValues = rmValues,
                     ghostSet = ghostSet,
+                    thisSessionPreviousSet = thisSessionPreviousSet,
+                    thisSessionPreviousSetLabel = thisSessionPreviousSetLabel,
                     onOpenLoadModeMenu = { loadModeMenuExpanded = true },
                     onSwitchToLastre = { selectLiveLoadMode(LoadModeV2.LASTRE) },
                     rmSheetOpen = rmSheetOpen,
@@ -2674,6 +2912,8 @@ internal fun SetInputCardV2(
                     previousSessionLoadHint = thisSessionPreviousWorkingWeight,
                     preferredInputDockMode = preferredInputDockMode,
                     onPreferredInputDockModeChange = onPreferredInputDockModeChange,
+                    isDownwardAdjustment = resolvedWeightSuggestion?.isDownwardAdjustment == true,
+                    hasManualWeightOverride = hasManualWeightOverride,
                 )
             }
 
@@ -2693,15 +2933,15 @@ internal fun SetInputCardV2(
                         sideKey = sideKey,
                         supportsIndependentSides = supportsIndependentSides,
                         selectedSide = selectedSide,
-                        leftValueGhost = if (activeGuidedPhase != null) activeHeroValueGhost else leftValueGhost,
-                        rightValueGhost = if (activeGuidedPhase != null) activeHeroValueGhost else rightValueGhost,
+                        leftValueGhost = if (activeGuidedPhase != null || activeTechniqueTargetReps != null) activeHeroValueGhost else leftValueGhost,
+                        rightValueGhost = if (activeGuidedPhase != null || activeTechniqueTargetReps != null) activeHeroValueGhost else rightValueGhost,
                         plannedValueGhost = activeHeroValueGhost,
                         reportValueText = activeHeroValueText,
                         isFailedSet = isFailedSet,
                         isAmrap = isAmrap && activeGuidedPhase == null,
                         amrapMinimumReps = amrapMinimumReps,
-                        plannedRepRange = plannedRepRange,
-                        plannedTarget = plannedTarget,
+                        plannedRepRange = if (activeTechniqueTargetReps != null) null else plannedRepRange,
+                        plannedTarget = activeTechniqueTargetReps ?: plannedTarget,
                         currentSet = currentSet,
                         legacyModeLayout = legacyModeLayout,
                         resolvedPlannedUnitMode = resolvedPlannedUnitMode,
@@ -2771,6 +3011,15 @@ internal fun SetInputCardV2(
                                 intensityText = ""
                                 reachedFailure = false
                             },
+                            onSwitchScale = if (sessionCompletedSet == null) {
+                                { newScale ->
+                                    reportedIntensityMode = newScale
+                                    effortIndex = null
+                                    intensityText = ""
+                                    reachedFailure = false
+                                    onEffortMetricOverrideChange?.invoke(newScale)
+                                }
+                            } else null,
                         )
                     }
                     if (availableSubTags.isNotEmpty() || activeSubTagIds.isNotEmpty()) {
@@ -2826,7 +3075,7 @@ internal fun SetInputCardV2(
                         LegacyDetailRow(
                             partials = partialSets.sum().coerceAtLeast(0),
                             romValue = romValue,
-                            onRomChange = { romValue = it },
+                            onRomChange = { updateRomSliderValue(it) },
                             assistedReps = assistedRepsValue,
                             tightCard = tightCard,
                             quantityError = quantityError,
@@ -2838,7 +3087,7 @@ internal fun SetInputCardV2(
                             detailSheetHost = renderSetDetailSheetHost,
                             plannedRom = currentSet.plannedRom ?: exercise.plannedRom,
                             recordedRomTarget = recordedRomTarget,
-                            onRecordedRomTargetChange = { recordedRomTarget = it },
+                            onRecordedRomTargetChange = { updateRecordedRomTarget(it) },
                         )
                     }
                     modeResultContent?.invoke(liveMode)
@@ -2877,9 +3126,13 @@ internal fun SetInputCardV2(
                 defaultWeight
             }
             val activeInitialValue = if (supportsIndependentSides) {
-                if (selectedSide == "left") initialLeftValue else initialRightValue
+                if (selectedSide == "left") {
+                    initialTechniqueValue ?: if (initialValueGhost == "0") "0" else leftValueGhost
+                } else {
+                    initialTechniqueValue ?: if (initialValueGhost == "0") "0" else rightValueGhost
+                }
             } else {
-                defaultValue
+                initialTechniqueValue ?: defaultValue.ifBlank { initialValueGhost }
             }
             // LV8: la serie empieza sin esfuerzo marcado; solo una serie ya registrada trae el suyo.
             val initialIntensityForDraft = sessionCompletedSet?.let {
@@ -3049,14 +3302,18 @@ internal fun SetInputCardV2(
                     liveDropCountForDraft != (restoredDraft?.dropSetCount ?: plannedDropCountForDraft)
                 // Un parche persistido con el mismo id puede coincidir por completo con el estado
                 // restaurado. También publicamos ese borrador limpio para sustituir el anterior.
-                if (isDirty || restoredDraft != null || sessionCompletedSet != null) {
+                if (isDirty || restoredDraft != null || sessionCompletedSet != null || liveMode == LiveSetCardMode.SOLO_RPE) {
+                    val draftEffortScale = com.example.kpkn.screens.workout.sanitizeEffortMode(
+                        reportedIntensityMode,
+                        preferredEffortFallback,
+                    )
                     onDraftChange(
                         WorkoutSetDraft(
                             weightText = reportWeightText,
                             weightManuallyFixed = hasManualWeightOverride,
                             valueText = reportValueText,
                             intensityText = intensityText,
-                            effortMode = reportedIntensityMode,
+                            effortMode = draftEffortScale,
                             loadMode = loadMode,
                             selectedSide = if (supportsIndependentSides) selectedSide else null,
                             partialReps = partialRepsTotal.takeIf { it > 0 },
@@ -3084,12 +3341,23 @@ internal fun SetInputCardV2(
                 }
             }
 
+            val effectiveEffortScale = com.example.kpkn.screens.workout.sanitizeEffortMode(
+                reportedIntensityMode,
+                preferredEffortFallback,
+            )
+            val effectiveFailure = reachedFailure || (isAmrap && amrapReachFailure)
+            val effectiveRir = if (!effectiveFailure && effectiveEffortScale == IntensityMode.RIR) {
+                chosenEffortValue?.toInt() ?: amrapReserveReps
+            } else null
+            val effectiveIntensityValue = if (effectiveFailure) {
+                10.0
+            } else {
+                chosenEffortValue ?: amrapReserveReps?.toDouble()
+            }
             val advanced = SetAdvancedFeedback(
                 // El fallo en una escala RIR no es «RIR 10»: el fallo se guarda como fallo, sin reserva (LV8).
-                rir = if (isAmrap && !amrapReachFailure) amrapReserveReps
-                      else if (reportedIntensityMode == IntensityMode.RIR && !reachedFailure) chosenEffortValue?.toInt()
-                      else null,
-                reachedFailure = reachedFailure || (isAmrap && amrapReachFailure),
+                rir = effectiveRir,
+                reachedFailure = effectiveFailure,
                 isFailedSet = isFailedSet,
                 executionError = isExecutionError,
                 failureReason = if (isFailedSet) failedSetReason.ifBlank { "Serie marcada como fallida" } else null,
@@ -3106,18 +3374,8 @@ internal fun SetInputCardV2(
                     emptyList()
                 },
                 isWarmup = false,
-                actualIntensityMode = when {
-                    isAmrap && amrapReachFailure -> IntensityMode.FAILURE
-                    isAmrap -> IntensityMode.AMRAP
-                    reachedFailure -> IntensityMode.FAILURE
-                    else -> reportedIntensityMode
-                },
-                actualIntensityValue = when {
-                    isAmrap && amrapReachFailure -> 10.0
-                    isAmrap && !amrapReachFailure -> amrapReserveReps?.toDouble()
-                    reachedFailure -> 10.0
-                    else -> chosenEffortValue
-                },
+                actualIntensityMode = if (effectiveFailure) IntensityMode.FAILURE else effectiveEffortScale,
+                actualIntensityValue = effectiveIntensityValue,
                 amrapOverride = isAmrap.takeIf { it != plannedAmrap },
                 amrapMinimumReps = amrapMinimumReps,
                 amrapMinimumOverridden = true,
@@ -3379,9 +3637,27 @@ internal fun SetInputCardV2(
                 )
             }
 
+            val techniqueCtaLabel = resolveTechniqueCtaLabel(
+                currentSet = currentSet,
+                sessionCompletedSet = sessionCompletedSet,
+                showAmrapResult = showAmrapResult,
+                activeGuidedPhase = guidedPhase.takeIf { scheduledPlanForDraft == null },
+                scheduledPlan = scheduledPlanForDraft,
+                scheduledMainCapturePresent = scheduledMainCapture != null,
+                scheduledPhaseIndex = scheduledPhaseIndex,
+            )
+            val inActiveTechniqueFollowUp = (scheduledPlanForDraft != null && scheduledMainCapture != null) ||
+                (guidedPhase != null && scheduledPlanForDraft == null)
             SideEffect {
                 if (isActivePage) {
-                    recordFabHolder?.isUpdateMode = sessionCompletedSet != null && !showAmrapResult
+                    recordFabHolder?.isUpdateMode = sessionCompletedSet != null && !showAmrapResult && !inActiveTechniqueFollowUp
+                    if (techniqueCtaLabel != null) {
+                        recordFabHolder?.bindLabel(recordActionInstanceOwner, techniqueCtaLabel)
+                    } else {
+                        recordFabHolder?.clearLabel(recordActionInstanceOwner)
+                    }
+                } else {
+                    recordFabHolder?.clearLabel(recordActionInstanceOwner)
                 }
             }
 
@@ -3582,9 +3858,9 @@ internal fun SetInputCardV2(
                         val weight = if (loadMode == LoadModeV2.BODYWEIGHT) 0.0 else (reportedWeightText.replace(',', '.').toDoubleOrNull() ?: 0.0)
                         val typedValue = if (isFailedSet) 0.0 else (liveQuantityNumber(reportedValueText, resolvedPlannedUnitMode) ?: 0.0)
                         val intensity = when {
-                            isAmrap && amrapReachFailure -> 10.0
-                            isAmrap && !amrapReachFailure -> amrapReserveReps?.toDouble()
-                            reachedFailure -> 10.0
+                            reachedFailure || (isAmrap && amrapReachFailure) -> 10.0
+                            chosenEffortValue != null -> chosenEffortValue
+                            isAmrap -> amrapReserveReps?.toDouble()
                             // Solo la marca que la persona eligió: sin ella no se llega aquí, y la marca «—» (SOLO_RM) no lleva valor.
                             else -> chosenEffortValue
                         }
@@ -3597,12 +3873,8 @@ internal fun SetInputCardV2(
                         val scheduledPlan = scheduledPlanForAction
                         if (scheduledPlan != null && !isFailedSet) {
                             if (scheduledRestRemainingSeconds > 0) {
-                                android.widget.Toast.makeText(
-                                    context,
-                                    "Espera la pausa técnica antes de continuar.",
-                                    android.widget.Toast.LENGTH_SHORT,
-                                ).show()
-                                return@label
+                                scheduledRestRemainingSeconds = 0
+                                techniqueRestDeadline = null
                             }
                             val phase = scheduledPhaseIndex
                             val capture = scheduledMainCapture
@@ -3665,6 +3937,8 @@ internal fun SetInputCardV2(
                                         updateActiveWeightText(nextLoad.toLiveNumberString(), markManual = false)
                                     }
                                     updateActiveValueText(scheduledPlan.followUpReps.toString())
+                                    repsWheelCenterIndex.intValue = scheduledPlan.followUpReps
+                                    repsInputGeneration++
                                     scheduledRestRemainingSeconds = if (
                                         scheduledPlan.kind == com.example.kpkn.domain.workout.ScheduledTechniqueKind.REST_PAUSE
                                     ) {
@@ -3722,6 +3996,8 @@ internal fun SetInputCardV2(
                                         updateActiveWeightText(nextLoad.toLiveNumberString(), markManual = false)
                                     }
                                     updateActiveValueText(scheduledPlan.followUpReps.toString())
+                                    repsWheelCenterIndex.intValue = scheduledPlan.followUpReps
+                                    repsInputGeneration++
                                     scheduledRestRemainingSeconds = if (
                                         scheduledPlan.kind == com.example.kpkn.domain.workout.ScheduledTechniqueKind.REST_PAUSE
                                     ) scheduledPlan.pauseSeconds else 0
@@ -3784,8 +4060,11 @@ internal fun SetInputCardV2(
                     recordActionHolder.clearIfOwner(recordActionInstanceOwner)
                 }
             }
-            DisposableEffect(recordActionHolder, recordActionInstanceOwner) {
-                onDispose { recordActionHolder.clearIfOwner(recordActionInstanceOwner) }
+            DisposableEffect(recordActionHolder, recordFabHolder, recordActionInstanceOwner) {
+                onDispose {
+                    recordActionHolder.clearIfOwner(recordActionInstanceOwner)
+                    recordFabHolder?.clearLabel(recordActionInstanceOwner)
+                }
             }
             }
             SetInputCardGuidedOverlays(
@@ -3797,7 +4076,6 @@ internal fun SetInputCardV2(
                 reducedMotion = reducedMotion,
                 amrapResultPanel = amrapResultPanel,
                 onEditAmrapResult = { editingAmrapResult = true },
-                showScheduledFinish = scheduledMainCapture != null && !isRecordSubmissionPending && !showAmrapResult,
                 onSkipGuided = { guidedSkipAction[0]?.invoke() },
                 guidedPhaseNow = guidedPhase,
                 isInlineEditorScheduledTechnique = currentSet.isInlineEditorScheduledTechnique(),
@@ -3937,7 +4215,6 @@ private fun BoxScope.SetInputCardGuidedOverlays(
     reducedMotion: Boolean,
     amrapResultPanel: (@Composable (onEdit: () -> Unit) -> Unit)?,
     onEditAmrapResult: () -> Unit,
-    showScheduledFinish: Boolean,
     onSkipGuided: () -> Unit,
     guidedPhaseNow: GuidedTechniquePhase?,
     isInlineEditorScheduledTechnique: Boolean,
@@ -3978,16 +4255,6 @@ private fun BoxScope.SetInputCardGuidedOverlays(
     ) {
         Box(Modifier.matchParentSize()) {
             amrapResultPanel?.invoke(onEditAmrapResult)
-        }
-    }
-    AnimatedVisibility(
-        visible = showScheduledFinish,
-        modifier = Modifier.align(Alignment.BottomCenter),
-        enter = liveFadeIn(reducedMotion),
-        exit = liveFadeOut(reducedMotion),
-    ) {
-        androidx.compose.material3.TextButton(onClick = onSkipGuided) {
-            Text("Terminar técnica con lo realizado")
         }
     }
 }
@@ -4236,6 +4503,8 @@ private fun LegacyLoadHero(
     liveMode: LiveSetCardMode,
     rmValues: LiveRmValues,
     ghostSet: CompletedSet?,
+    thisSessionPreviousSet: CompletedSet? = null,
+    thisSessionPreviousSetLabel: String? = null,
     onOpenLoadModeMenu: () -> Unit,
     onSwitchToLastre: () -> Unit = onOpenLoadModeMenu,
     rmSheetOpen: Boolean,
@@ -4255,6 +4524,8 @@ private fun LegacyLoadHero(
     preferredInputDockMode: com.example.kpkn.domain.workout.LiveInputDockMode =
         com.example.kpkn.domain.workout.LiveInputDockMode.LENS,
     onPreferredInputDockModeChange: (com.example.kpkn.domain.workout.LiveInputDockMode) -> Unit = {},
+    isDownwardAdjustment: Boolean = false,
+    hasManualWeightOverride: Boolean = false,
 ) {
     // `.v2-load` del prototipo 02: «CARGA» (o «LASTRE» / «AYUDA EXTERNA») con el modo a la derecha, la cifra en Syne con «kg» pegado y
     // −/+ en cuadros de 36, y debajo la referencia con el icono de historial. Filete inferior al 6 %.
@@ -4294,6 +4565,8 @@ private fun LegacyLoadHero(
             fontFeatureSettings = "'lnum' 1, 'tnum' 1",
         )
         val increment = resolvedLoadStepKg
+        val showingUneditedDownwardSuggestion = isDownwardAdjustment && reportWeightText.isBlank() && !hasManualWeightOverride
+        val downwardTint = Color(0xFFE5B469)
         if (loadMode == LoadModeV2.BODYWEIGHT) {
             Row(
                 modifier = Modifier
@@ -4322,7 +4595,16 @@ private fun LegacyLoadHero(
         } else Row(
             modifier = Modifier.fillMaxWidth().height(if (tightCard) 48.dp else 56.dp).testTag("live-card-load-hero")
                 // Modo Voz (v-record): destino del vuelo de la carga dictada; brilla al recibirla.
-                .voiceFlightTarget(voiceFieldTargetKey(exercise.id, setIndex, VoiceFlightField.LOAD)),
+                .voiceFlightTarget(voiceFieldTargetKey(exercise.id, setIndex, VoiceFlightField.LOAD))
+                .then(
+                    if (showingUneditedDownwardSuggestion) {
+                        Modifier.semantics {
+                            stateDescription = "Carga ajustada a la baja para cumplir repeticiones e intensidad"
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -4333,33 +4615,20 @@ private fun LegacyLoadHero(
                     enabled = true,
                     description = "Editar carga en kg",
                     onOpen = { onNumericKeyboardTargetChange("weight") },
-                    modifier = Modifier.width(IntrinsicSize.Max),
+                    modifier = Modifier.defaultMinSize(minWidth = 44.dp),
                     onSetText = onWeightKeyboardApplied,
                 ) {
-                    BasicTextField(
-                        value = reportWeightText,
-                        onValueChange = {},
-                        readOnly = true,
-                        modifier = Modifier.width(IntrinsicSize.Max),
-                        singleLine = true,
-                        textStyle = heroStyle.copy(
-                            color = WizardColors.text,
+                    Text(
+                        text = reportWeightText.ifBlank { plannedWeightGhost ?: "—" },
+                        maxLines = 1,
+                        softWrap = false,
+                        style = heroStyle.copy(
                             platformStyle = PlatformTextStyle(includeFontPadding = false),
                         ),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        decorationBox = { innerTextField ->
-                            Box {
-                                if (reportWeightText.isBlank()) {
-                                    Text(
-                                        plannedWeightGhost ?: "—",
-                                        style = heroStyle.copy(
-                                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                        ),
-                                        color = if (plannedWeightGhost != null) WizardColors.text else Ref02CardFaint,
-                                    )
-                                }
-                                innerTextField()
-                            }
+                        color = when {
+                            showingUneditedDownwardSuggestion -> downwardTint
+                            reportWeightText.isNotBlank() || plannedWeightGhost != null -> WizardColors.text
+                            else -> Ref02CardFaint
                         },
                     )
                 }
@@ -4373,7 +4642,7 @@ private fun LegacyLoadHero(
                         fontFeatureSettings = "'lnum' 1, 'tnum' 1",
                         platformStyle = PlatformTextStyle(includeFontPadding = false),
                     ),
-                    color = Ref02CardFaint,
+                    color = if (showingUneditedDownwardSuggestion) downwardTint else Ref02CardFaint,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -4430,23 +4699,26 @@ private fun LegacyLoadHero(
             val bodyLoad = loadMode == LoadModeV2.BODYWEIGHT || loadMode == LoadModeV2.LASTRE || loadMode == LoadModeV2.ASSISTED
             val missingBodyWeight = bodyLoad && bodyWeightText.isBlank()
             val isRm = liveMode == LiveSetCardMode.RM
+            val baseReferenceText = when {
+                isRm -> "${rmValues.percent.toLiveNumberString()}% · RM ${rmValues.loadReference?.toLiveNumberString() ?: "—"} kg"
+                missingBodyWeight -> "${liveLoadModeLabel(loadMode)} · añade tu peso corporal"
+                bodyLoad -> "${liveLoadModeLabel(loadMode)} · corporal $bodyWeightText kg"
+                else -> ghostSet?.let { previous ->
+                    formatPreviousSetReference("Anterior", previous)
+                } ?: thisSessionPreviousSet?.let { previous ->
+                    formatPreviousSetReference(thisSessionPreviousSetLabel ?: "Esta sesión", previous)
+                } ?: "Sin historial anterior"
+            } + (if (!bodyLoad && exercise.loadEstimate != null) " · ${VariantLoadEstimates.PRESCRIPTION_LABEL}" else "")
+            val referenceAnnotated = buildAnnotatedString {
+                append(baseReferenceText)
+                if (showingUneditedDownwardSuggestion && !bodyLoad && !isRm && !missingBodyWeight) {
+                    withStyle(SpanStyle(color = downwardTint.copy(alpha = 0.85f))) {
+                        append(" · ajustada")
+                    }
+                }
+            }
             Text(
-                when {
-                    isRm -> "${rmValues.percent.toLiveNumberString()}% · RM ${rmValues.loadReference?.toLiveNumberString() ?: "—"} kg"
-                    missingBodyWeight -> "${liveLoadModeLabel(loadMode)} · añade tu peso corporal"
-                    bodyLoad -> "${liveLoadModeLabel(loadMode)} · corporal $bodyWeightText kg"
-                    else -> ghostSet?.let { previous ->
-                        buildString {
-                            append("Anterior · ")
-                            append(previous.weight.toLiveNumberString())
-                            append(" × ")
-                            append(previous.reps)
-                            previous.rir?.let { append(" · RIR $it") }
-                            // Pulido v1 (15): el ROM de la serie anterior («Anterior · 120 × 5 · ROM 100 %»).
-                            previous.rom?.let { append(" · ").append(liveSetRomLabel(it)) }
-                        }
-                    } ?: "Sin historial anterior"
-                } + (if (!bodyLoad && exercise.loadEstimate != null) " · ${VariantLoadEstimates.PRESCRIPTION_LABEL}" else ""),
+                text = referenceAnnotated,
                 modifier = Modifier.weight(1f)
                     .then(if (missingBodyWeight) Modifier.clickable(role = Role.Button, onClick = onOpenLoadModeMenu) else Modifier)
                     .then(exercise.loadEstimate?.takeIf { !bodyLoad }?.let { estimate ->
@@ -4970,6 +5242,7 @@ private fun EffortBlock(
     hapticFeedbackEnabled: Boolean,
     animate: Boolean,
     onClear: () -> Unit,
+    onSwitchScale: ((IntensityMode) -> Unit)? = null,
 ) {
     // Pulido v1 (13): un solo esfuerzo, el del lienzo (`.lv-effb`); el viejo deslizador de fuego ya no se pinta.
     LiveEffortRange(
@@ -4982,6 +5255,7 @@ private fun EffortBlock(
         // Un fotograma fijado (hojas de render y pruebas) o la tarjeta fuera de pantalla: el calor no corre.
         animate = animate,
         onClear = onClear,
+        onSwitchScale = onSwitchScale,
     )
 }
 
@@ -5039,24 +5313,15 @@ private fun Ref02QuantityInput(
                 enabled = enabled,
                 description = "Cantidad registrada",
                 onOpen = { keyboardOpen = true },
-                modifier = Modifier.width(IntrinsicSize.Max).widthIn(max = 130.dp),
+                modifier = Modifier.defaultMinSize(minWidth = 44.dp).widthIn(max = 130.dp),
                 onSetText = onValueChange,
             ) {
-                BasicTextField(
-                    value = value,
-                    onValueChange = {},
-                    enabled = enabled,
-                    readOnly = true,
-                    singleLine = true,
-                    textStyle = style.copy(color = WizardColors.text),
-                    keyboardOptions = KeyboardOptions(keyboardType = if (decimal || allowColon) KeyboardType.Text else KeyboardType.Number),
-                    modifier = Modifier.width(IntrinsicSize.Max),
-                    decorationBox = { inner ->
-                        Box {
-                            if (value.isBlank()) Text(placeholder ?: "—", style = style, color = if (placeholder != null) WizardColors.text else Ref02CardFaint)
-                            inner()
-                        }
-                    },
+                Text(
+                    text = value.ifBlank { placeholder ?: "—" },
+                    maxLines = 1,
+                    softWrap = false,
+                    style = style.copy(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    color = if (value.isNotBlank() || placeholder != null) WizardColors.text else Ref02CardFaint,
                 )
             }
             Text(

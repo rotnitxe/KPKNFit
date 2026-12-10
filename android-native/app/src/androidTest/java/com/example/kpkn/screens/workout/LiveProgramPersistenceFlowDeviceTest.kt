@@ -295,13 +295,20 @@ class LiveProgramPersistenceFlowDeviceTest {
         val primaryExercise = exerciseForRecipeSlot(requireNotNull(vm.uiState.value.session), primaryExerciseSlot)
         compose.runOnUiThread { vm.showSeriesTypeSheet(primaryExercise.id, fromIdx = 0, toIdx = 0) }
         waitForTag("series-options-sheet", 15_000)
-        compose.onNodeWithText("Configurar serie", useUnmergedTree = true).assertIsDisplayed().performClick()
-        waitForTag("live-set-config-max", 15_000)
-        val maxField = compose.onNodeWithTag("live-set-config-max", useUnmergedTree = true)
-        maxField.assertIsDisplayed()
-        maxField.performTextReplacement("10")
-        maxField.assertTextContains("10")
-        compose.onNodeWithTag("live-set-config-save", useUnmergedTree = true)
+        compose.onNodeWithText("Editar series", useUnmergedTree = true).assertIsDisplayed().performClick()
+        waitForTag(LIVE_EDIT_CONFIRM_TAG, 15_000)
+        compose.onNodeWithText("Rango", useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
+        repeat(2) {
+            compose.onNodeWithContentDescription("Más repeticiones mínimas", useUnmergedTree = true)
+                .performScrollTo()
+                .performClick()
+        }
+        repeat(2) {
+            compose.onNodeWithContentDescription("Más repeticiones máximas", useUnmergedTree = true)
+                .performScrollTo()
+                .performClick()
+        }
+        compose.onNodeWithTag(LIVE_EDIT_CONFIRM_TAG, useUnmergedTree = true)
             .assertIsDisplayed()
             .performClick()
         try {
@@ -311,15 +318,11 @@ class LiveProgramPersistenceFlowDeviceTest {
             }
         } catch (failure: Throwable) {
             val edited = exerciseForRecipeSlot(requireNotNull(vm.uiState.value.session), primaryExerciseSlot).sets.first()
-            val visibleValidationError = runCatching {
-                compose.onAllNodesWithText("Revisa objetivos, intensidad y descanso.", useUnmergedTree = true)
-                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
-            }.getOrDefault(false)
             throw AssertionError(
-                "Configurar serie no generó alcance: reps=${edited.targetReps}, range=${edited.targetRepsRange}, " +
+                "Editar series no generó alcance: reps=${edited.targetReps}, range=${edited.targetRepsRange}, " +
                     "RIR=${edited.targetRIR}, recordingKey=${vm.uiState.value.recordingSetKey}, " +
                     "pending=${vm.uiState.value.pendingStructuralPersistence}, toast=${vm.uiState.value.workoutToastNotice}, " +
-                    "sheetVisible=${hasTag("live-set-config-sheet")}, validationError=$visibleValidationError",
+                    "sheetVisible=${hasTag(LIVE_EDIT_CONFIRM_TAG)}",
                 failure,
             )
         }

@@ -45,8 +45,10 @@ import com.example.kpkn.data.models.MobilityConfig
 import com.example.kpkn.data.models.MobilitySeries
 import com.example.kpkn.data.models.SessionPart
 import com.example.kpkn.screens.onboarding.design.WizardColors
+import com.example.kpkn.screens.sessioneditor.SessionEditorDragTarget
 import com.example.kpkn.screens.sessioneditor.design.EdSwipeDeleteRow
 import com.example.kpkn.screens.sessioneditor.isEditorUncategorized
+import com.example.kpkn.screens.sessioneditor.registerSessionEditorGrip
 import com.example.kpkn.ui.components.KpknAlertDialog
 import com.example.kpkn.ui.components.KpknAlertDismissButton
 import com.example.kpkn.ui.components.icons.KpknLineIcons
@@ -85,6 +87,8 @@ internal fun GroupEditorCard(
     onRemovePartMobility: (String) -> Unit = {},
     onMovePartMobility: (String, Int) -> Unit = { _, _ -> },
     onUpdatePartMobilityConfig: (MobilityConfig) -> Unit = {},
+    gripRegistrationKey: String? = null,
+    gripTarget: SessionEditorDragTarget.Part? = null,
 ) {
     var showDeleteConfirm by remember(part.id) { mutableStateOf(false) }
     var showDeleteModeConfirm by remember(part.id) { mutableStateOf(false) }
@@ -150,9 +154,13 @@ internal fun GroupEditorCard(
             ) {
                 // El asa va fuera del deslizamiento, para que borrar no cancele la pulsación larga.
                 var handleWindowOrigin by remember(part.id) { mutableStateOf(Offset.Zero) }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
+                val gripModifier = if (gripTarget != null && gripRegistrationKey != null) {
+                    Modifier.registerSessionEditorGrip(
+                        key = gripRegistrationKey,
+                        target = gripTarget,
+                    )
+                } else {
+                    Modifier
                         .onGloballyPositioned { coords ->
                             val b = coords.boundsInWindow()
                             handleWindowOrigin = Offset(b.left, b.top)
@@ -176,7 +184,12 @@ internal fun GroupEditorCard(
                                     latestOnDrag.value(dragAmount.y)
                                 },
                             )
-                        },
+                        }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .then(gripModifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

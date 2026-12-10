@@ -166,8 +166,8 @@ object WizardSpacing {
     val peekHeight = 150.dp
     /** Diámetro del botón de confirmar. */
     val dockButton = 64.dp
-    /** Alto de las píldoras de cristal de la cabecera. */
-    val headerPill = 46.dp
+    /** Alto de las píldoras de cristal de la cabecera (objetivo táctil >= 48 dp). */
+    val headerPill = 48.dp
 }
 
 /**

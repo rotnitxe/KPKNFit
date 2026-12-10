@@ -1,21 +1,27 @@
 package com.example.kpkn.screens.workout
 
 import android.app.Application
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseSet
+import com.example.kpkn.data.models.IntensityMode
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.data.models.TrainingMode
 import com.example.kpkn.ui.components.KpknOverlayHostContent
@@ -29,8 +35,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w400dp-h1600dp-xxhdpi", application = Application::class)
 class WorkoutEditSeriesAuditTest {
     @get:Rule val rule = createComposeRule()
@@ -51,12 +59,14 @@ class WorkoutEditSeriesAuditTest {
         restoration.setContent {
             val state = rememberWorkoutStructureSheetsState().also { sheetState = it }
             CompositionLocalProvider(LocalKpknOverlayHost provides overlays) {
-                WorkoutEditSeriesSheet(
-                    state, session, Color.Cyan, remember { HazeState() },
-                    onSaveDefinition = { _, draft -> saved = draft },
-                    onSaveDefinitionWithResult = onSaveWithResult,
-                )
-                KpknOverlayHostContent(overlays)
+                Box(Modifier.fillMaxSize()) {
+                    WorkoutEditSeriesSheet(
+                        state, session, Color.Cyan, remember { HazeState() },
+                        onSaveDefinition = { _, draft -> saved = draft },
+                        onSaveDefinitionWithResult = onSaveWithResult,
+                    )
+                    KpknOverlayHostContent(overlays)
+                }
             }
         }
         rule.runOnIdle { sheetState.editSheetExerciseId = "exercise" }
@@ -135,5 +145,29 @@ class WorkoutEditSeriesAuditTest {
         confirm()
         assertEquals(2, saved!!.sets.size)
         assertEquals(400.0, saved!!.sets.last().plannedTargetV2!!, 0.0)
+    }
+
+    @Test fun intensityDropdownAllowsSwitchingToRirAndFailureAboveSheet() {
+        session = session.copy(exercises = listOf(session.exercises.single().copy(
+            sets = listOf(ExerciseSet(id = "set", targetReps = 8, intensityMode = IntensityMode.RPE, targetRPE = 8.0)),
+        )))
+        mount()
+        rule.mainClock.advanceTimeBy(1_000)
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Unidad de intensidad: RPE").performClick()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(300)
+        rule.waitForIdle()
+        rule.onNodeWithText("RIR").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Unidad de intensidad: RIR").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(300)
+        rule.waitForIdle()
+        rule.onNodeWithText("Fallo").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        confirm()
+        assertEquals(IntensityMode.FAILURE, saved!!.sets.single().intensityMode)
+        assertTrue(saved!!.sets.single().isFailure)
     }
 }

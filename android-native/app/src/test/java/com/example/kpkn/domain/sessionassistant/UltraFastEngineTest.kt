@@ -470,4 +470,29 @@ class UltraFastEngineTest {
         assertEquals(ex.sets.take(3).map { it.id }, transformed.sets.map { it.id })
         assertTrue(transformed.sets.none { it.isDropSet || it.isRestPause })
     }
+
+    @Test
+    fun markedRestPauseClearsTargetRepRangeAndSetsThreeFollowUpReps() {
+        val base = ExerciseSet(
+            id = "s0",
+            targetReps = 10,
+            targetRepsRange = RepRange(8, 10),
+            weight = 25.0,
+            leftTarget = UnilateralTarget(weight = 25.0, targetReps = 10, targetRepsRange = RepRange(8, 10)),
+            rightTarget = UnilateralTarget(weight = 25.0, targetReps = 10, targetRepsRange = RepRange(8, 10)),
+        )
+        val result = applyMarkedSeriesTechnique(
+            sets = listOf(base, base.copy(id = "s1"), base.copy(id = "s2")),
+            selectedIndices = setOf(1),
+            technique = SeriesTechnique.REST_PAUSE,
+        )
+        val followUp = result[1]
+        assertTrue(followUp.isRestPause)
+        assertEquals(3, followUp.targetReps)
+        assertNull(followUp.targetRepsRange)
+        assertEquals(3, followUp.leftTarget?.targetReps)
+        assertNull(followUp.leftTarget?.targetRepsRange)
+        assertEquals(3, followUp.rightTarget?.targetReps)
+        assertNull(followUp.rightTarget?.targetRepsRange)
+    }
 }

@@ -26,14 +26,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -239,9 +244,13 @@ fun LoggerFoodSheet(
             var typed by remember(state.name, unitIndex, typing) {
                 mutableStateOf(loggerFormatValue(value, unit).replace("½", ",5").let { if (it.startsWith(",")) "0$it" else it })
             }
+            val latestOnGramsChange by rememberUpdatedState(onGramsChange)
+            val latestGramsPerUnit by rememberUpdatedState(unit.gramsPerUnit)
             val commitTyped = {
-                loggerParseAmount(typed)?.let { amount -> onGramsChange(amount * unit.gramsPerUnit) }
-                typing = false
+                if (typing) {
+                    loggerParseAmount(typed)?.let { amount -> latestOnGramsChange(amount * latestGramsPerUnit) }
+                    typing = false
+                }
             }
             LoggerAmountStepper(
                 value = loggerFormatValue(value, unit),
@@ -252,6 +261,10 @@ fun LoggerFoodSheet(
                 onValueClick = { typing = true },
                 editor = if (typing) {
                     {
+                        val quantityFocusRequester = remember { FocusRequester() }
+                        var quantityHadFocus by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) { quantityFocusRequester.requestFocus() }
+                        DisposableEffect(Unit) { onDispose { commitTyped() } }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             BasicTextField(
                                 value = typed,
@@ -261,7 +274,17 @@ fun LoggerFoodSheet(
                                 cursorBrush = SolidColor(LoggerColors.ink),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { commitTyped() }),
-                                modifier = Modifier.width(110.dp).semantics { contentDescription = "Cantidad en $unitLabel" },
+                                modifier = Modifier
+                                    .width(110.dp)
+                                    .focusRequester(quantityFocusRequester)
+                                    .onFocusChanged { state ->
+                                        if (state.isFocused) {
+                                            quantityHadFocus = true
+                                        } else if (quantityHadFocus) {
+                                            commitTyped()
+                                        }
+                                    }
+                                    .semantics { contentDescription = "Cantidad en $unitLabel" },
                             )
                             Text(text = unitLabel, style = AmountUnitStyle, color = LoggerColors.faint, modifier = Modifier.padding(start = 5.dp))
                         }
@@ -619,6 +642,7 @@ private fun LoggerContribution(state: LoggerFoodSheetState, massUnit: String, on
                         minSize = 12.sp,
                         description = "${named.first}: ${grams.roundToInt()} g. Corregir",
                         onCommit = { onMacroChange(macro, it) },
+                        unitSuffix = " g",
                     )
                     Row(modifier = Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(named.second))
@@ -643,7 +667,7 @@ private fun LoggerContribution(state: LoggerFoodSheetState, massUnit: String, on
     }
 }
 
-/** Una cifra de «Aporta» que se encoge si no cabe y que, al tocarla, se escribe con el teclado numérico (se aplica con «Listo»). */
+/** Una cifra de «Aporta» que se encoge si no cabe y que, al tocarla, se escribe con el teclado numérico (se aplica con «Listo» o al salir del campo). */
 @Composable
 private fun LoggerEditableFigure(
     shown: String,
@@ -653,28 +677,59 @@ private fun LoggerEditableFigure(
     description: String,
     onCommit: (Double) -> Unit,
     modifier: Modifier = Modifier,
+    unitSuffix: String = "",
 ) {
     var editing by remember { mutableStateOf(false) }
     var draft by remember(draftOf, editing) { mutableStateOf(draftOf) }
+    val latestOnCommit by rememberUpdatedState(onCommit)
+    val commitDraft = {
+        if (editing) {
+            draft.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }?.let {
+                latestOnCommit(it.coerceAtLeast(0.0))
+            }
+            editing = false
+        }
+    }
     Box(
         modifier = modifier
             .clickable(role = Role.Button) { editing = true }
             .semantics { contentDescription = description },
     ) {
         if (editing) {
-            BasicTextField(
-                value = draft,
-                onValueChange = { text -> draft = text.filter { it.isDigit() || it == ',' || it == '.' }.take(5) },
-                singleLine = true,
-                textStyle = style.copy(color = LoggerColors.ink),
-                cursorBrush = SolidColor(LoggerColors.ink),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = {
-                    draft.replace(',', '.').toDoubleOrNull()?.let { onCommit(it.coerceAtLeast(0.0)) }
-                    editing = false
-                }),
-                modifier = Modifier.width(110.dp),
-            )
+            val figureFocusRequester = remember { FocusRequester() }
+            var hadFocus by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { figureFocusRequester.requestFocus() }
+            DisposableEffect(Unit) { onDispose { commitDraft() } }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicTextField(
+                    value = draft,
+                    onValueChange = { text -> draft = text.filter { it.isDigit() || it == ',' || it == '.' }.take(6) },
+                    singleLine = true,
+                    textStyle = style.copy(color = LoggerColors.ink),
+                    cursorBrush = SolidColor(LoggerColors.ink),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { commitDraft() }),
+                    modifier = Modifier
+                        .width(if (unitSuffix.isNotEmpty()) 64.dp else 110.dp)
+                        .focusRequester(figureFocusRequester)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                hadFocus = true
+                            } else if (hadFocus) {
+                                commitDraft()
+                            }
+                        },
+                )
+                if (unitSuffix.isNotEmpty()) {
+                    Text(
+                        text = unitSuffix,
+                        style = LoggerText.cap,
+                        color = LoggerColors.faint,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         } else {
             LoggerFitText(text = shown, style = style, color = LoggerColors.ink, minSize = minSize)
         }

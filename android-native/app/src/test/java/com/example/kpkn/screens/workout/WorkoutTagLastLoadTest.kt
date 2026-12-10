@@ -48,7 +48,29 @@ class WorkoutTagLastLoadTest {
             matchingExercise = { it.completedExercises.firstOrNull() },
         )
         assertEquals(82.5 to 6, load)
-        assertEquals("82.5 kg × 6", WorkoutTagLastLoad.format(82.5, 6))
+        assertEquals("Top set · 82.5 kg × 6", WorkoutTagLastLoad.format(82.5, 6))
+    }
+
+    @Test
+    fun selectsTopSetInsteadOfLowerBackOffSet() {
+        val label = WorkoutTagLastLoad.label(
+            tagId = "tag-bodytone",
+            tagName = "BodyTone",
+            currentSessionSetsNewestLast = emptyList(),
+            historicalLogsNewestFirst = listOf(
+                log(
+                    exerciseId = "hip-1",
+                    tagName = "BodyTone",
+                    sets = listOf(
+                        CompletedSet(id = "s1", weight = 160.0, reps = 5, tagId = "tag-bodytone", setIndex = 0),
+                        CompletedSet(id = "s2", weight = 150.0, reps = 5, tagId = "tag-bodytone", setIndex = 1),
+                        CompletedSet(id = "s3", weight = 130.0, reps = 5, tagId = "tag-bodytone", setIndex = 2),
+                    ),
+                ),
+            ),
+            matchingExercise = { it.completedExercises.firstOrNull() },
+        )
+        assertEquals("Top set · 160 kg × 5", label)
     }
 
     @Test
@@ -70,7 +92,7 @@ class WorkoutTagLastLoadTest {
             matchingExercise = { it.completedExercises.firstOrNull() },
         )
         assertEquals(80.0 to 8, bySetId)
-        assertEquals("80 kg × 8", WorkoutTagLastLoad.format(80.0, 8))
+        assertEquals("Top set · 80 kg × 8", WorkoutTagLastLoad.format(80.0, 8))
 
         val byLogTag = WorkoutTagLastLoad.lastWorkingLoad(
             tagId = "tag-a",

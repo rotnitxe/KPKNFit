@@ -23,11 +23,26 @@ enum class ExerciseDragEndResult {
     Inactive,
 }
 
-/** Whether a drag keeps a whole superset together or moves one member. */
+    /** Whether a drag keeps a whole superset together or moves one member. */
 enum class ExerciseDragScope {
     BLOCK,
     INDIVIDUAL,
 }
+
+data class FrozenExerciseDropTarget(
+    val sourcePartId: String,
+    val exerciseId: String,
+    val targetPartId: String?,
+    val targetIndex: Int?,
+    val targetGroupId: String?,
+    val scope: ExerciseDragScope,
+    val outOfRange: Boolean,
+)
+
+data class FrozenPartDropTarget(
+    val partId: String,
+    val targetIndex: Int?,
+)
 
 /**
  * Snapshot of drag UI fields for ViewModel [StateFlow] observation (UDF).
@@ -113,6 +128,9 @@ class SessionEditorDragController {
     private var lastExerciseDragGroupedParts: List<SessionPart>? = null
     private var lastPartDragGroupedParts: List<SessionPart>? = null
     private var collapsedPartIdsForDrag: Set<String> = emptySet()
+    private var draggedLayoutHeightPx: Float? = null
+    private var frozenExerciseDrop: FrozenExerciseDropTarget? = null
+    private var frozenPartDrop: FrozenPartDropTarget? = null
     // Pulido v1 · EDITOR · A2: estado observable, para que las filas animen su desplazamiento (260 ms) al abrirse el hueco.
     private var exerciseProjection by mutableStateOf(ExerciseDragProjection())
 
@@ -165,7 +183,7 @@ class SessionEditorDragController {
      * Merge visible LazyColumn bounds at drag start and purge stale children for
      * partially visible groups (e.g. footer left at an old Y after prior drops).
      */
-    private fun mergeLiveBoundsForExerciseDrag(liveBounds: Map<String, Rect>) {
+    private fun mergeLiveBoundsForExerciseDrag(liveBounds: Map<String, Rect>, dragScope: ExerciseDragScope) {
         val refreshedPartIds = mutableSetOf<String>()
         val refreshedExerciseKeys = mutableSetOf<String>()
         liveBounds.forEach { (k, r) ->
@@ -186,6 +204,14 @@ class SessionEditorDragController {
                     ) {
                         looseContentBounds = r
                     }
+                }
+                k.startsWith("superset_block|") -> {
+                    val subKey = k.removePrefix("superset_block|")
+                    if (dragScope == ExerciseDragScope.BLOCK || subKey !in exerciseBounds) {
+                        exerciseBounds[subKey] = r
+                    }
+                    refreshedPartIds += subKey.substringBefore("|")
+                    refreshedExerciseKeys += subKey
                 }
                 else -> {
                     exerciseBounds[k] = r
@@ -239,7 +265,7 @@ class SessionEditorDragController {
         dragScope: ExerciseDragScope = ExerciseDragScope.BLOCK,
     ): Boolean {
         if (liveBounds != null) {
-            mergeLiveBoundsForExerciseDrag(liveBounds)
+            mergeLiveBoundsForExerciseDrag(liveBounds, dragScope)
         }
 
         // Header drags keep the superset together; member handles can opt into
@@ -276,6 +302,8 @@ class SessionEditorDragController {
         dragStartGrabOffset = grabOffset
         dragPointerStartWindow = pointerStartWindow
         dragStartExerciseRect = blockRect
+        draggedLayoutHeightPx = blockRect.height
+        frozenExerciseDrop = null
         isExerciseDragging = true
         draggingExerciseScope = dragScope
         accumulatedScrollPx = 0f
@@ -363,6 +391,12 @@ class SessionEditorDragController {
                 k.startsWith("header|") -> headers[k.removePrefix("header|")] = r
                 k.startsWith("footer|") -> footers[k.removePrefix("footer|")] = r
                 k.startsWith("loose_container|") -> Unit
+                k.startsWith("superset_block|") -> {
+                    val subKey = k.removePrefix("superset_block|")
+                    if (draggingExerciseScope == ExerciseDragScope.BLOCK || subKey !in frozenExerciseBounds) {
+                        exercises[subKey] = r
+                    }
+                }
                 else -> exercises[k] = r
             }
         }
@@ -376,6 +410,11 @@ class SessionEditorDragController {
                     collapseSupersetMemberBounds(exercises, lastExerciseDragSession)
                 }
                 frozenExerciseBounds = frozenExerciseBounds + incoming
+                val draggedKey = "${draggingExercisePartId}|${draggingExerciseId}"
+                val updatedDragged = incoming[draggedKey]
+                if (updatedDragged != null && draggingExerciseScope == ExerciseDragScope.INDIVIDUAL) {
+                    draggedLayoutHeightPx = updatedDragged.height
+                }
             }
             dropStaleFooters(visibleExercises = exercises, liveFooters = footers)
             rebuildFrozenZones(lastExerciseDragSession)
@@ -435,6 +474,14 @@ class SessionEditorDragController {
                     parts += pid
                 }
                 k.startsWith("loose_container|") -> looseContainer = true
+                k.startsWith("superset_block|") -> {
+                    val subKey = k.removePrefix("superset_block|")
+                    if (draggingExerciseScope == ExerciseDragScope.BLOCK) {
+                        exercises += subKey
+                    }
+                    val pid = subKey.substringBefore("|")
+                    if (pid != LOOSE_PART_ID) parts += pid
+                }
                 else -> {
                     exercises += k
                     val pid = k.substringBefore("|")
@@ -443,6 +490,21 @@ class SessionEditorDragController {
             }
         }
         return VisibleSkipKeys(exercises, parts, footers, looseContainer)
+    }
+
+    /**
+     * Updates individual superset member bounds while dragging. Inside `SupersetGroupEditorCard`,
+     * members are nested composables (not top-level LazyColumn items) and have zero `translationY`
+     * shift, so their window rects remain exact during individual drags and collapse transitions.
+     */
+    fun registerSupersetMemberBoundsDuringDrag(key: String, rect: Rect) {
+        exerciseBounds[key] = rect
+        if (!isExerciseDragging || draggingExerciseScope != ExerciseDragScope.INDIVIDUAL) return
+        frozenExerciseBounds = frozenExerciseBounds + (key to rect)
+        if (key == "${draggingExercisePartId}|${draggingExerciseId}") {
+            draggedLayoutHeightPx = rect.height
+        }
+        rebuildFrozenZones(lastExerciseDragSession)
     }
 
     /**
@@ -937,7 +999,8 @@ class SessionEditorDragController {
             dragSlotRect = frozenExerciseBounds["$sourcePartId|${draggingExerciseId}"] ?: dragStartExerciseRect
             return
         }
-        val draggedHeight = dragStartExerciseRect?.height
+        val draggedHeight = draggedLayoutHeightPx
+            ?: dragStartExerciseRect?.height
             ?: frozenExerciseBounds["$sourcePartId|${draggingExerciseId}"]?.height
             ?: DEFAULT_DRAG_ITEM_HEIGHT_PX
         val sourceEntries = visibleEntries(sourcePartId, draggedIds)
@@ -1016,6 +1079,73 @@ class SessionEditorDragController {
             if (pointerY < boundaryY) return current.id
         }
         return sortedSections.last().id
+    }
+
+    /**
+     * Snapshots the resolved drop target at finger release so a visual settle animation
+     * never drifts into a different slot via ongoing auto-scroll or layout recomposition.
+     */
+    fun freezeExerciseDropForSettle(): FrozenExerciseDropTarget? {
+        val activeExerciseId = draggingExerciseId ?: return null
+        val currentPartId = draggingExercisePartId ?: return null
+        recomputeExerciseDropTarget()
+        val snapshot = FrozenExerciseDropTarget(
+            sourcePartId = currentPartId,
+            exerciseId = activeExerciseId,
+            targetPartId = exerciseDropTargetPartId,
+            targetIndex = exerciseDropTargetIndex,
+            targetGroupId = exerciseDropTargetGroupId,
+            scope = draggingExerciseScope,
+            outOfRange = exerciseDropOutOfRange,
+        )
+        frozenExerciseDrop = snapshot
+        return snapshot
+    }
+
+    /**
+     * Commits the target captured by [freezeExerciseDropForSettle] without recomputing
+     * again, preserving 1:1 correspondence between the drop indicator and final location.
+     */
+    fun commitFrozenExerciseDrag(
+        session: Session,
+        onMoveExercise: (fromPartId: String?, exerciseId: String, toPartId: String?, toIndex: Int?) -> Unit,
+    ): ExerciseDragEndResult {
+        val snapshot = frozenExerciseDrop ?: return endExerciseDrag(session, onMoveExercise)
+        frozenExerciseDrop = null
+        if (snapshot.outOfRange) {
+            resetExerciseDrag()
+            return ExerciseDragEndResult.OutOfRange
+        }
+        draggingExerciseScope = snapshot.scope
+        exerciseDropTargetGroupId = snapshot.targetGroupId
+        var result = ExerciseDragEndResult.NoOp
+        val finalTargetPart = snapshot.targetPartId
+        val finalTargetIdx = snapshot.targetIndex
+        if (finalTargetPart != null && finalTargetIdx != null) {
+            val targetExists = finalTargetPart == LOOSE_PART_ID ||
+                session.parts.any { it.id == finalTargetPart }
+            val sourceExists = exerciseListFor(session, toNullablePartId(snapshot.sourcePartId))
+                .any { it.id == snapshot.exerciseId }
+            if (targetExists && sourceExists) {
+                val isCardio = run {
+                    val srcList = exerciseListFor(session, toNullablePartId(snapshot.sourcePartId))
+                    val ex = srcList.firstOrNull { it.id == snapshot.exerciseId }
+                    ex?.isCardio == true || (session.parts.firstOrNull { it.id == snapshot.sourcePartId }?.isCardioPart() == true)
+                }
+                val targetIsCardio = session.parts.firstOrNull { it.id == toNullablePartId(finalTargetPart) }?.isCardioPart() == true
+                if (isCardio == targetIsCardio && !isNoOpExerciseMove(session, snapshot.sourcePartId, snapshot.exerciseId, finalTargetPart, finalTargetIdx)) {
+                    onMoveExercise(
+                        toNullablePartId(snapshot.sourcePartId),
+                        snapshot.exerciseId,
+                        toNullablePartId(finalTargetPart),
+                        finalTargetIdx,
+                    )
+                    result = ExerciseDragEndResult.Moved
+                }
+            }
+        }
+        resetExerciseDrag()
+        return result
     }
 
     fun endExerciseDrag(
@@ -1102,6 +1232,8 @@ class SessionEditorDragController {
         dragStartExerciseRect = null
         dragStartGrabOffset = Offset(24f, 24f)
         dragPointerStartWindow = null
+        draggedLayoutHeightPx = null
+        frozenExerciseDrop = null
         isExerciseDragging = false
         draggingExerciseScope = ExerciseDragScope.BLOCK
         frozenExerciseBounds = emptyMap()
@@ -1138,6 +1270,7 @@ class SessionEditorDragController {
         dragStartPartRect = startRect
         dragPartPointerStartWindow = pointerStartWindow
         frozenPartDragBounds = (livePartBounds ?: partBounds.toMap())
+        frozenPartDrop = null
         lastPartDragGroupedParts = groupedParts
         accumulatedScrollPx = 0f
         notifyUiStateChanged()
@@ -1188,6 +1321,32 @@ class SessionEditorDragController {
         notifyUiStateChanged()
     }
 
+    fun freezePartDropForSettle(): FrozenPartDropTarget? {
+        val activeId = draggingPartId ?: return null
+        recomputePartDropTarget()
+        val snapshot = FrozenPartDropTarget(partId = activeId, targetIndex = partDropTargetIndex)
+        frozenPartDrop = snapshot
+        return snapshot
+    }
+
+    fun commitFrozenPartDrag(
+        groupedParts: List<SessionPart>,
+        onMovePart: (partId: String, toIndex: Int) -> Unit,
+    ) {
+        val snapshot = frozenPartDrop ?: return endPartDrag(groupedParts, onMovePart)
+        frozenPartDrop = null
+        val activeId = snapshot.partId
+        val targetIndex = snapshot.targetIndex
+        if (targetIndex != null && groupedParts.any { it.id == activeId }) {
+            val sourceIndex = groupedParts.indexOfFirst { it.id == activeId }
+            val isNoOp = sourceIndex >= 0 && targetIndex == sourceIndex
+            if (!isNoOp) {
+                onMovePart(activeId, targetIndex)
+            }
+        }
+        resetPartDrag()
+    }
+
     fun endPartDrag(
         groupedParts: List<SessionPart>,
         onMovePart: (partId: String, toIndex: Int) -> Unit,
@@ -1220,6 +1379,7 @@ class SessionEditorDragController {
         dragStartPartRect = null
         dragPartPointerStartWindow = null
         frozenPartDragBounds = emptyMap()
+        frozenPartDrop = null
         lastPartDragGroupedParts = null
         accumulatedScrollPx = 0f
         clearBounds()

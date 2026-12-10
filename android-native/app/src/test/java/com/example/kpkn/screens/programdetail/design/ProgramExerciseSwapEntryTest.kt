@@ -29,13 +29,14 @@ class ProgramExerciseSwapEntryTest {
             sets = listOf(ExerciseSet("set",targetReps = 5,targetRIR = 2)))
         val session = Session("session","Torso",exercises = listOf(exercise))
         val day = ProgramDetailSamples.day(1,"Lunes","Lun",listOf(ProgramDetailSamples.sessionUi(session)))
-        var selected: Pair<String,String>? = null
+        var selected: Exercise? = null
         rule.setContent {
             ProgramDayModule(day,setOf("session"),{}, {}, {}, {}, {}, {}, { _,_ -> },{},null,null,false,
-                {},{ _,_ -> },{},{ _,_ -> },{},{},onSwapExercise = { sessionId,exerciseId -> selected = sessionId to exerciseId })
+                {},{ _,_ -> },{},{ _,_ -> },{},{},onOpenExerciseFicha = { exerciseClicked -> selected = exerciseClicked })
         }
         rule.mainClock.advanceTimeBy(1_000L)
-        rule.onNodeWithContentDescription("Cambiar ejercicio:",substring = true).performClick()
-        rule.runOnIdle { assertEquals("session" to "exercise",selected) }
+        rule.onNodeWithContentDescription("Cambiar ejercicio:",substring = true).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Ver ficha de ",substring = true).performClick()
+        rule.runOnIdle { assertEquals(exercise,selected) }
     }
 }

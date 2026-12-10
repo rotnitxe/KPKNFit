@@ -37,4 +37,24 @@ class ExerciseProgressViewModelTest {
         val vm=model("strength");vm.selectPoint(1);assertEquals(1,vm.state.value.selectedPoint)
         vm.selectPoint(1000);assertNull(vm.state.value.selectedPoint)
     }
+
+    @Test fun hubSinEjercicioInicialCalculaPulsoYFiltrosOrdenados() {
+        val logs = ExerciseProgressSamples.logs("strength")
+        val vm = ExerciseProgressViewModel(
+            exerciseId = null,
+            history = MutableStateFlow(logs),
+            today = { LocalDate.of(2026, 10, 24) },
+            compute = dispatcher,
+        ).also { models += it }
+
+        assertTrue(vm.state.value.showDirectory)
+        assertEquals(8, vm.state.value.weeklySessionCounts.size)
+        assertEquals(5, vm.state.value.totalSessionsInWindow)
+        assertTrue(vm.state.value.recentPrCount >= 1)
+
+        vm.selectSortOrder(ExerciseProgressSort.ALPHA)
+        assertEquals(ExerciseProgressSort.ALPHA, vm.state.value.sortOrder)
+        vm.setSearchQuery("no-existe")
+        assertTrue(vm.state.value.filteredChoices.isEmpty())
+    }
 }

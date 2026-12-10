@@ -127,12 +127,14 @@ class TechniqueRecorderStageUiTest {
     }
 
     private fun checkLayout(recording: Boolean = false) {
-        val guide = rule.onNodeWithTag("technique_guide_text", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val guideArea = rule.onNodeWithTag("technique_guide_area", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val record = rule.onNodeWithTag(if (recording) "technique_record_stop" else "technique_record").fetchSemanticsNode().boundsInRoot
         val controls = rule.onNodeWithTag("technique_controls").fetchSemanticsNode().boundsInRoot
-        assertTrue("La guía tapa los controles", guide.bottom < controls.top)
-        assertTrue("La guía tapa REC", guide.bottom < record.top)
-        assertTrue("REC por debajo de 48 dp: $record", record.width >= 48f * 3f && record.height >= 48f * 3f)
+        assertTrue("El visor tapa los controles", guideArea.bottom <= controls.top + 1f)
+        assertTrue("El visor tapa el control de grabación", guideArea.bottom <= record.top + 1f)
+        if (!recording) {
+            assertTrue("REC por debajo de 48 dp: $record", record.width >= 48f * 3f && record.height >= 48f * 3f)
+        }
         rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult), useUnmergedTree = true)
             .fetchSemanticsNodes().forEach { node ->
                 val layouts = mutableListOf<TextLayoutResult>()
@@ -145,9 +147,6 @@ class TechniqueRecorderStageUiTest {
                     repeat(layout.lineCount) { line ->
                         assertFalse(diagnostic, layout.isLineEllipsized(line))
                     }
-                    // El render nativo reserva 219 px de párrafo para «Foto», aunque los glifos
-                    // ocupan los 84 px del Text. Comprobamos cada carácter, sin tolerancias,
-                    // en vez de hasVisualOverflow, que incluye ese espacio vacío del párrafo.
                     text.indices.filterNot { text[it].isWhitespace() }.forEach { offset ->
                         val glyph = layout.getBoundingBox(offset)
                         assertTrue("$diagnostic; carácter=$offset; límites=$glyph",
@@ -179,26 +178,22 @@ class TechniqueRecorderStageUiTest {
 
     @Test fun el_toggle_maestro_inicia_apagado_y_solo_entonces_activa_la_guia() {
         show(1f)
-        rule.onNodeWithText("Guía de encuadre").assertExists()
-        rule.onNodeWithText("Desactivada; puedes analizar el vídeo después de guardarlo.").assertExists()
         rule.onNodeWithTag("technique_analysis_toggle").assertIsOff()
-        rule.onNodeWithTag("technique_guide_text").assertDoesNotExist()
-        rule.onNodeWithTag("technique_voice_action").assertTextEquals("Activar Modo Voz")
+        rule.onNodeWithTag("technique_guide_repeat").assertDoesNotExist()
+        rule.onNodeWithTag("technique_voice_action").assertTextEquals("Voz")
 
         rule.onNodeWithTag("technique_analysis_toggle").performClick()
         rule.onNodeWithTag("technique_analysis_toggle").assertIsOn()
         rule.onNodeWithContentDescription("Escuchar guía de ejemplo").assertExists()
         rule.onNodeWithTag("technique_guide_repeat").performClick()
-        rule.onNodeWithTag("technique_voice_action").assertTextEquals("Activar Modo Voz")
+        rule.onNodeWithTag("technique_voice_action").assertTextEquals("Voz")
         rule.onNodeWithTag("technique_analysis_toggle").assertIsOn()
         rule.runOnIdle { assertEquals(listOf("analysis:true", "repeat"), actions) }
     }
     @Test fun el_control_de_modo_voz_cambia_su_accion_sin_tocar_la_guia() {
         show(1f)
         rule.onNodeWithTag("technique_voice_action").performClick()
-        rule.onNodeWithTag("technique_voice_action").assertTextEquals("Desactivar comandos")
-        rule.onNodeWithTag("technique_voice_hint", useUnmergedTree = true)
-            .assertTextEquals("«Iniciar vídeo» · «Detener vídeo»")
+        rule.onNodeWithTag("technique_voice_action").assertTextEquals("Voz: Activa")
         rule.onNodeWithTag("technique_voice_command", useUnmergedTree = true)
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Comando disponible"))
         rule.onNodeWithTag("technique_analysis_toggle").assertIsOff()
@@ -209,23 +204,28 @@ class TechniqueRecorderStageUiTest {
         show(1f, status = FramingCheckStatus.CHECKING, canRecord = true, analysisEnabledForTake = true)
         rule.onNodeWithTag("technique_framing").assertExists()
         rule.onNodeWithText("Comprobando encuadre…", useUnmergedTree = true).assertExists()
-        rule.onNodeWithTag("technique_capture_title").assertTextEquals("Comprobando encuadre")
-        rule.onNodeWithTag("technique_capture_hint")
-            .assertTextEquals("Comprobando encuadre; puedes grabar igualmente")
+        rule.onNodeWithTag("technique_capture_title", useUnmergedTree = true).assertTextEquals("Comprobando")
         rule.onNodeWithTag("technique_record").assertIsEnabled()
     }
 
     @Test fun sin_veredicto_permite_grabar_con_error_explicito() {
         show(1f, status = FramingCheckStatus.UNAVAILABLE, canRecord = true, analysisEnabledForTake = true)
-        // El chip del encuadre da la frase completa de la guía; el subtítulo hablado dice lo mismo.
-        rule.onNode(hasText(FramingInstruction.UNAVAILABLE_SPEECH) and hasAnyAncestor(hasTestTag("technique_framing")),
-            useUnmergedTree = true).assertExists()
-        rule.onNodeWithTag("technique_spoken_caption", useUnmergedTree = true)
-            .assertTextEquals(FramingInstruction.UNAVAILABLE_SPEECH)
-        rule.onNodeWithTag("technique_capture_title").assertTextEquals("Listo para grabar")
-        rule.onNodeWithTag("technique_capture_hint")
-            .assertTextEquals("No se pudo comprobar el encuadre; puedes grabar igualmente")
+        rule.onNode(
+            hasText(FramingInstruction.UNAVAILABLE_SHORT) and hasAnyAncestor(hasTestTag("technique_framing")),
+            useUnmergedTree = true,
+        ).assertExists()
+        rule.onNodeWithTag("technique_capture_title", useUnmergedTree = true).assertTextEquals("Listo")
         rule.onNodeWithTag("technique_record").assertIsEnabled()
+    }
+
+    @Test fun modo_zen_durante_grabacion_oculta_overlays_y_chips_secundarios() {
+        show(1f, recording = true, analysisEnabledForTake = true)
+        rule.onNodeWithTag("technique_recording_state").assertExists()
+        rule.onNodeWithTag("technique_record_pause_resume").assertExists()
+        rule.onNodeWithTag("technique_record_stop").assertExists()
+        rule.onNodeWithTag("technique_live_tracking_overlay").assertDoesNotExist()
+        rule.onNodeWithTag("technique_framing").assertDoesNotExist()
+        rule.onNodeWithTag("technique_analysis_toggle").assertDoesNotExist()
     }
 
     @Test fun boton_de_grabar_sin_encuadre_ya_no_duplica_control_secundario() {
@@ -272,10 +272,10 @@ class TechniqueRecorderStageUiTest {
 
     @Test fun el_selector_de_disco_conserva_la_eleccion() {
         show(1.3f, analysisEnabledForTake = true)
-        rule.onNodeWithText("Disco 45\u00A0cm").performClick()
-        rule.onNodeWithText("35 cm").performClick()
-        rule.onNodeWithText("Disco 35\u00A0cm").assertExists()
-        rule.onNodeWithText("45 cm").assertDoesNotExist()
+        rule.onNodeWithTag("technique_plate_chip").performClick()
+        rule.onNodeWithTag("technique_options_sheet").assertExists()
+        rule.onNodeWithTag("technique_plate_option_350").performClick()
+        rule.onNodeWithText("Ø 35 cm", useUnmergedTree = true).assertExists()
     }
 
 

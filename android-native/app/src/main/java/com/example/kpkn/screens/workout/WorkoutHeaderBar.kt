@@ -41,6 +41,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -615,12 +616,9 @@ internal fun WorkoutExerciseContextBlock(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            // Título del ejercicio más presente (pedido del usuario, 29-oct): 23 sp en lugar de 18.
-            if (showTitle) Text(
-                exerciseName,
-                style = KpknType.title.copy(fontSize = if (cardioLayout) 26.sp else 23.sp, lineHeight = if (cardioLayout) 29.sp else 27.sp, letterSpacing = if (cardioLayout) (-0.6).sp else (-0.45).sp),
-                color = WizardColors.text,
-                modifier = Modifier.testTag("workout-header-exercise"),
+            if (showTitle) AdaptiveExerciseTitle(
+                text = exerciseName,
+                cardioLayout = cardioLayout,
             )
             if (!cardioLayout) WorkoutHeaderContextLine(
                 exerciseChips = workoutHeaderVisibleChips(exerciseName, exerciseChips),
@@ -672,6 +670,64 @@ internal fun WorkoutExerciseContextBlock(
                 )
             }
         }
+    }
+}
+
+/**
+ * Título adaptativo del ejercicio en sesión en vivo: reduce progresivamente su tamaño si el nombre
+ * excede 2 líneas o la altura máxima reservada para no empujar la tarjeta hacia abajo.
+ */
+@Composable
+private fun AdaptiveExerciseTitle(
+    text: String,
+    cardioLayout: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val maxHeight = if (cardioLayout) 58.dp else 52.dp
+    val candidatesSp = if (cardioLayout) listOf(26f, 22f, 19f, 17f, 15f) else listOf(23f, 20f, 18f, 16f, 14.5f)
+    val baseSize = candidatesSp.first()
+    val baseLineHeight = if (cardioLayout) 29f else 27f
+    val baseLetterSpacing = if (cardioLayout) -0.6f else -0.45f
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().heightIn(max = maxHeight)) {
+        val maxWidthPx = constraints.maxWidth.coerceAtLeast(1)
+        val maxHeightPx = with(density) { maxHeight.roundToPx() }
+        val chosenStyle = remember(text, cardioLayout, maxWidthPx, maxHeightPx, density.fontScale) {
+            var resolved: TextStyle? = null
+            for (index in candidatesSp.indices) {
+                val sizeSp = candidatesSp[index]
+                val style = KpknType.title.copy(
+                    fontSize = sizeSp.sp,
+                    lineHeight = (if (index == 0) baseLineHeight else sizeSp * 1.15f).sp,
+                    letterSpacing = (baseLetterSpacing * (sizeSp / baseSize)).sp,
+                )
+                val result = measurer.measure(
+                    text = text,
+                    style = style,
+                    maxLines = 2,
+                    constraints = Constraints(maxWidth = maxWidthPx),
+                )
+                if (!result.hasVisualOverflow && result.lineCount <= 2 && result.size.height <= maxHeightPx) {
+                    resolved = style
+                    break
+                }
+            }
+            resolved ?: KpknType.title.copy(
+                fontSize = candidatesSp.last().sp,
+                lineHeight = (candidatesSp.last() * 1.15f).sp,
+                letterSpacing = (baseLetterSpacing * (candidatesSp.last() / baseSize)).sp,
+            )
+        }
+        Text(
+            text = text,
+            style = chosenStyle,
+            color = WizardColors.text,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("workout-header-exercise"),
+        )
     }
 }
 
@@ -758,7 +814,7 @@ private fun WorkoutHeaderContextLine(
                 .heightIn(min = 24.dp)
                 .clip(KpknShape.pill)
                 .clickable(onClickLabel = "Etiquetas del ejercicio") {
-                    if (activeMainTags.size == 1) onTagClick(activeMainTags.first().id) else onOpenTagList()
+                    onOpenTagList()
                 }
                 .testTag("workout-header-tags"),
             verticalAlignment = Alignment.CenterVertically,

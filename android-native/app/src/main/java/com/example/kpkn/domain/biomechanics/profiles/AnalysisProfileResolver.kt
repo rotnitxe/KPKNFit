@@ -1,5 +1,7 @@
 package com.example.kpkn.domain.biomechanics.profiles
 
+import com.example.kpkn.domain.biomechanics.kinematics.ViewKind
+
 /** Resultado de [AnalysisProfileResolver.resolve]. */
 sealed interface ProfileResolution {
     /**
@@ -75,6 +77,9 @@ object AnalysisProfileResolver {
 
     /** Material con el que el disco puede ser la señal principal (§5, «Disco como señal principal»). */
     private val PLATE_EQUIPMENT = setOf("barbell", "smith_machine", "hex_bar", "safety_bar", "t_bar")
+
+    /** Material acoplado rígidamente de forma bilateral: de lado no existe un lado independiente oculto. */
+    private val BILATERAL_COUPLED_EQUIPMENT = setOf("barbell", "ez_bar", "smith_machine", "hex_bar", "safety_bar", "t_bar")
 
     /** Perfiles cuyo encuadre exige el disco en cuadro cuando se usa (SQUAT, DEADLIFT, BENCH y OHP). */
     private val PLATE_FRAMING_PROFILES = setOf(
@@ -266,7 +271,31 @@ object AnalysisProfileResolver {
                 base.startPhase
             }
         val framing = if (base.id in PLATE_FRAMING_PROFILES) base.framing.copy(needsPlate = usesPlate) else base.framing
-        return base.copy(startPhase = start, framing = framing, usesPlate = usesPlate, mvtMps = mvtOf(base.id, ref))
+        val perSide = if (base.perSide && equipment != null && equipment in BILATERAL_COUPLED_EQUIPMENT &&
+            base.id in setOf(
+                AnalysisProfileId.CURL,
+                AnalysisProfileId.ROW,
+                AnalysisProfileId.TRICEPS_EXTENDED_REST,
+                AnalysisProfileId.TRICEPS_FLEXED_REST,
+            )
+        ) {
+            false
+        } else {
+            base.perSide
+        }
+        val countViews = when (base.id) {
+            AnalysisProfileId.DIP, AnalysisProfileId.TRICEPS_EXTENDED_REST -> base.countViews + ViewKind.FRONT
+            AnalysisProfileId.PUSH_UP -> base.countViews + ViewKind.OBLIQUE
+            else -> base.countViews
+        }
+        return base.copy(
+            countViews = countViews,
+            startPhase = start,
+            perSide = perSide,
+            framing = framing,
+            usesPlate = usesPlate,
+            mvtMps = mvtOf(base.id, ref),
+        )
     }
 
     private fun mvtOf(profileId: AnalysisProfileId, ref: ExerciseRef): Double? {

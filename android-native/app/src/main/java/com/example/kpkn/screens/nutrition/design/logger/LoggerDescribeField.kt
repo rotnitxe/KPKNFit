@@ -127,6 +127,7 @@ fun LoggerDescribeField(
     focusRequester: FocusRequester? = null,
     fontSize: Float? = null,
     readingIndex: Int = -1,
+    placeholder: String = "¿Qué comiste? Escríbelo como lo contarías",
 ) {
     val shape = RoundedCornerShape(26.dp)
     val interaction = remember { MutableInteractionSource() }
@@ -175,11 +176,17 @@ fun LoggerDescribeField(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                            .semantics { contentDescription = "¿Qué comiste?" },
+                            .semantics {
+                                contentDescription = if (placeholder == "¿Qué comiste? Escríbelo como lo contarías") {
+                                    "¿Qué comiste?"
+                                } else {
+                                    placeholder
+                                }
+                            },
                         decorationBox = { inner ->
                             Box {
                                 if (text.isEmpty()) {
-                                    Text("¿Qué comiste? Escríbelo como lo contarías", style = WriteStyle, color = LoggerColors.dim)
+                                    Text(placeholder, style = WriteStyle, color = LoggerColors.dim)
                                 }
                                 inner()
                             }

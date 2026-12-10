@@ -261,7 +261,7 @@ class HomeProgressAndCoverDeviceTest {
         rule.onAllNodesWithText("Multipower", substring = true).onFirst().assertIsDisplayed()
 
         // Volver exactamente al mismo bloque de Inicio
-        rule.onNodeWithText("Volver").performClick()
+        rule.onNodeWithContentDescription("Volver").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("home-training-metrics").assertIsDisplayed()
     }

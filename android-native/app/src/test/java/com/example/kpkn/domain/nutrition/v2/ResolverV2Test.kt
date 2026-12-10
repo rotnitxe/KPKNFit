@@ -555,4 +555,11 @@ class ResolverV2Test {
         val alone = ResolverV2(ConceptCatalogV2("t", listOf(homemade), emptyMap()))
         assertEquals("papas_fritas_caseras", one(draft("papas_fritas_caseras", quantity = QuantityV2.Container(0.5, "paquete")), alone).conceptId)
     }
+
+    @Test fun variant_sauteedResolvesOverCookedVariantAndPreservesSauteedState() {
+        val m = one(draft("arroz_blanco", quantity = QuantityV2.Mass(550.0), state = FoodStateV2.SAUTEED))
+        assertEquals("r_arroz_cocido", m.recordId)
+        assertEquals(FoodStateV2.SAUTEED, m.state)
+        assertEquals(550.0, m.grams!!, 1e-9)
+    }
 }

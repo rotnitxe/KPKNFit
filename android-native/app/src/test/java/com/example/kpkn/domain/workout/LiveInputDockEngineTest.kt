@@ -9,7 +9,7 @@ class LiveInputDockEngineTest {
 
     @Test
     fun presetsAndCustomStepSanitizationWorkAccurately() {
-        assertEquals(listOf(0.5, 1.0, 1.25, 2.0, 2.5, 5.0), LiveInputDockEngine.PRESET_LOAD_STEPS_KG)
+        assertEquals(listOf(0.25, 0.5, 1.0, 1.25, 2.0, 2.5, 5.0), LiveInputDockEngine.PRESET_LOAD_STEPS_KG)
         assertEquals(1.5, LiveInputDockEngine.sanitizeCustomStepKg("1,5")!!, 1e-4)
         assertEquals(2.25, LiveInputDockEngine.sanitizeCustomStepKg(" 2.25 ")!!, 1e-4)
         assertEquals(0.1, LiveInputDockEngine.sanitizeCustomStepKg("0,02")!!, 1e-4)

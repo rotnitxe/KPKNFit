@@ -25,8 +25,24 @@ fun Exercise.expectedSidesForSet(set: ExerciseSet): List<String> {
 }
 
 fun Exercise.expectedSidesForSetIndex(setIdx: Int): List<String> {
-    val set = sets.getOrNull(setIdx) ?: return if (isEffectivelyUnilateral()) listOf("L", "R") else listOf("B")
+    val set = sets.getOrNull(setIdx) ?: return when {
+        !isEffectivelyUnilateral() -> listOf("B")
+        unilateralSideOrder == UnilateralSideOrder.RIGHT_LEFT -> listOf("R", "L")
+        else -> listOf("L", "R")
+    }
     return expectedSidesForSet(set)
+}
+
+/** Canonical full side names ("left"/"right") in configured order for a set index. */
+fun Exercise.expectedSideNamesForSetIndex(setIdx: Int): List<String> {
+    if (!isEffectivelyUnilateral()) return emptyList()
+    return expectedSidesForSetIndex(setIdx).mapNotNull { code ->
+        when (code) {
+            "L" -> "left"
+            "R" -> "right"
+            else -> null
+        }
+    }
 }
 
 fun completionKeysForSet(exerciseId: String, setIdx: Int, sides: List<String>): List<String> =

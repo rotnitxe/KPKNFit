@@ -179,4 +179,18 @@ class NutritionParserV2Test {
         val m = NutritionParserV2(tin).parse("una lata de atún para la cena, la mitad de la lata").mentions.single()
         assertEquals(60.0, m.grams!!, 1e-6)
     }
+
+    @Test fun cookedThenSauteedResolvesAsSauteedWithOil() {
+        val parsed = parser.parse("550g de arroz cocido salteado")
+        val mention = parsed.mentions.single()
+        assertEquals(FoodStateV2.SAUTEED, mention.state)
+        assertEquals("t_arroz", mention.recordId)
+        assertEquals(550.0, mention.grams!!, 1e-6)
+
+        val resolvedTag = ResolvedTagAdapterV2.toResolvedTags(parsed, catalog).single()
+        assertEquals(com.example.kpkn.data.models.CookingMethod.SALTEADO, resolvedTag.cookingMethod)
+        assertEquals("SAUTEED", resolvedTag.loggedFood?.preparation)
+        assertTrue(resolvedTag.oilApplied)
+        assertTrue((resolvedTag.loggedFood?.fats ?: 0.0) > (resolvedTag.baseLoggedFood?.fats ?: 0.0))
+    }
 }

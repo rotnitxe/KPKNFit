@@ -353,3 +353,54 @@ fun previousTargetsFor(plan: NutritionPlan?, dates: List<LocalDate>): Map<LocalD
     val byDate = forecast.associateBy { it.date }
     return dates.mapNotNull { date -> byDate[date]?.let { date to it.calorieTargetKcal } }.toMap()
 }
+
+internal fun parseGoalDatePrefix(raw: String?): LocalDate? =
+    raw?.trim()?.take(10)?.takeIf { it.length == 10 }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+/**
+ * Para registros retroactivos o días pasados sin snapshot en Room: captura un snapshot histórico solo
+ * cuando existe evidencia positiva de que [activePlan] ya cubría [date] (previsión semanal que incluye [date],
+ * fecha de origen <= [date] o snapshot previo de ese mismo plan sin reemplazo intermedio).
+ * Nunca fabrica metas ni sobrescribe un snapshot existente.
+ */
+fun resolveHistoricalEvidenceSnapshot(
+    date: LocalDate,
+    today: LocalDate,
+    activePlan: NutritionPlan?,
+    existingSnapshots: List<DailyGoalSnapshot>,
+    capturedAtEpochMs: Long,
+): DailyGoalSnapshot? {
+    if (!date.isBefore(today)) return null
+    val dateKey = date.toString()
+    if (existingSnapshots.any { it.date.trim().take(10) == dateKey }) return null
+    if (activePlan == null || activePlan.calorieTarget <= 0) return null
+
+    val forecastDoc = activePlan.calculationSnapshot?.inputs?.get(WEEKLY_FORECAST_KEY)
+        ?.let(::decodeWeeklyForecastDocument)
+    val coversDateInForecast = forecastDoc?.days?.any { it.date == date } == true
+    val originDate = listOfNotNull(
+        parseGoalDatePrefix(activePlan.createdAt),
+        parseGoalDatePrefix(activePlan.calculationSnapshot?.calculatedAt),
+        forecastDoc?.effectiveDate,
+        existingSnapshots
+            .filter { it.planId == activePlan.id }
+            .mapNotNull { parseGoalDatePrefix(it.date) }
+            .minOrNull(),
+    ).minOrNull()
+
+    val hasActiveCoverageOnDate = coversDateInForecast || (originDate != null && !originDate.isAfter(date))
+    if (!hasActiveCoverageOnDate) return null
+
+    val latestBeforeDate = existingSnapshots
+        .mapNotNull { snap -> parseGoalDatePrefix(snap.date)?.takeIf { it.isBefore(date) }?.let { it to snap } }
+        .maxByOrNull { it.first }
+    if (latestBeforeDate != null && originDate != null && !latestBeforeDate.first.isBefore(originDate)) {
+        val snapPlanId = latestBeforeDate.second.planId
+        if (snapPlanId != null && snapPlanId != activePlan.id && !coversDateInForecast) {
+            return null
+        }
+    }
+
+    val target = planDayTargetForDate(activePlan, date, NutritionGoalSource.PLAN_FORECAST)
+    return dailyGoalSnapshotOf(target, date, capturedAtEpochMs)
+}

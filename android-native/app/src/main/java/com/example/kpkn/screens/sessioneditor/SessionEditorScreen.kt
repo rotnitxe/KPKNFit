@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -32,12 +33,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.lazy.LazyItemScope
 import com.example.kpkn.domain.exercises.resolveCatalogInfoForDisplay
 import com.example.kpkn.screens.sessioneditor.components.LocalEdListDragging
-import com.example.kpkn.screens.sessioneditor.design.edAutoScrollDelta
+import com.example.kpkn.screens.sessioneditor.design.edEditorDragAutoScrollDelta
 import com.example.kpkn.ui.design.KpknSurface
 import com.example.kpkn.ui.design.depth.KpknGradient
 import com.example.kpkn.ui.design.depth.kpknGradient
@@ -79,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -102,6 +105,7 @@ import com.example.kpkn.ui.components.SnackbarType
 import com.example.kpkn.ui.components.showKpknSnackbar
 import com.example.kpkn.ui.design.KpknPrimaryPill
 import com.example.kpkn.ui.design.KpknType
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -283,8 +287,8 @@ fun SessionEditorScreen(
                 viewModel.clearSnackbarMessage()
                 return@LaunchedEffect
             }
-            val draftFailure = msg.startsWith("No se pudo guardar el borrador") ||
-                msg.startsWith("No se pudo descartar el borrador")
+            val draftFailure = msg.startsWith("No se pudieron guardar tus cambios") ||
+                msg.startsWith("No se pudieron descartar tus cambios")
             val isDangerMsg = draftFailure ||
                 msg.startsWith("No se pudo") ||
                 msg.startsWith("No pudimos") ||
@@ -309,7 +313,7 @@ fun SessionEditorScreen(
             viewModel.clearSnackbarMessage()
             if (action == SnackbarResult.ActionPerformed && draftFailure) {
                 scope.launch {
-                    if (msg.startsWith("No se pudo descartar")) {
+                    if (msg.startsWith("No se pudieron descartar")) {
                         val pendingSwitch = uiState.pendingSessionSwitchId != null
                         val discarded = if (pendingSwitch) {
                             viewModel.discardAndSwitchPendingSessionAndAwait()
@@ -366,7 +370,7 @@ fun SessionEditorScreen(
             catalogRequestInFlight = false
             catalogRequestId = null
             val action = snackbarHostState.showKpknSnackbar(
-                message = "El resultado del catálogo ya no corresponde a esta solicitud",
+                message = "No se pudo aplicar la selección de ejercicios. Vuelve a intentarlo.",
                 type = SnackbarType.DANGER,
                 actionLabel = "Reintentar",
             )
@@ -386,7 +390,7 @@ fun SessionEditorScreen(
         if (catalogRequestId != null && !result.isValidFor(expectedRequest)) {
             android.util.Log.e("SessionEditorScreen", "Catalog result rejected: invalid request context/action/version")
             val action = snackbarHostState.showKpknSnackbar(
-                message = "Resultado de catálogo inválido; no se aplicó ningún cambio",
+                message = "No se pudo aplicar la selección de ejercicios. Vuelve a intentarlo.",
                 type = SnackbarType.DANGER,
                 actionLabel = "Reintentar",
             )
@@ -453,8 +457,16 @@ fun SessionEditorScreen(
     val partContentBounds = dragController.partContentBounds
     val exerciseBounds = dragController.exerciseBounds
     var looseContentBounds by dragController::looseContentBounds
+    val gripRegistry = remember { SessionEditorGripRegistry() }
+    var dragHostWindowOrigin by remember { mutableStateOf(Offset.Zero) }
+    var expandedExerciseIds by remember(session?.id) { mutableStateOf(emptySet<String>()) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+    val dragHaptics = LocalHapticFeedback.current
     LaunchedEffect(session?.id) {
         // Cambio de sesión: los bounds pertenecen al layout anterior.
+        settleJob?.cancel()
+        settleJob = null
+        gripRegistry.clear()
         viewModel.clearDragForSessionChange()
     }
     LaunchedEffect(session?.parts, session?.exercises, uiState.collapsedPartIds) {
@@ -487,9 +499,17 @@ fun SessionEditorScreen(
         return collectSessionEditorListGeometry(visible, windowBounds, session)
     }
 
-    fun beginExerciseDrag(partId: String, exerciseId: String, pointerWindow: Offset) {
-        // ED-A · A3: la cabecera de una superserie mueve el bloque entero; un ejercicio que no es de ninguna superserie se arrastra solo,
-        // para poder soltarlo sobre una ya formada.
+    fun beginExerciseDrag(
+        partId: String,
+        exerciseId: String,
+        pointerWindow: Offset,
+        explicitScope: ExerciseDragScope? = null,
+    ): Boolean {
+        settleJob?.cancel()
+        settleJob = null
+        if (expandedExerciseIds.isNotEmpty()) {
+            expandedExerciseIds = emptySet()
+        }
         val container = if (partId == SessionEditorDragController.LOOSE_PART_ID) {
             session?.exercises
         } else {
@@ -497,7 +517,8 @@ fun SessionEditorScreen(
         }
         val groupId = container?.firstOrNull { it.id == exerciseId }?.supersetGroupRefOrLegacyId()
         val isSupersetBlock = groupId != null && (container?.count { it.supersetGroupRefOrLegacyId() == groupId } ?: 0) >= 2
-        dragController.beginExerciseDrag(
+        val scopeToUse = explicitScope ?: if (isSupersetBlock) ExerciseDragScope.BLOCK else ExerciseDragScope.INDIVIDUAL
+        return dragController.beginExerciseDrag(
             partId = partId,
             exerciseId = exerciseId,
             grabOffset = Offset(24f, 24f),
@@ -505,17 +526,20 @@ fun SessionEditorScreen(
             pointerStartWindow = pointerWindow,
             session = session,
             collapsedPartIds = uiState.collapsedPartIds,
-            dragScope = if (isSupersetBlock) ExerciseDragScope.BLOCK else ExerciseDragScope.INDIVIDUAL,
+            dragScope = scopeToUse,
         )
     }
 
-    fun beginPartDrag(partId: String, grabRect: Rect?, pointerWindow: Offset?) {
+    fun beginPartDrag(partId: String, grabRect: Rect?, pointerWindow: Offset?): Boolean {
+        if (expandedExerciseIds.isNotEmpty()) {
+            expandedExerciseIds = emptySet()
+        }
         val geometry = currentListGeometry()
         val livePartBounds = geometry
             .filterKeys { it.startsWith("header|") }
             .mapKeys { it.key.removePrefix("header|") }
             .takeIf { it.isNotEmpty() }
-        dragController.beginPartDrag(
+        return dragController.beginPartDrag(
             partId = partId,
             livePartBounds = livePartBounds,
             liveStartRect = grabRect,
@@ -524,24 +548,21 @@ fun SessionEditorScreen(
         )
     }
 
-    // Pulido v1 · EDITOR · A2: al soltar, la ficha se asienta en el hueco (0,34 s, resorte) y solo entonces se mueve el ejercicio.
+    // Al soltar, congelamos el destino al instante y asentamos brevemente la ficha sin recalcular.
     val settleProgress = remember { Animatable(0f) }
     var settling by remember { mutableStateOf(false) }
     var settleFrom by remember { mutableStateOf(Offset.Zero) }
     var settleTo by remember { mutableStateOf(Offset.Zero) }
     val reducedMotionForDrag = wizardReducedMotion()
 
-    fun commitExerciseDrag() {
+    fun commitFrozenExerciseDrag() {
         val activeSession = session ?: return
-        val result = dragController.endExerciseDrag(activeSession) { fromPartId, exerciseId, toPartId, toIndex ->
+        val result = dragController.commitFrozenExerciseDrag(activeSession) { fromPartId, exerciseId, toPartId, toIndex ->
             viewModel.moveExerciseToPart(
                 sourcePartId = fromPartId,
                 exerciseId = exerciseId,
                 targetPartId = toPartId,
                 targetIndex = toIndex,
-                // Read the final projection after endExerciseDrag() recomputes
-                // the drop target. Capturing these before the final recompute
-                // could lose the group the card is being dropped into.
                 moveAsGroup = dragController.draggingExerciseScope == ExerciseDragScope.BLOCK,
                 targetGroupId = dragController.exerciseDropTargetGroupId,
             )
@@ -555,23 +576,54 @@ fun SessionEditorScreen(
 
     fun endExerciseDrag() {
         if (settling) return
+        val frozen = dragController.freezeExerciseDropForSettle() ?: return
         val slot = dragController.dragSlotRect
         val start = dragController.dragStartExerciseRect
-        val hasTarget = dragController.exerciseDropTargetIndex != null && !dragController.exerciseDropOutOfRange
-        if (slot == null || start == null || !hasTarget || reducedMotionForDrag) {
-            commitExerciseDrag()
+        val hasTarget = !frozen.outOfRange && frozen.targetIndex != null
+        val activeSession = session
+        val isNoOpOrInvalid = activeSession != null && frozen.targetPartId != null && frozen.targetIndex != null && run {
+            val plan = planExerciseDrop(
+                session = activeSession,
+                sourcePartId = frozen.sourcePartId,
+                exerciseId = frozen.exerciseId,
+                scope = frozen.scope,
+                targetPartId = frozen.targetPartId,
+                targetIndex = frozen.targetIndex,
+                targetGroupId = frozen.targetGroupId,
+                outOfRange = frozen.outOfRange,
+            )
+            plan.kind == SessionEditorDropKind.NONE || plan.kind == SessionEditorDropKind.INVALID
+        }
+        if (slot == null || start == null || !hasTarget || isNoOpOrInvalid || reducedMotionForDrag) {
+            commitFrozenExerciseDrag()
             return
         }
         settling = true
         settleFrom = dragController.draggingExerciseOffset
-        settleTo = Offset(0f, slot.top - start.top)
-        scope.launch {
-            // pulido:transicion ed-T18 .ed-list.drag .ed-ex.settle transform 0,34 s --ed-spring (ed-J36, ed-J37)
-            settleProgress.snapTo(0f)
-            settleProgress.animateTo(1f, tween(durationMillis = 340, easing = EdMotion.Spring))
-            commitExerciseDrag()
-            settling = false
+        val viewport = lazyColumnWindowBounds
+        val clampedSlotTop = if (viewport != null) {
+            slot.top.coerceIn(viewport.top, (viewport.bottom - slot.height).coerceAtLeast(viewport.top))
+        } else {
+            slot.top
         }
+        settleTo = Offset(0f, clampedSlotTop - start.top)
+        settleJob = scope.launch {
+            try {
+                settleProgress.snapTo(0f)
+                settleProgress.animateTo(1f, tween(durationMillis = 160, easing = FastOutSlowInEasing))
+                commitFrozenExerciseDrag()
+            } finally {
+                settling = false
+                settleJob = null
+            }
+        }
+    }
+
+    fun cancelExerciseDrag() {
+        settleJob?.cancel()
+        settleJob = null
+        settling = false
+        dragController.cancelExerciseDrag()
     }
 
     if (session == null) {
@@ -672,21 +724,17 @@ fun SessionEditorScreen(
 
     var editorRootBounds by remember { mutableStateOf<Rect?>(null) }
 
-    // Auto-scroll durante drag: si el dedo se acerca al borde superior/inferior
-    // del viewport, scrollea la lista y desplaza los Rect congelados en window
-    // inverso al scroll para mantener hit-testing coherente.
-    LaunchedEffect(draggingExerciseId, draggingPartId, lazyColumnWindowBounds) {
-        if (draggingExerciseId == null && draggingPartId == null) return@LaunchedEffect
-        while (isActive) {
+    // Auto-scroll durante drag: congelado en cuanto el usuario suelta el dedo (settling == true).
+    LaunchedEffect(draggingExerciseId, draggingPartId, settling, lazyColumnWindowBounds) {
+        if (settling || (draggingExerciseId == null && draggingPartId == null)) return@LaunchedEffect
+        while (isActive && !settling) {
             val viewport = lazyColumnWindowBounds
             if (viewport == null) {
                 delay(16)
                 continue
             }
             val pointerY: Float? = when {
-                dragController.draggingExerciseId != null -> {
-                    dragController.currentExercisePointer()?.y
-                }
+                dragController.draggingExerciseId != null -> dragController.currentExercisePointer()?.y
                 dragController.draggingPartId != null -> {
                     val partPointer = dragController.dragPartPointerStartWindow
                     if (partPointer != null) {
@@ -707,9 +755,7 @@ fun SessionEditorScreen(
                 delay(16)
                 continue
             }
-            // pulido:movimiento ed-J31 ed-J35 autoscroll del lienzo: zonas de 150 dp arriba y 170 abajo, hasta 16 dp por cuadro, más rápido cuanto más cerca del borde
-            val rawBounds = lazyColumnWindowBoundsRaw
-            val delta: Float = if (rawBounds == null) 0f else edAutoScrollDelta(pointerY, rawBounds.top, rawBounds.bottom, density.density)
+            val delta = edEditorDragAutoScrollDelta(pointerY, viewport.top, viewport.bottom, density.density)
             if (delta != 0f) {
                 var consumed = 0f
                 listState.scroll { consumed = scrollBy(delta) }
@@ -726,8 +772,8 @@ fun SessionEditorScreen(
         }
     }
 
-    LaunchedEffect(draggingExerciseId, draggingPartId) {
-        if (draggingExerciseId == null && draggingPartId == null) return@LaunchedEffect
+    LaunchedEffect(draggingExerciseId, draggingPartId, settling) {
+        if (settling || (draggingExerciseId == null && draggingPartId == null)) return@LaunchedEffect
         snapshotFlow {
             val window = lazyColumnWindowBounds
             val rows = listState.layoutInfo.visibleItemsInfo.map { item ->
@@ -735,7 +781,7 @@ fun SessionEditorScreen(
             }
             window to rows
         }.collect { (window, rows) ->
-            if (window == null) return@collect
+            if (window == null || settling) return@collect
             val visible = rows.mapNotNull { (key, offset, size) ->
                 key?.let { SessionEditorVisibleItem(it, offset, size) }
             }
@@ -848,10 +894,57 @@ fun SessionEditorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(KpknSurface.canvas)
-                .hazeSource(state = hazeState),
+                .hazeSource(state = hazeState)
+                .onGloballyPositioned { dragHostWindowOrigin = it.positionInWindow() }
+                .sessionEditorDragHost(
+                    registry = gripRegistry,
+                    enabled = !settling && uiState.sheet == SessionEditorSheet.NONE,
+                    hostWindowOriginProvider = { dragHostWindowOrigin },
+                    haptics = dragHaptics,
+                    onBeginDrag = { target, gripRect, pointerWindow ->
+                        when (target) {
+                            is SessionEditorDragTarget.Exercise -> beginExerciseDrag(
+                                partId = target.partId,
+                                exerciseId = target.exerciseId,
+                                pointerWindow = pointerWindow,
+                                explicitScope = target.scope,
+                            )
+                            is SessionEditorDragTarget.Part -> beginPartDrag(
+                                partId = target.partId,
+                                grabRect = currentListGeometry()["header|${target.partId}"] ?: gripRect,
+                                pointerWindow = pointerWindow,
+                            )
+                        }
+                    },
+                    onDragDelta = { target, delta ->
+                        when (target) {
+                            is SessionEditorDragTarget.Exercise -> updateExerciseDrag(delta)
+                            is SessionEditorDragTarget.Part -> dragController.updatePartDrag(delta.y, groupedParts)
+                        }
+                    },
+                    onDragEnd = { target ->
+                        when (target) {
+                            is SessionEditorDragTarget.Exercise -> endExerciseDrag()
+                            is SessionEditorDragTarget.Part -> {
+                                dragController.freezePartDropForSettle()
+                                dragController.commitFrozenPartDrag(groupedParts) { partId, index ->
+                                    viewModel.movePartToIndex(partId, index)
+                                }
+                            }
+                        }
+                    },
+                    onDragCancel = { target ->
+                        when (target) {
+                            is SessionEditorDragTarget.Exercise -> cancelExerciseDrag()
+                            is SessionEditorDragTarget.Part -> dragController.cancelPartDrag()
+                        }
+                    },
+                ),
         ) {
+            CompositionLocalProvider(LocalSessionEditorGripRegistry provides gripRegistry) {
             LazyColumn(
                 state = listState,
+                userScrollEnabled = draggingExerciseId == null && draggingPartId == null,
                 modifier = Modifier
                     .fillMaxSize()
                     .imePadding()
@@ -879,13 +972,26 @@ fun SessionEditorScreen(
                         )
                     }
             items(scrollableListItems, key = { it.stableKey }, contentType = { it::class }) { listItem ->
-                CompositionLocalProvider(LocalEdListDragging provides (draggingExerciseId != null)) {
+                val isItemDragging = when (listItem) {
+                    is SessionListItem.LooseExercise -> draggingExerciseId == listItem.exerciseId
+                    is SessionListItem.PartExercise -> draggingExerciseId == listItem.exerciseId
+                    is SessionListItem.LooseSuperset -> draggingExerciseId != null && listItem.memberIds.any { it == draggingExerciseId }
+                    is SessionListItem.PartSuperset -> draggingExerciseId != null && listItem.memberIds.any { it == draggingExerciseId }
+                    is SessionListItem.PartHeader -> draggingPartId == listItem.partId
+                    else -> false
+                }
+                val rowItemModifier = if (isItemDragging || reducedMotion) {
+                    Modifier
+                } else {
+                    Modifier.animateItem(
+                        fadeInSpec = tween(durationMillis = 220, easing = EdMotion.Standard),
+                        placementSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        fadeOutSpec = tween(durationMillis = 160, easing = EdMotion.Ease),
+                    )
+                }
+                CompositionLocalProvider(LocalEdListDragging provides (draggingExerciseId != null || draggingPartId != null)) {
                 SessionEditorListItem(
-                    itemModifier = Modifier.animateItem(
-                        fadeInSpec = tween(durationMillis = 260, easing = EdMotion.Standard),
-                        placementSpec = tween(durationMillis = 260, easing = EdMotion.Standard),
-                        fadeOutSpec = tween(durationMillis = 200, easing = EdMotion.Ease),
-                    ),
+                    itemModifier = rowItemModifier,
                     listItem = listItem,
                     session = session,
                     groupedParts = groupedParts,
@@ -914,16 +1020,21 @@ fun SessionEditorScreen(
                     onPartContentBoundsReport = { partId, rect ->
                         dragController.setPartContentBounds(partId, rect)
                     },
-                    beginExerciseDrag = ::beginExerciseDrag,
+                    beginExerciseDrag = { pId, exId, ptr -> beginExerciseDrag(pId, exId, ptr) },
                     updateExerciseDrag = ::updateExerciseDrag,
                     endExerciseDrag = ::endExerciseDrag,
-                    cancelExerciseDrag = dragController::cancelExerciseDrag,
-                    beginPartDrag = ::beginPartDrag,
+                    cancelExerciseDrag = ::cancelExerciseDrag,
+                    beginPartDrag = { pId, rect, ptr -> beginPartDrag(pId, rect, ptr) },
                     cancelPartDrag = dragController::cancelPartDrag,
                     projectedShiftFor = ::projectedShiftFor,
                     viewModel = viewModel,
+                    expandedExerciseIds = expandedExerciseIds,
+                    onExerciseExpandedChange = { exId, open ->
+                        expandedExerciseIds = if (open) expandedExerciseIds + exId else expandedExerciseIds - exId
+                    },
                 )
                 }
+            }
             }
             }
         }
@@ -1116,12 +1227,6 @@ fun SessionEditorScreen(
         }
         val previewIsGroup = dragController.draggingExerciseScope == ExerciseDragScope.BLOCK && previewSupersetCount >= 2
         if (previewExercise != null && previewRect != null) {
-            // El hueco punteado donde caería la fila (`.ed-slot`), debajo de la ficha levantada.
-            DragSlotHole(
-                slot = dragController.dragSlotRect,
-                rootBounds = editorRootBounds,
-                modifier = Modifier.zIndex(499f),
-            )
             DragLiftPreview(
                 exercise = previewExercise,
                 exerciseInfo = resolveCatalogInfoForDisplay(previewExercise, exerciseInfoById),

@@ -14,17 +14,17 @@ import org.junit.Test
 class WorkoutStrengthLoadSuggestionTest {
     // POST-RINGS preserves authored loads and explicit calibration; perceived fatigue cannot rewrite them.
     @Test
-    fun `tres series rectas pesadas reducen progresivamente la carga al avanzar`() = runTest {
-        val afterSet1 = suggestion(listOf(CompletedSet("press_0", weight = 100.0, reps = 5, rir = 2)))
-        assertEquals(97.5, afterSet1.suggestedWeight, 0.0)
-        val afterSet2 = suggestion(
+    fun `series rectas en objetivo conservan carga y exceso real reduce al avanzar`() = runTest {
+        val onTarget = suggestion(listOf(CompletedSet("press_0", weight = 100.0, reps = 5, rir = 2)))
+        assertEquals(100.0, onTarget.suggestedWeight, 0.0)
+        val afterOvershoot = suggestion(
             listOf(
                 CompletedSet("press_0", weight = 100.0, reps = 5, rir = 2),
-                CompletedSet("press_1", weight = 97.5, reps = 5, rir = 2),
+                CompletedSet("press_1", weight = 100.0, reps = 5, rir = 0),
             ),
         )
-        assertTrue(afterSet2.suggestedWeight < 97.5)
-        assertTrue(afterSet2.suggestedWeight > 80.0)
+        assertTrue(afterOvershoot.suggestedWeight < 100.0)
+        assertTrue(afterOvershoot.suggestedWeight > 80.0)
     }
 
     @Test
@@ -54,9 +54,11 @@ class WorkoutStrengthLoadSuggestionTest {
     }
 
     @Test
-    fun `una marca drop sin carga distinta ajusta por esfuerzo acumulado`() = runTest {
-        val result = suggestion(listOf(CompletedSet("press_0", weight = 100.0, reps = 5, rir = 2)), drop = true)
-        assertEquals(97.5, result.suggestedWeight, 0.0)
+    fun `una marca drop sin carga distinta ajusta solo ante exceso de esfuerzo`() = runTest {
+        val onTarget = suggestion(listOf(CompletedSet("press_0", weight = 100.0, reps = 5, rir = 2)), drop = true)
+        assertEquals(100.0, onTarget.suggestedWeight, 0.0)
+        val overshoot = suggestion(listOf(CompletedSet("press_0", weight = 100.0, reps = 5, rir = 0)), drop = true)
+        assertTrue(overshoot.suggestedWeight < 100.0)
     }
 
     @Test

@@ -2,7 +2,10 @@ package com.example.kpkn.screens.workout
 
 import com.example.kpkn.data.models.CompletedSet
 import com.example.kpkn.data.models.Exercise
+import com.example.kpkn.data.models.UnilateralSideOrder
 import com.example.kpkn.data.models.effectiveRepRange
+import com.example.kpkn.data.models.effectiveRepRangeForSide
+import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.domain.training.NativeProgressionText
 import java.util.Locale
 
@@ -26,6 +29,10 @@ internal data class RestNextSetSummary(
     val intensityText: String? = null,
     /** Lo siguiente es cardio: el descanso lo anuncia y al terminarlo se pasa a su espacio (iteración 03). */
     val cardio: Boolean = false,
+    /** True cuando la carga siguiente incluye una recomendación de ajuste a la baja. */
+    val isDownwardAdjustment: Boolean = false,
+    /** Explicación breve cuando existe ajuste sugerido. */
+    val adjustmentNote: String? = null,
 ) {
     /** «Serie 2 · 95 kg × 4–6». Sin carga, solo las repeticiones o el tiempo («Serie 2 · 8 reps», «Serie 1 · 45 s»). */
     fun headline(): String {
@@ -79,6 +86,9 @@ internal fun restNextSetSummary(
     justLoggedExerciseId: String?,
     nameOf: (Exercise) -> String,
     suggestedKg: (Exercise, Int) -> Double? = { _, _ -> null },
+    suggestedKgForSide: ((Exercise, Int, String?) -> Double?)? = null,
+    activeStepKey: String? = null,
+    resolvedLoad: ((Exercise, Int, String?) -> ResolvedSetLoadUi?)? = null,
 ): RestNextSetSummary? {
     val exercise = exercises.getOrNull(currentExerciseIdx) ?: return null
     exercise.cardioDetails?.let { cardio ->
@@ -92,15 +102,37 @@ internal fun restNextSetSummary(
     }
     val set = exercise.sets.getOrNull(currentSetIdx) ?: return null
     if (set.isEmptySlot) return null
-    val reps = set.effectiveRepRange()?.format()
-    val seconds = set.targetDuration?.takeIf { it > 0 }
-    val intensity = when {
-        set.targetRIR != null -> "RIR ${set.targetRIR}"
-        set.targetRPE != null -> "RPE ${restIntensityNumber(set.targetRPE!!)}"
+    val parsedStep = activeStepKey?.let(::parseCompletedSetKey)
+    val activeSide = if (exercise.isEffectivelyUnilateral()) {
+        parsedStep
+            ?.takeIf { it.exerciseId == exercise.id && it.setIdx == currentSetIdx && it.side != null }
+            ?.side
+            ?: if (exercise.unilateralSideOrder == UnilateralSideOrder.RIGHT_LEFT) "right" else "left"
+    } else null
+    val sideTarget = when (activeSide) {
+        "right" -> set.rightTarget ?: set.leftTarget
+        "left" -> set.leftTarget ?: set.rightTarget
         else -> null
     }
-    val load = set.weight?.takeIf { it > 0.0 } ?: suggestedKg(exercise, currentSetIdx)?.takeIf { it > 0.0 }
+    val reps = set.effectiveRepRangeForSide(activeSide)?.format()
+    val seconds = (sideTarget?.targetDuration ?: set.targetDuration)?.takeIf { it > 0 }
+    val effectiveRir = sideTarget?.targetRIR ?: set.targetRIR
+    val effectiveRpe = sideTarget?.targetRPE ?: set.targetRPE
+    val intensity = when {
+        effectiveRir != null -> "RIR $effectiveRir"
+        effectiveRpe != null -> "RPE ${restIntensityNumber(effectiveRpe)}"
+        else -> null
+    }
+    val resolvedUi = resolvedLoad?.invoke(exercise, currentSetIdx, activeSide)
+    val resolvedSuggested = resolvedUi?.weightKg?.takeIf { it > 0.0 }
+        ?: (suggestedKgForSide?.invoke(exercise, currentSetIdx, activeSide)
+            ?: suggestedKg(exercise, currentSetIdx))?.takeIf { it > 0.0 }
+    val load = resolvedSuggested ?: (sideTarget?.weight ?: set.weight)?.takeIf { it > 0.0 }
     val otherExercise = justLoggedExerciseId != null && justLoggedExerciseId != exercise.id
+    val downward = resolvedUi?.isDownwardAdjustment == true && resolvedUi.isFromDraft != true
+    val note = if (downward) {
+        resolvedUi?.reason?.takeIf { it.isNotBlank() } ?: "Sugerido · ajuste"
+    } else null
     return RestNextSetSummary(
         setNumber = currentSetIdx + 1,
         setTotal = exercise.sets.size,
@@ -109,6 +141,8 @@ internal fun restNextSetSummary(
         repsText = reps,
         durationSeconds = if (reps == null) seconds else null,
         intensityText = intensity,
+        isDownwardAdjustment = downward,
+        adjustmentNote = note,
     )
 }
 

@@ -49,12 +49,19 @@ fun KpknBrandSplash(
     val finished by rememberUpdatedState(onFinished)
     var leaving by remember { mutableStateOf(false) }
     var skippable by remember { mutableStateOf(false) }
+    var finishedSent by remember { mutableStateOf(false) }
+    fun notifyFinishedOnce() {
+        if (!finishedSent) {
+            finishedSent = true
+            finished()
+        }
+    }
 
     val alpha by animateFloatAsState(
         targetValue = if (leaving) 0f else 1f,
         animationSpec = tween(durationMillis = FADE_OUT_MS),
         label = "kpknSplashFade",
-        finishedListener = { if (leaving) finished() },
+        finishedListener = { if (leaving) notifyFinishedOnce() },
     )
     LaunchedEffect(Unit) {
         delay(SKIP_AFTER_MS)
@@ -65,14 +72,26 @@ fun KpknBrandSplash(
         delay((anim.dur * 1000f).toLong() + HOLD_AFTER_ANIMATION_MS)
         leaving = true
     }
+    LaunchedEffect(leaving) {
+        if (leaving) {
+            delay(FADE_OUT_MS + 100L)
+            notifyFinishedOnce()
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .graphicsLayer { this.alpha = alpha }
             .background(SplashInk)
-            // Siempre captura los toques: mientras suena la animación no debe llegar ninguno a la app de debajo.
-            .pointerInput(Unit) { detectTapGestures { if (skippable) leaving = true } }
+            // Captura los toques solo mientras está activo; al empezar a desvanecerse los libera hacia la app.
+            .then(
+                if (!leaving) {
+                    Modifier.pointerInput(Unit) { detectTapGestures { if (skippable) leaving = true } }
+                } else {
+                    Modifier
+                },
+            )
             .semantics { contentDescription = "KPKN" },
     ) {
         KpknMotion(

@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
@@ -38,6 +39,8 @@ internal fun LiveCalibrationResult(
     state: WorkoutUiState, exercise: Exercise, completed: CompletedSet,
     record: CalibrationDecisionRecord?, program: LiveAmrapProgramPreview,
     onResolve: (String, CalibrationStatus) -> Unit, onContinue: () -> Unit, onEdit: () -> Unit,
+    restRemainingSeconds: Int? = null,
+    onOpenRest: (() -> Unit)? = null,
 ) {
     val ink = Color(0xFFF2EEE6)
     val muted = ink.copy(alpha = .65f)
@@ -80,7 +83,9 @@ internal fun LiveCalibrationResult(
     val faint = Color(0xFF92908A)
     val compact = liveSessionCardHeight() < 440.dp
     val inset = if (compact) 15.dp else 18.dp
-    val effort = completed.rir?.let { "RIR $it" } ?: completed.rpe?.let { "RPE ${finishNumber(it)}" }
+    val effort = completed.rir?.let { "RIR $it" }
+        ?: completed.rpe?.let { "RPE ${finishNumber(it)}" }
+        ?: if (completed.isFailure || completed.actualIntensityMode == IntensityMode.FAILURE) "Fallo" else null
     val proposalKg = when {
         record?.apre != null && d?.type != CalibrationDecisionType.NOT_APPLIED -> record.apre.set4LoadKg
         else -> d?.affectedSets?.firstOrNull { it.setId in compatible }?.afterKg ?: d?.capacityKg
@@ -145,8 +150,30 @@ internal fun LiveCalibrationResult(
     }
     Column(Modifier.fillMaxSize().background(Color(0xFF111111)).testTag("calibration-result")) {
         Column(Modifier.weight(1f).fillMaxWidth().padding(start = inset, end = inset, top = if (compact) 9.dp else 13.dp)) {
-            Row(Modifier.fillMaxWidth().height(if (compact) 27.dp else 29.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().height(if (compact) 27.dp else 29.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(kicker, Modifier.weight(1f), style = body(9).copy(letterSpacing = .65.sp, lineHeight = 12.sp), color = muted)
+                if (state.isRestTimerRunning && state.isRestMinimized && onOpenRest != null && restRemainingSeconds != null) {
+                    val restClock = com.example.kpkn.ui.design.KpknSetFormat.rest(restRemainingSeconds.coerceAtLeast(0))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF1F2A38))
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenRest)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .testTag("calibration-rest-pill"),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Descanso · $restClock",
+                            style = body(10).copy(fontWeight = FontWeight.SemiBold, lineHeight = 12.sp),
+                            color = Color(0xFF9EC5FF),
+                        )
+                    }
+                }
                 Text(status, style = body(9).copy(lineHeight = 12.sp), color = muted, modifier = Modifier.testTag("calibration-status"))
             }
             Column(Modifier.weight(1f).fillMaxWidth().testTag("calibration-result-body"),
@@ -229,12 +256,27 @@ internal fun LiveCalibrationResult(
         Box(Modifier.fillMaxWidth().heightIn(min = if (compact) 51.dp else 57.dp)
             .padding(start = inset, end = inset, top = if (compact) 4.dp else 6.dp, bottom = if (compact) 9.dp else 12.dp),
             contentAlignment = androidx.compose.ui.Alignment.Center) {
+            val isHoldProposal = proposalKg != null && kotlin.math.abs(proposalKg - completed.weight) <= 0.05
             if (record?.status == CalibrationStatus.PROPOSED && record.apre != null && !apreContract.canApply) {
                 RestRef02Button("Revisar APRE", onEdit, primary = true, modifier = Modifier.fillMaxWidth(),
                     tag = "calibration-review", enabled = !busy, height = 48.dp, radius = 16.dp)
-            } else if (record?.status == CalibrationStatus.PROPOSED && d?.type != CalibrationDecisionType.NOT_APPLIED) {
+            } else if (record?.status == CalibrationStatus.PROPOSED && d?.type != CalibrationDecisionType.NOT_APPLIED && !isHoldProposal) {
                 RestRef02Button("Aplicar propuesta", { onResolve(record.id, CalibrationStatus.APPLIED) }, primary = true,
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = applyLabel }, tag = "calibration-apply", enabled = !busy, height = 48.dp, radius = 16.dp)
+            } else if (record?.status == CalibrationStatus.PROPOSED && d?.type != CalibrationDecisionType.NOT_APPLIED && isHoldProposal) {
+                RestRef02Button(
+                    "Continuar (${finishNumber(completed.weight)} kg)",
+                    {
+                        onResolve(record.id, CalibrationStatus.APPLIED)
+                        onContinue()
+                    },
+                    primary = true,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = applyLabel },
+                    tag = "calibration-continue",
+                    enabled = !busy,
+                    height = 48.dp,
+                    radius = 16.dp,
+                )
             } else {
                 RestRef02Button("Continuar", onContinue, primary = true, modifier = Modifier.fillMaxWidth(), tag = "calibration-continue", enabled = !busy, height = 48.dp, radius = 16.dp)
             }

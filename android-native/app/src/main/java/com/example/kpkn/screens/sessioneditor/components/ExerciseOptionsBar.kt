@@ -158,7 +158,7 @@ internal fun ExerciseOptionsBar(
                             val nextTrackRom = !current.trackRom
                             val defaultRom = if (nextTrackRom && current.plannedRom == null) {
                                 com.example.kpkn.domain.workout.RomTargetCatalog.defaultForMode(
-                                    com.example.kpkn.data.models.RomScaleMode.QUALITATIVE,
+                                    com.example.kpkn.data.models.RomScaleMode.PERCENT,
                                 )
                             } else {
                                 current.plannedRom
@@ -351,7 +351,7 @@ internal fun ExerciseModeSheet(
     apreExitPreview: String? = null,
     onExitApre: (() -> Unit)? = null,
 ) {
-    var selected by remember(current) { mutableStateOf(current) }
+    var selected by remember(current, hasApreBlock) { mutableStateOf<TrainingMode?>(if (hasApreBlock) null else current) }
     EdSheet(onDismiss = onDismiss) {
         // pulido:ed-J05 closeLayer(cb): la hoja baja (230 ms) y después se aplica el modo elegido
         val close = LocalEdSheetClose.current
@@ -364,10 +364,12 @@ internal fun ExerciseModeSheet(
             hasInvalidApreBlock = hasInvalidApreBlock,
             apreExitPreview = apreExitPreview,
             onConfirm = {
+                val chosen = selected
                 close {
                     when {
-                        hasApreBlock && selected == TrainingMode.REPS -> onExitApre?.invoke() ?: onDismiss()
-                        selected != current -> onSelect(selected)
+                        hasApreBlock && chosen == TrainingMode.REPS -> onExitApre?.invoke() ?: onDismiss()
+                        hasApreBlock && chosen == null -> onDismiss()
+                        chosen != null && (chosen != current || hasApreBlock) -> onSelect(chosen)
                         else -> onDismiss()
                     }
                 }
@@ -380,7 +382,7 @@ internal fun ExerciseModeSheet(
 @Composable
 internal fun ExerciseModeSheetBody(
     current: TrainingMode,
-    selected: TrainingMode = current,
+    selected: TrainingMode? = null,
     onSelect: (TrainingMode) -> Unit,
     onConfirm: () -> Unit = {},
     onSelectApre: (() -> Unit)? = null,
@@ -388,11 +390,12 @@ internal fun ExerciseModeSheetBody(
     hasInvalidApreBlock: Boolean = false,
     apreExitPreview: String? = null,
 ) {
+    val effectiveSelected = selected ?: if (hasApreBlock) null else current
     val apreModePreview = when {
-        hasApreBlock && selected == TrainingMode.REPS ->
+        hasApreBlock && effectiveSelected == TrainingMode.REPS ->
             apreExitPreview ?: "Vista previa: se conservan las cuatro series, cargas y objetivos; S3 deja de ajustar S4 y se retira la calibración APRE."
-        hasApreBlock && selected != current ->
-            "Vista previa: se retiran el marcador y las reglas APRE S1–S4; se conservan las series, cargas y objetivos antes de aplicar ${trainingModeLabel(selected)}."
+        hasApreBlock && effectiveSelected != null ->
+            "Vista previa: se retiran el marcador y las reglas APRE S1–S4; se conservan las series, cargas y objetivos antes de aplicar ${trainingModeLabel(effectiveSelected)}."
         else -> null
     }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -402,24 +405,26 @@ internal fun ExerciseModeSheetBody(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             exerciseModeOptions.forEach { (mode, label, description) ->
+                val isChecked = effectiveSelected != null && mode == effectiveSelected
                 EdMenuRow(
                     title = label,
                     subtitle = if (mode == TrainingMode.REPS && hasApreBlock) {
                         "Salir de APRE y conservar sus cuatro series como repeticiones fijas."
                     } else description,
-                    checked = mode == selected,
-                    description = if (mode == selected) "$label, ${if (mode == current) "modo actual" else "modo elegido"}" else label,
+                    checked = isChecked,
+                    description = if (isChecked) "$label, ${if (!hasApreBlock && mode == current) "modo actual" else "modo elegido"}" else label,
                     onClick = { onSelect(mode) },
                 )
             }
             onSelectApre?.let { selectApre ->
+                val isApreChecked = hasApreBlock && effectiveSelected == null
                 EdMenuRow(
                     title = if (hasInvalidApreBlock) "Revisar APRE" else "APRE",
                     subtitle = if (hasInvalidApreBlock) "El marcador está dañado. Reparar crea cuatro series APRE con IDs distintos."
                     else if (hasApreBlock) "Editar la variante y los objetivos S1–S4 del bloque APRE activo."
                     else "Bloque de cuatro series APRE 3, 6 o 10; calcula S1–S4 desde la referencia del ejercicio.",
-                    checked = hasApreBlock,
-                    description = if (hasInvalidApreBlock) "Revisar o reparar bloque APRE" else if (hasApreBlock) "APRE activo" else "Elegir el modo de series APRE",
+                    checked = isApreChecked,
+                    description = if (hasInvalidApreBlock) "Revisar o reparar bloque APRE" else if (isApreChecked) "APRE activo" else "Elegir el modo de series APRE",
                     onClick = selectApre,
                 )
             }
@@ -429,10 +434,11 @@ internal fun ExerciseModeSheetBody(
         }
         EdPrimaryButton(
             text = when {
-                hasApreBlock && hasInvalidApreBlock && selected == TrainingMode.REPS -> "Salir de APRE con esta previsualización"
-                hasApreBlock && selected == TrainingMode.REPS -> "Salir de APRE y conservar las cuatro series"
-                selected == current -> "Listo"
-                else -> "Aplicar ${trainingModeLabel(selected)}"
+                hasApreBlock && hasInvalidApreBlock && effectiveSelected == TrainingMode.REPS -> "Salir de APRE con esta previsualización"
+                hasApreBlock && effectiveSelected == TrainingMode.REPS -> "Salir de APRE y conservar las cuatro series"
+                hasApreBlock && effectiveSelected == null -> "Listo"
+                effectiveSelected == null || (!hasApreBlock && effectiveSelected == current) -> "Listo"
+                else -> "Aplicar ${trainingModeLabel(effectiveSelected)}"
             },
             onClick = onConfirm,
         )

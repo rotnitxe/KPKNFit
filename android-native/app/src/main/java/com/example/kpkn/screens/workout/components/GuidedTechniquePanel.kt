@@ -109,7 +109,7 @@ internal fun GuidedTechniquePanel(
         }
         principal?.let { LiveSheetInlineNote("Principal: $it") }
         GuidedSkipAction(
-            text = "Terminar técnica con lo realizado",
+            text = "Omitir resto",
             onClick = { confirmSkipTechnique = true },
         )
     }

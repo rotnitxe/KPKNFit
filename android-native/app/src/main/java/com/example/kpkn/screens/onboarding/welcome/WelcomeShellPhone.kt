@@ -53,7 +53,7 @@ internal data class WelcomePhoneGeometry(
 }
 
 internal fun welcomePhoneGeometry(bodyHeight: Float): WelcomePhoneGeometry {
-    val bezel = (bodyHeight * 0.0125f).coerceIn(4f, 8f)
+    val bezel = (bodyHeight * 0.011f).coerceIn(4f, 6.5f)
     val displayHeight = bodyHeight - 2f * bezel
     val displayWidth = displayHeight * WelcomeSceneSize.width.value / WelcomeSceneSize.height.value
     val displayRadius = displayWidth * 0.125f
@@ -68,21 +68,21 @@ internal fun welcomePhoneGeometry(bodyHeight: Float): WelcomePhoneGeometry {
     )
 }
 
-private val MetalTop = Color(0xFF3A3B3F)
-private val MetalMid = Color(0xFF17181A)
-private val MetalBottom = Color(0xFF2A2B2F)
+private val MetalTop = Color(0xFF3E4046)
+private val MetalMid = Color(0xFF17181B)
+private val MetalBottom = Color(0xFF282A2F)
 private val BezelBlack = Color(0xFF050506)
-private val KeyMetal = Color(0xFF2E2F33)
 
 /**
- * Un teléfono con [screen] dentro. Si [description] no es null, TODO el teléfono es una sola entidad semántica
- * con esa descripción (TalkBack no entra en la escena); si es null es decorativo y no se anuncia.
+ * Un teléfono moderno de bisel ultrafino con [screen] dentro. Si [description] no es null, TODO el teléfono es una sola
+ * entidad semántica con esa descripción (TalkBack no entra en la escena); si es null es decorativo y no se anuncia.
  */
 @Composable
 internal fun WelcomePhone(
     bodyHeight: Dp,
     description: String?,
     modifier: Modifier = Modifier,
+    accent: Color = Color.White,
     screen: @Composable () -> Unit,
 ) {
     val g = remember(bodyHeight) { welcomePhoneGeometry(bodyHeight.value) }
@@ -98,32 +98,39 @@ internal fun WelcomePhone(
                 }
             },
     ) {
-        // Cuerpo: metal oscuro con un filete de luz que cae de la esquina superior izquierda.
+        // Chasis titanio oscuro sin botones salientes y con reflejo ambiental del acento activo.
         Box(
             Modifier
                 .matchParentSize()
-                .shadow(22.dp, bodyShape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
+                .shadow(
+                    elevation = 28.dp,
+                    shape = bodyShape,
+                    clip = false,
+                    ambientColor = accent.copy(alpha = 0.22f),
+                    spotColor = Color.Black,
+                )
                 .clip(bodyShape)
                 .background(Brush.verticalGradient(listOf(MetalTop, MetalMid, MetalBottom)))
                 .border(
                     1.dp,
                     Brush.linearGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.26f)),
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.44f),
+                            accent.copy(alpha = 0.16f),
+                            Color.White.copy(alpha = 0.24f),
+                        ),
                         start = Offset.Zero,
                         end = Offset(g.bodyWidth * 2f, g.bodyHeight),
                     ),
                     bodyShape,
                 ),
         )
-        // Teclas laterales: dos filetes que asoman por el borde derecho.
-        Box(Modifier.align(Alignment.TopEnd).offset(x = 1.5.dp, y = (g.bodyHeight * 0.20f).dp).size(2.5.dp, (g.bodyHeight * 0.075f).dp).clip(RoundedCornerShape(1.dp)).background(KeyMetal))
-        Box(Modifier.align(Alignment.TopEnd).offset(x = 1.5.dp, y = (g.bodyHeight * 0.30f).dp).size(2.5.dp, (g.bodyHeight * 0.045f).dp).clip(RoundedCornerShape(1.dp)).background(KeyMetal))
-        // Bisel negro y, dentro, la pantalla.
+        // Bisel negro ultrafino y, dentro, la pantalla de borde a borde.
         Box(
             Modifier
                 .matchParentSize()
-                .padding(1.5.dp)
-                .clip(RoundedCornerShape((g.bodyRadius - 1.5f).dp))
+                .padding(1.2.dp)
+                .clip(RoundedCornerShape((g.bodyRadius - 1.2f).dp))
                 .background(BezelBlack),
         )
         Box(
@@ -134,27 +141,27 @@ internal fun WelcomePhone(
                 .background(WelcomeScenePalette.screen),
         ) {
             screen()
-            // Un destello casi imperceptible en la esquina superior izquierda: el cristal, sin adornos.
+            // Destello diagonal muy suave sobre el cristal.
             Box(
                 Modifier.matchParentSize().background(
                     Brush.linearGradient(
-                        0f to Color.White.copy(alpha = 0.045f),
-                        0.42f to Color.Transparent,
+                        0f to Color.White.copy(alpha = 0.055f),
+                        0.38f to Color.Transparent,
                         start = Offset.Zero,
-                        end = Offset(g.displayWidth * 2.2f, g.displayHeight * 0.9f),
+                        end = Offset(g.displayWidth * 2.1f, g.displayHeight * 0.85f),
                     ),
                 ),
             )
-            // Cámara frontal (punch-hole).
-            val hole = (g.displayWidth * 0.034f).dp
+            // Cámara frontal discreta (punch-hole).
+            val hole = (g.displayWidth * 0.032f).dp
             Box(
                 Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = (g.displayWidth * 0.046f).dp)
+                    .padding(top = (g.displayWidth * 0.044f).dp)
                     .size(hole)
                     .clip(CircleShape)
                     .background(Color.Black)
-                    .border(0.8.dp, Color(0xFF1B2230), CircleShape),
+                    .border(0.75.dp, Color(0xFF1E2533), CircleShape),
             )
         }
     }

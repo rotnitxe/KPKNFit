@@ -131,4 +131,59 @@ object PlateDetector {
         }
         return picked
     }
+
+    /**
+     * Propone candidatos cerca de anclas alternativas (hombros/caderas/codos) cuando las muñecas están ocultas,
+     * o en todo el cuadro con una ventana amplia de radio.
+     */
+    fun proposeNearAnchors(
+        frame: LumaFrame,
+        anchorsPx: List<Pair<Float, Float>>,
+        expectedRadiusPx: Float,
+        max: Int = 3,
+        config: PlateDetectorConfig = PlateDetectorConfig(roiRadii = 5.0, proximityRadii = 2.2),
+    ): List<PlateCandidate> = propose(frame, anchorsPx, expectedRadiusPx, max, config)
+}
+
+/**
+ * Consenso temporal multi-fotograma para validar automáticamente una propuesta de disco antes de rastrearla.
+ * Evita fijarse en discos estáticos del rack o falsos círculos de un solo fotograma.
+ */
+class MultiFramePlateConsensus(
+    private val requiredMatches: Int = 3,
+    private val maxCenterShiftRadii: Double = 0.65,
+    private val maxRadiusDeltaRatio: Double = 0.10,
+) {
+    private val cluster = ArrayList<PlateCandidate>()
+
+    /** Registra los candidatos de un fotograma; devuelve el candidato consensuado al alcanzar [requiredMatches]. */
+    fun observe(candidates: List<PlateCandidate>, minCoverage: Float = 0.40f): PlateCandidate? {
+        val qualifying = candidates.filter { it.coverage >= minCoverage && it.r > 0f }
+        if (qualifying.isEmpty()) {
+            cluster.clear()
+            return null
+        }
+        if (cluster.isEmpty()) {
+            cluster.add(qualifying.first())
+            return if (requiredMatches <= 1) cluster.first() else null
+        }
+        val anchor = cluster.last()
+        val match = qualifying.firstOrNull { cand ->
+            val shift = hypot((cand.cx - anchor.cx).toDouble(), (cand.cy - anchor.cy).toDouble())
+            val radDelta = abs(cand.r - anchor.r).toDouble() / anchor.r.toDouble()
+            shift <= maxCenterShiftRadii * anchor.r && radDelta <= maxRadiusDeltaRatio
+        }
+        if (match == null) {
+            cluster.clear()
+            cluster.add(qualifying.first())
+            return null
+        }
+        cluster.add(match)
+        if (cluster.size < requiredMatches) return null
+        return cluster.maxByOrNull { it.score }
+    }
+
+    fun reset() {
+        cluster.clear()
+    }
 }

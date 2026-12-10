@@ -45,18 +45,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseSet
+import com.example.kpkn.data.models.IntensityMetric
 import com.example.kpkn.data.models.TrainingMode
 import com.example.kpkn.data.models.UnilateralIntensityMode
 import com.example.kpkn.data.models.UnilateralSideOrder
 import com.example.kpkn.data.models.UnilateralTarget
 import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.domain.calculations.calculateSuggestedLoad
+import com.example.kpkn.domain.training.resolveLiveApreBlock
 import com.example.kpkn.screens.onboarding.design.WizardColors
 import com.example.kpkn.screens.sessioneditor.RestBundleDialog
 import com.example.kpkn.screens.sessioneditor.SideOrderChip
+import com.example.kpkn.screens.sessioneditor.apreExitPreview
+import com.example.kpkn.screens.sessioneditor.components.ApreBlockSheet
 import com.example.kpkn.screens.sessioneditor.components.InlineSetRow
 import com.example.kpkn.screens.sessioneditor.components.AmrapSetFocus
 import com.example.kpkn.screens.sessioneditor.components.RmSetFocus
+import com.example.kpkn.screens.sessioneditor.withoutApreBlock
 import com.example.kpkn.screens.sessioneditor.components.ExerciseModeSheet
 import com.example.kpkn.screens.sessioneditor.components.SetRestControl
 import com.example.kpkn.screens.sessioneditor.components.SetRowPresentation
@@ -123,17 +128,23 @@ internal fun LiveEditSeriesBody(
     initialSetIndex: Int,
     onUpdateExercise: ((Exercise) -> Exercise) -> Unit,
     onOpenSmartLoad: () -> Unit,
+    completedSetCount: Int = 0,
+    defaultEffortMetric: IntensityMetric = IntensityMetric.RIR,
 ) {
     val unilateral = exercise.isEffectivelyUnilateral()
     val sets = exercise.sets
     val orderedSides = if (exercise.unilateralSideOrder == UnilateralSideOrder.RIGHT_LEFT) listOf("R", "L") else listOf("L", "R")
     val sharedSides = exercise.unilateralIntensityMode == UnilateralIntensityMode.SHARED
-    var selectedId by rememberSaveable(exercise.id) { mutableStateOf<String?>(null) }
-    var selectedSide by rememberSaveable(exercise.id) { mutableStateOf(orderedSides.first()) }
+    var selectedId by rememberSaveable(exercise.id, initialSetIndex) { mutableStateOf<String?>(null) }
+    var selectedSide by rememberSaveable(exercise.id, initialSetIndex) { mutableStateOf(orderedSides.first()) }
     var showRest by remember { mutableStateOf(false) }
     var showOptions by remember { mutableStateOf(false) }
     var showLaterality by remember { mutableStateOf(false) }
+    var showApreSheet by remember { mutableStateOf(false) }
     var pendingApply by remember { mutableStateOf<PendingApplyAll?>(null) }
+    val apreBlock = remember(exercise.id, exercise.apreBlock, exercise.sets) { resolveLiveApreBlock(exercise) }
+    val apreNeedsReview = exercise.apreBlock != null && apreBlock == null
+    val apreExitSummary = remember(exercise) { exercise.apreExitPreview().summary }
 
     val selectedIndex = sets.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
         ?: initialSetIndex.coerceIn(0, (sets.size - 1).coerceAtLeast(0))
@@ -215,7 +226,17 @@ internal fun LiveEditSeriesBody(
         ) {
             LiveEditModePill(
                 mode = exercise.trainingMode,
+                apreLabel = when {
+                    apreBlock != null -> "APRE ${apreBlock.variant.xrmReps}"
+                    apreNeedsReview -> "APRE · revisar"
+                    else -> null
+                },
+                hasApreBlock = apreBlock != null || apreNeedsReview,
+                hasInvalidApreBlock = apreNeedsReview,
+                apreExitPreview = apreExitSummary,
                 onSelect = { mode -> onUpdateExercise { it.withTrainingMode(mode) } },
+                onSelectApre = { showApreSheet = true },
+                onExitApre = { onUpdateExercise { it.withoutApreBlock() } },
             )
             if (unilateral) Text("Unilateral", style = KpknType.caption, color = WizardColors.textMuted)
             KpknIconButton(icon = KpknLineIcons.More, contentDescription = "Más opciones del ejercicio",
@@ -540,6 +561,17 @@ internal fun LiveEditSeriesBody(
             onDismiss = { pendingApply = null },
         )
     }
+
+    if (showApreSheet) {
+        ApreBlockSheet(
+            exercise = exercise,
+            onApply = onUpdateExercise,
+            onDismiss = { showApreSheet = false },
+            onOpenSmartLoad = onOpenSmartLoad,
+            defaultEffortMetric = defaultEffortMetric,
+            preservedSetIds = if (completedSetCount > 0) sets.take(completedSetCount).map { it.id } else emptyList(),
+        )
+    }
 }
 
 /** Confirmación pendiente de «Aplicar a todas»: cuántas series cambian y la copia que se hace al confirmar. */
@@ -560,14 +592,24 @@ private fun LiveEditSectionLabel(title: String, note: String, modifier: Modifier
 
 /** Píldora visual de 44 dp con objetivo táctil de 48 dp y confirmación común B4. */
 @Composable
-private fun LiveEditModePill(mode: TrainingMode, onSelect: (TrainingMode) -> Unit) {
+private fun LiveEditModePill(
+    mode: TrainingMode,
+    onSelect: (TrainingMode) -> Unit,
+    apreLabel: String? = null,
+    hasApreBlock: Boolean = false,
+    hasInvalidApreBlock: Boolean = false,
+    apreExitPreview: String? = null,
+    onSelectApre: (() -> Unit)? = null,
+    onExitApre: (() -> Unit)? = null,
+) {
     var open by remember { mutableStateOf(false) }
+    val displayLabel = apreLabel ?: trainingModeLabel(mode)
     Box {
         Box(
             modifier = Modifier
                 .heightIn(min = 48.dp)
                 .testTag(LIVE_EDIT_MODE_TAG)
-                .semantics { contentDescription = "Modo: ${trainingModeLabel(mode)}" }
+                .semantics { contentDescription = "Modo: $displayLabel" }
                 .clickable(role = Role.Button) { open = true },
             contentAlignment = Alignment.Center,
         ) {
@@ -580,7 +622,7 @@ private fun LiveEditModePill(mode: TrainingMode, onSelect: (TrainingMode) -> Uni
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(trainingModeLabel(mode), style = KpknType.chip, color = WizardColors.text, maxLines = 1)
+                Text(displayLabel, style = KpknType.chip, color = WizardColors.text, maxLines = 1)
                 Icon(KpknLineIcons.ChevronDown, contentDescription = null, tint = WizardColors.text, modifier = Modifier.size(14.dp))
             }
         }
@@ -591,6 +633,21 @@ private fun LiveEditModePill(mode: TrainingMode, onSelect: (TrainingMode) -> Uni
                 onSelect(selected)
             },
             onDismiss = { open = false },
+            onSelectApre = onSelectApre?.let { openApre ->
+                {
+                    open = false
+                    openApre()
+                }
+            },
+            hasApreBlock = hasApreBlock,
+            hasInvalidApreBlock = hasInvalidApreBlock,
+            apreExitPreview = apreExitPreview,
+            onExitApre = onExitApre?.let { exitApre ->
+                {
+                    open = false
+                    exitApre()
+                }
+            },
         )
     }
 }

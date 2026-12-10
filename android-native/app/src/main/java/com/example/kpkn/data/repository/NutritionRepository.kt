@@ -25,6 +25,7 @@ import com.example.kpkn.domain.nutrition.RecipeCalculator
 import com.example.kpkn.domain.nutrition.NutrientBasis
 import com.example.kpkn.domain.nutrition.HouseholdPortions
 import com.example.kpkn.domain.nutrition.NutritionGoalResolver
+import com.example.kpkn.domain.nutrition.resolveHistoricalEvidenceSnapshot
 import com.example.kpkn.domain.nutrition.NutritionGoalSource
 import com.example.kpkn.domain.nutrition.SemanticPortionRetriever
 import com.example.kpkn.domain.nutrition.SmartFoodResolver
@@ -930,15 +931,111 @@ class NutritionRepository private constructor(
         if (normalizedDate.isBlank()) return null
         val parsedDate = runCatching { LocalDate.parse(normalizedDate) }.getOrNull() ?: return null
         val existing = db.nutritionDao().getDailyGoalSnapshot(normalizedDate)?.toDailyGoalSnapshot()
-        val forecast = plan?.let { planDayTargetForDate(it, parsedDate, NutritionGoalSource.PLAN_FORECAST) }
-        return NutritionGoalResolver.resolve(
+        val effectivePlan = plan ?: db.nutritionDao().getActiveState()?.activePlanId?.let { activeId ->
+            db.nutritionDao().getAllPlans().firstOrNull { it.id == activeId }?.toNutritionPlan()
+        }
+        val today = LocalDate.now()
+        val forecast = effectivePlan?.let { planDayTargetForDate(it, parsedDate, NutritionGoalSource.PLAN_FORECAST) }
+        val resolved = NutritionGoalResolver.resolve(
             date = parsedDate,
-            today = LocalDate.now(),
+            today = today,
             snapshot = existing,
             todayForecast = forecast,
             planForecast = forecast,
             capturedAtEpochMs = System.currentTimeMillis(),
         ).fixSnapshot
+        if (resolved != null || existing != null || !parsedDate.isBefore(today)) return resolved
+
+        val allSnapshots = db.nutritionDao().getAllDailyGoalSnapshots().mapNotNull { it.toDailyGoalSnapshot() }
+        return resolveHistoricalEvidenceSnapshot(
+            date = parsedDate,
+            today = today,
+            activePlan = effectivePlan,
+            existingSnapshots = allSnapshots,
+            capturedAtEpochMs = System.currentTimeMillis(),
+        )
+    }
+
+    /**
+     * Fija el snapshot del día actual si aún no existe y recupera en Room snapshots de días pasados
+     * con comidas registradas cuando existe evidencia histórica del plan vigente. Nunca sobrescribe filas existentes.
+     */
+    suspend fun ensureTodayAndLoggedDaySnapshots() = foodSaveMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val plan = activeNutritionPlan ?: db.nutritionDao().getActiveState()?.activePlanId?.let { activeId ->
+                db.nutritionDao().getAllPlans().firstOrNull { it.id == activeId }?.toNutritionPlan()
+            } ?: return@withContext
+            val dao = db.nutritionDao()
+            val today = LocalDate.now()
+            val allSnapshots = dao.getAllDailyGoalSnapshots().mapNotNull { it.toDailyGoalSnapshot() }.toMutableList()
+            val snapshotDates = allSnapshots.mapTo(mutableSetOf()) { it.date.trim().take(10) }
+            val insertedList = mutableListOf<DailyGoalSnapshot>()
+            val nowMs = System.currentTimeMillis()
+
+            val todayKey = today.toString()
+            if (todayKey !in snapshotDates) {
+                val todayTarget = planDayTargetForDate(plan, today, NutritionGoalSource.TODAY_FORECAST)
+                if (todayTarget.hasGoalValues()) {
+                    val todaySnapshot = dailyGoalSnapshotOf(todayTarget, today, nowMs)
+                    if (dao.insertDailyGoalSnapshot(todaySnapshot.toEntity()) != -1L) {
+                        allSnapshots += todaySnapshot
+                        snapshotDates += todayKey
+                        insertedList += todaySnapshot
+                    }
+                }
+            }
+
+            val loggedDates = _nutritionLogs.value
+                .asSequence()
+                .filter { it.status != NutritionStatus.PLANNED && it.foods.sumOf { f -> f.calories } > 0.0 }
+                .mapNotNull { runCatching { LocalDate.parse(it.date.take(10)) }.getOrNull() }
+                .distinct()
+                .sorted()
+                .toList()
+            for (date in loggedDates) {
+                if (!date.isBefore(today) || date.toString() in snapshotDates) continue
+                val recovered = resolveHistoricalEvidenceSnapshot(
+                    date = date,
+                    today = today,
+                    activePlan = plan,
+                    existingSnapshots = allSnapshots,
+                    capturedAtEpochMs = nowMs,
+                ) ?: continue
+                if (dao.insertDailyGoalSnapshot(recovered.toEntity()) != -1L) {
+                    allSnapshots += recovered
+                    snapshotDates += recovered.date
+                    insertedList += recovered
+                }
+            }
+
+            if (insertedList.isNotEmpty()) {
+                _dailyGoalSnapshots.update { current ->
+                    val existingKeys = current.mapTo(mutableSetOf()) { it.date.trim().take(10) }
+                    current + insertedList.filterNot { it.date in existingKeys }
+                }
+            }
+        }
+    }
+
+    /** Fija de forma segura el snapshot de hoy al detectar un cambio de día calendario en la UI. */
+    fun ensureTodayGoalSnapshotPinned(todayDate: LocalDate = LocalDate.now()) {
+        val plan = activeNutritionPlan ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                foodSaveMutex.withLock {
+                    val todayKey = todayDate.toString()
+                    if (db.nutritionDao().getDailyGoalSnapshot(todayKey) != null) return@withLock
+                    val target = planDayTargetForDate(plan, todayDate, NutritionGoalSource.TODAY_FORECAST)
+                    if (!target.hasGoalValues()) return@withLock
+                    val snapshot = dailyGoalSnapshotOf(target, todayDate, System.currentTimeMillis())
+                    if (db.nutritionDao().insertDailyGoalSnapshot(snapshot.toEntity()) != -1L) {
+                        _dailyGoalSnapshots.update { current ->
+                            if (current.any { it.date.trim().take(10) == todayKey }) current else current + snapshot
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -1483,6 +1580,10 @@ class NutritionRepository private constructor(
             // pierden al reiniciar el proceso. Es secundario: un fallo aquí no debe activar el respaldo de la fase.
             runCatching { loadUtensilOverrides() }
                 .onFailure { android.util.Log.w("NutritionRepository", "Could not reapply saved utensil overrides", it) }
+
+            // Con el estado nutricional publicado, fijamos hoy y recuperamos snapshots históricos con evidencia del plan.
+            runCatching { ensureTodayAndLoggedDaySnapshots() }
+                .onFailure { android.util.Log.w("NutritionRepository", "Could not ensure daily goal snapshots", it) }
 
             // Con el estado nutricional publicado, la previsión semanal del
             // plan activo se revisa sola cuando cambia el calendario

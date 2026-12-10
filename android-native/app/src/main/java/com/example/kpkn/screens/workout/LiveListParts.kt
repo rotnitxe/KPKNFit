@@ -292,6 +292,7 @@ internal fun LiveListWarmupEditor(
     recorded: CompletedSet?,
     done: Boolean,
     hint: String,
+    loadStepKg: Double = 2.5,
     onRegister: (kg: Double?, reps: Int) -> Unit,
     onMarkPending: () -> Unit,
 ) {
@@ -321,7 +322,7 @@ internal fun LiveListWarmupEditor(
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val fontScale = LocalDensity.current.fontScale
-            val split = maxWidth < 340.dp || fontScale >= 1.35f
+            val split = maxWidth < 245.dp || fontScale >= 1.35f
             if (split) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -331,14 +332,16 @@ internal fun LiveListWarmupEditor(
                                 KeyboardType.Decimal, placeholder = "—")
                             Text("kg", Modifier.padding(start = 4.dp, top = 6.dp), style = ListBody.copy(fontSize = 13.sp), color = WizardColors.textFaint)
                         }
+                        val safeStep = if (loadStepKg.isFinite() && loadStepKg > 0.0) loadStepKg else 2.5
+                        val stepLabel = com.example.kpkn.domain.workout.LiveInputDockEngine.formatDockNumber(safeStep, allowDecimal = true, allowColon = false)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LiveListStep(KpknLineIcons.Minus, "Restar 2,5 kg", "$tag-kg-minus") { stepKg(-2.5) }
-                            LiveListStep(KpknLineIcons.Plus, "Sumar 2,5 kg", "$tag-kg-plus") { stepKg(2.5) }
+                            LiveListStep(KpknLineIcons.Minus, "Restar $stepLabel kg", "$tag-kg-minus") { stepKg(-safeStep) }
+                            LiveListStep(KpknLineIcons.Plus, "Sumar $stepLabel kg", "$tag-kg-plus") { stepKg(safeStep) }
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.CenterVertically) {
                         LiveListNumberField(repsText, { next -> repsText = next.filter(Char::isDigit); error = null },
-                            metric.copy(fontSize = 22.sp, lineHeight = 28.sp, textAlign = TextAlign.End), Modifier.width(IntrinsicSize.Max).widthIn(min = 44.dp), "$tag-reps",
+                            metric.copy(fontSize = 22.sp, lineHeight = 28.sp, textAlign = TextAlign.Start), Modifier.width(IntrinsicSize.Max).widthIn(min = 44.dp), "$tag-reps",
                             "Repeticiones de la aproximación $label", KeyboardType.Number)
                         Text("reps", Modifier.padding(start = 3.dp, top = 5.dp), style = ListBody.copy(fontSize = 13.sp), color = WizardColors.textFaint)
                     }
@@ -351,8 +354,10 @@ internal fun LiveListWarmupEditor(
                             KeyboardType.Decimal, placeholder = "—")
                         Text("kg", Modifier.padding(start = 4.dp, top = 6.dp), style = ListBody.copy(fontSize = 13.sp), color = WizardColors.textFaint)
                     }
-                    LiveListStep(KpknLineIcons.Minus, "Restar 2,5 kg", "$tag-kg-minus") { stepKg(-2.5) }
-                    LiveListStep(KpknLineIcons.Plus, "Sumar 2,5 kg", "$tag-kg-plus") { stepKg(2.5) }
+                    val safeStep = if (loadStepKg.isFinite() && loadStepKg > 0.0) loadStepKg else 2.5
+                    val stepLabel = com.example.kpkn.domain.workout.LiveInputDockEngine.formatDockNumber(safeStep, allowDecimal = true, allowColon = false)
+                    LiveListStep(KpknLineIcons.Minus, "Restar $stepLabel kg", "$tag-kg-minus") { stepKg(-safeStep) }
+                    LiveListStep(KpknLineIcons.Plus, "Sumar $stepLabel kg", "$tag-kg-plus") { stepKg(safeStep) }
                     Row(Modifier.weight(.8f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                         LiveListNumberField(repsText, { next -> repsText = next.filter(Char::isDigit); error = null },
                             metric.copy(fontSize = 22.sp, lineHeight = 28.sp, textAlign = TextAlign.End), Modifier.width(IntrinsicSize.Max).widthIn(min = 44.dp), "$tag-reps",

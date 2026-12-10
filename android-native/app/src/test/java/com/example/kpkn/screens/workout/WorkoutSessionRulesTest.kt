@@ -575,6 +575,67 @@ class WorkoutSessionRulesTest {
         // TODO: Implementar buildWorkoutWarmupDisplaySets o eliminar este test
     }
 
+    @Test
+    fun intra_session_previous_set_falls_back_to_set1_or_sibling_and_formats_rom() {
+        val completed = mapOf(
+            "ex1_0" to CompletedSet(
+                id = "c0",
+                weight = 25.0,
+                reps = 5,
+                rir = 1,
+                rom = 80,
+                isWarmup = false,
+                tagId = "tagA",
+                tagName = "Panatta",
+            ),
+            "ex1_1" to CompletedSet(
+                id = "c1-skip",
+                weight = 30.0,
+                reps = 0,
+                skipped = true,
+                tagId = "tagA",
+            ),
+            "exUni_0_L" to CompletedSet(
+                id = "u0L",
+                weight = 15.0,
+                reps = 10,
+                rpe = 8.0,
+            ),
+        )
+        val set2Prev = resolveThisSessionPreviousSet(
+            completedSets = completed,
+            exerciseId = "ex1",
+            activeSetIndex = 2,
+            cardSide = null,
+            activeTagToken = "tagA",
+            activeTagId = "tagA",
+        )
+        assertNotNull(set2Prev)
+        assertEquals("Esta sesión · S1", set2Prev!!.label)
+        assertEquals("Esta sesión · S1 · 25 × 5 · RIR 1 · ROM 80%", formatPreviousSetReference(set2Prev.label, set2Prev.set))
+
+        val otherTagPrev = resolveThisSessionPreviousSet(
+            completedSets = completed,
+            exerciseId = "ex1",
+            activeSetIndex = 2,
+            cardSide = null,
+            activeTagToken = "tagB",
+            activeTagId = "tagB",
+        )
+        assertNull(otherTagPrev)
+
+        val siblingPrev = resolveThisSessionPreviousSet(
+            completedSets = completed,
+            exerciseId = "exUni",
+            activeSetIndex = 0,
+            cardSide = "right",
+            activeTagToken = null,
+        )
+        assertNotNull(siblingPrev)
+        assertEquals("Esta sesión · Izq", siblingPrev!!.label)
+        assertEquals("Esta sesión · Izq · 15 kg × 10 · RPE 8", formatPreviousSetReference(siblingPrev.label, siblingPrev.set, includeKgUnit = true))
+    }
+
     private fun simpleProgram(): Program =
         Program(
             id = "program",

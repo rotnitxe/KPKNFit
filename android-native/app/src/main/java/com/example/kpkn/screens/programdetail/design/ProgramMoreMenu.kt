@@ -171,10 +171,6 @@ internal fun pendingMenuDetail(titles: List<String>): String {
     }
 }
 
-/** «Qué cambió KPKN y por qué · 12»; sin decisiones, sin la cuenta. */
-internal fun decisionsMenuDetail(count: Int): String =
-    if (count > 0) "Qué cambió KPKN y por qué · $count" else "Qué cambió KPKN y por qué"
-
 /** El título de la hoja (`.sheet h3`): Syne Bold 21 sp con −0,4 sp. */
 private val MenuSheetTitleStyle = TextStyle(
     fontFamily = WizardFonts.display,
@@ -198,9 +194,6 @@ private val MenuGroupStyle = TextStyle(
     lineHeight = 14.sp,
     letterSpacing = 1.3.sp,
 )
-
-/** «Decisiones del sistema»: la chispa de cuatro puntas del lienzo (`spark`). KpknLineIcons no la trae. */
-internal val MoreMenuSparkIcon: ImageVector = lineIcon("KpknLine.ProgramSpark", listOf("M12 3.5l1.8 5.2 5.2 1.8-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"))
 
 /** Un icono de línea del lienzo: trazo de 1,75 dp con extremos y uniones redondeados, retícula de 24. */
 internal fun lineIcon(name: String, paths: List<String>): ImageVector = ImageVector.Builder(

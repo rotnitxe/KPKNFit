@@ -47,9 +47,13 @@ class WorkoutSetLoadAdaptationTest {
         ))
     }
 
-    @Test fun `15 percent requires greater reported effort than the explicit target`() {
-        assertEquals(15, WorkoutSetLoadAdaptation.reductionPercent(
+    @Test fun `15 percent requires significant overshoot above explicit target`() {
+        assertNull(WorkoutSetLoadAdaptation.reductionPercent(
             actual(rpe = 9.0), ExerciseSet(id = "s", targetReps = 8, targetRPE = 8.0), null,
+            LoadModeV2.LOAD, UnitModeV2.REPS,
+        ))
+        assertEquals(15, WorkoutSetLoadAdaptation.reductionPercent(
+            actual(rpe = 9.5), ExerciseSet(id = "s", targetReps = 8, targetRPE = 8.0), null,
             LoadModeV2.LOAD, UnitModeV2.REPS,
         ))
         assertNull(WorkoutSetLoadAdaptation.reductionPercent(

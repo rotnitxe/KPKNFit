@@ -1,12 +1,15 @@
 package com.example.kpkn.screens.programdetail.design.progress
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -21,10 +24,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -37,14 +45,18 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.kpkn.data.models.MuscleRole
 import com.example.kpkn.data.models.Program
 import com.example.kpkn.data.models.WorkoutLog
+import com.example.kpkn.domain.training.insights.MuscleIntensitySummary
+import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
 import com.example.kpkn.screens.programdetail.design.ProgramVolumeBreakdown
 import com.example.kpkn.screens.programdetail.design.ProgramVolumeMuscle
-import com.example.kpkn.screens.programdetail.design.programVolumeSeries
 import com.example.kpkn.screens.programdetail.design.structure.StructureAction
 import com.example.kpkn.screens.programdetail.design.structure.StructureActionStyle
 import com.example.kpkn.screens.programdetail.design.structure.StructureBodyStyle
@@ -54,7 +66,14 @@ import com.example.kpkn.screens.programdetail.design.structure.StructureInk
 import com.example.kpkn.screens.programdetail.design.structure.StructureModule
 import com.example.kpkn.screens.programdetail.design.structure.StructureModuleHeader
 import com.example.kpkn.screens.programdetail.design.structure.StructureMuted
+import com.example.kpkn.screens.programdetail.design.structure.tabular
+import com.example.kpkn.screens.progress.MusclePanelMetricMode
+import com.example.kpkn.screens.progress.design.charts.EffortDisplayScale
+import com.example.kpkn.screens.progress.design.charts.EffortScaleMiniToggle
+import com.example.kpkn.screens.progress.design.charts.formatPrimary
+import com.example.kpkn.screens.programdetail.design.programVolumeSeries
 import com.example.kpkn.ui.components.icons.KpknLineIcons
+import com.example.kpkn.ui.design.KpknChip
 import kotlin.math.max
 
 /*
@@ -71,10 +90,11 @@ private val UsefulZoneEdge = Color(0x5543D18C)
 private val VolumeTrack = Color(0x08FFFFFF)
 
 /**
- * El módulo. [muscles] llegan ya ordenadas; cada una lleva lo planificado ([ProgramVolumeMuscle.sets]), lo hecho
- * ([ProgramVolumeMuscle.real]) y su rango útil. Con [doneView] la barra es lo hecho y la marca lo planificado; si no, la barra es el plan.
- * [onDoneViewChange] null = sin registros, sin conmutador. Tocar un músculo despliega su [breakdown].
+ * Módulo unificado «Balance muscular» (Volumen | Intensidad): en modo Volumen conserva las barras
+ * con franja verde de rango útil, marca del plan y desglose desplegable; en modo Intensidad muestra
+ * barras térmicas RIR/RPE y cuellos de botella. En ambos modos ofrece enlace directo al Mapa Corporal real.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ProgressVolumeModule(
     muscles: List<ProgramVolumeMuscle>,
@@ -86,54 +106,288 @@ internal fun ProgressVolumeModule(
     onToggleMuscle: (String) -> Unit,
     breakdown: ProgramVolumeBreakdown?,
     modifier: Modifier = Modifier,
+    compactLimit: Int = Int.MAX_VALUE,
+    intensitySummary: MuscleIntensitySummary? = null,
+    effortScale: EffortDisplayScale = EffortDisplayScale.RIR,
+    onEffortScaleChange: ((EffortDisplayScale) -> Unit)? = null,
+    onOpenBodyMap: ((MusclePanelMetricMode) -> Unit)? = null,
 ) {
     // Una escala para todas las filas (el lienzo usa 26 con un máximo de 24): la cifra más alta más 2 series de aire.
     val scale = (muscles.maxOfOrNull { m -> maxOf(m.sets, m.real ?: 0.0, m.zones?.maxRecoverable?.toDouble() ?: 0.0) } ?: 0.0) + 2.0
+    var activeMode by rememberSaveable { mutableStateOf(MusclePanelMetricMode.VOLUME) }
+    var showAllMuscles by rememberSaveable { mutableStateOf(false) }
+    val supportsIntensity = intensitySummary != null
+
     StructureModule(modifier = modifier.testTag("progreso_volumen")) {
-        StructureModuleHeader(
-            label = "Series por músculo",
-            action = if (onDoneViewChange != null) {
-                {
+        if (supportsIntensity) {
+            StructureModuleHeader(
+                label = "Balance muscular",
+                action = {
+                    ProgressSmallSegment(
+                        options = listOf("Volumen", "Intensidad"),
+                        selected = if (activeMode == MusclePanelMetricMode.VOLUME) 0 else 1,
+                        onSelect = {
+                            activeMode = if (it == 0) MusclePanelMetricMode.VOLUME else MusclePanelMetricMode.INTENSITY
+                        },
+                        modifier = Modifier.width(172.dp).testTag("balance_mode_toggle"),
+                    )
+                },
+            )
+        } else {
+            StructureModuleHeader(
+                label = "Series por músculo",
+                action = if (onDoneViewChange != null) {
+                    {
+                        ProgressSmallSegment(
+                            options = listOf("Hecho", "Plan"),
+                            selected = if (doneView) 0 else 1,
+                            onSelect = { onDoneViewChange(it == 0) },
+                            modifier = Modifier.testTag("volumen_hecho_plan"),
+                        )
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+
+        if (!supportsIntensity || activeMode == MusclePanelMetricMode.VOLUME) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 36.dp)
+                        .testTag("progreso_rangos")
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            role = Role.Button,
+                            onClick = onOpenRanges,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(imageVector = KpknLineIcons.Sliders, contentDescription = null, modifier = Modifier.size(16.dp), tint = StructureMuted)
+                    Text(
+                        text = "Rangos: $rangesLabel",
+                        style = StructureActionStyle,
+                        color = StructureMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(imageVector = KpknLineIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(14.dp), tint = StructureMuted)
+                }
+                if (supportsIntensity && onDoneViewChange != null) {
                     ProgressSmallSegment(
                         options = listOf("Hecho", "Plan"),
                         selected = if (doneView) 0 else 1,
                         onSelect = { onDoneViewChange(it == 0) },
-                        modifier = Modifier.testTag("volumen_hecho_plan"),
+                        modifier = Modifier.width(120.dp).testTag("volumen_hecho_plan"),
                     )
                 }
+            }
+
+            val visibleMuscles = if (showAllMuscles || compactLimit >= muscles.size) {
+                muscles
             } else {
-                null
-            },
-        )
-        // `.act.faint` con «sliders» de 16 dp delante y «fwd» de 14 dp detrás, 2 dp bajo la cabecera.
-        Row(
-            modifier = Modifier
-                .padding(top = 2.dp)
-                .defaultMinSize(minHeight = 36.dp)
-                .testTag("progreso_rangos")
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onOpenRanges),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(imageVector = KpknLineIcons.Sliders, contentDescription = null, modifier = Modifier.size(16.dp), tint = StructureMuted)
-            Text(text = "Rangos: $rangesLabel", style = StructureActionStyle, color = StructureMuted, maxLines = 1)
-            Icon(imageVector = KpknLineIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(14.dp), tint = StructureMuted)
-        }
-        muscles.forEach { muscle ->
-            val expanded = expandedMuscle == muscle.name
-            VolumeRow(
-                muscle = muscle,
-                scale = scale,
-                doneView = doneView,
-                expanded = expanded,
-                onToggle = { onToggleMuscle(muscle.name) },
-            )
-            if (expanded && breakdown != null) VolumeBreakdownList(breakdown)
-        }
-        ProgressLegend {
-            ProgressLegendItem("Rango útil") { ProgressDot(UsefulZoneEdge) }
-            ProgressLegendItem("Plan") { Box(Modifier.width(2.dp).height(12.dp).background(Color(0xAAF2EEE6))) }
-            ProgressLegendItem("Indirectas: ½")
+                muscles.take(compactLimit)
+            }
+            visibleMuscles.forEach { muscle ->
+                val expanded = expandedMuscle == muscle.name
+                VolumeRow(
+                    muscle = muscle,
+                    scale = scale,
+                    doneView = doneView,
+                    expanded = expanded,
+                    onToggle = { onToggleMuscle(muscle.name) },
+                )
+                if (expanded && breakdown != null) VolumeBreakdownList(breakdown)
+            }
+
+            val hiddenCount = (muscles.size - visibleMuscles.size).coerceAtLeast(0)
+            if (compactLimit < muscles.size || onOpenBodyMap != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hiddenCount > 0 || showAllMuscles) {
+                        StructureAction(
+                            text = if (showAllMuscles) "Mostrar menos" else "Ver $hiddenCount más",
+                            onClick = { showAllMuscles = !showAllMuscles },
+                            faint = true,
+                        )
+                    } else {
+                        Spacer(Modifier.width(1.dp))
+                    }
+                    if (onOpenBodyMap != null) {
+                        Text(
+                            text = "Mapa corporal ›",
+                            style = StructureActionStyle,
+                            color = SymbolPalette.musculo,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { onOpenBodyMap(MusclePanelMetricMode.VOLUME) },
+                                )
+                                .padding(vertical = 6.dp)
+                                .testTag("progreso_mapa_corporal"),
+                        )
+                    }
+                }
+            }
+
+            ProgressLegend {
+                ProgressLegendItem("Rango útil") { ProgressDot(UsefulZoneEdge) }
+                ProgressLegendItem("Plan") { Box(Modifier.width(2.dp).height(12.dp).background(Color(0xAAF2EEE6))) }
+                ProgressLegendItem("Indirectas: ½")
+            }
+        } else {
+            val summary = intensitySummary!!
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Media ponderada por series",
+                    style = StructureCaptionStyle,
+                    color = StructureMuted,
+                )
+                if (onEffortScaleChange != null) {
+                    EffortScaleMiniToggle(scale = effortScale, onSelect = onEffortScaleChange)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            if (summary.muscles.isEmpty()) {
+                Text(
+                    text = "Registra RIR, RPE o Fallo en tus series para ver la intensidad ponderada por músculo.",
+                    style = StructureCaptionStyle,
+                    color = StructureFaint,
+                )
+            } else {
+                val topMuscles = summary.muscles.take(5)
+                topMuscles.forEachIndexed { idx, row ->
+                    if (idx > 0) ProgressDivider()
+                    val rpe = row.weightedRpeMean
+                    val heatFraction = ((rpe - 5.0) / 5.0).toFloat().coerceIn(0.15f, 1f)
+                    val heatColor = when {
+                        rpe >= 9.3 -> ProgressDanger
+                        rpe >= 8.5 -> ProgressMus
+                        else -> ProgressEne
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = row.muscleName,
+                                style = ProgressLiftNameStyle,
+                                color = StructureInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (row.failureSetCount > 0) {
+                                    Text(
+                                        text = "Fallo ×${row.failureSetCount}",
+                                        style = StructureCaptionStyle.tabular().copy(fontSize = 11.sp),
+                                        color = StructureMuted,
+                                        modifier = Modifier
+                                            .background(Color(0x14FFFFFF), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Text(
+                                    text = effortScale.formatPrimary(row.weightedRirMean),
+                                    style = ProgressVolumeValueStyle,
+                                    color = StructureInk,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(VolumeTrack),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(heatFraction)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(heatColor),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (summary.limitingFactorTallies.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "CUELLOS DE BOTELLA",
+                    style = StructureCaptionStyle.copy(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.9.sp),
+                    color = StructureMuted,
+                )
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    summary.limitingFactorTallies.take(5).forEach { tally ->
+                        val note = if (tally.linkedMuscleNames.isNotEmpty()) " · ${tally.linkedMuscleNames.joinToString(", ")}" else ""
+                        KpknChip(
+                            text = "${tally.label} (×${tally.count})$note",
+                            selected = tally.autoLinkedCoreCount > 0,
+                            onClick = {},
+                        )
+                    }
+                }
+            }
+
+            if (onOpenBodyMap != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        text = "Mapa de calor ›",
+                        style = StructureActionStyle,
+                        color = SymbolPalette.musculo,
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { onOpenBodyMap(MusclePanelMetricMode.INTENSITY) },
+                            )
+                            .padding(vertical = 4.dp)
+                            .testTag("progreso_mapa_calor"),
+                    )
+                }
+            }
         }
     }
 }

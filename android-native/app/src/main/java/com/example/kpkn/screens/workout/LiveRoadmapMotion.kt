@@ -74,17 +74,37 @@ internal object LiveRoadmapMotion {
         }, KpknDuration(80), Estandar,
     )
 
+    private val ChipKeyframes = kpknKeyframes(
+        "lv2-chip",
+        "@keyframes lv2-chip { 100% { opacity: 1; transform: none; } }",
+    ) {
+        base(KpknChannel.Alpha, 0f)
+        base(KpknChannel.TranslateYDp, 6f)
+        at(1f) { alpha(1f); transformNone() }
+    }
+
+    private val CachedChips: List<KpknAnimation> = List(16) { index ->
+        KpknAnimation(
+            ChipKeyframes,
+            KpknDuration(220),
+            Estandar,
+            delay = KpknDuration(160 + 40 * index),
+            fill = KpknFill.Forwards,
+        )
+    }
+
     /**
      * lv-A16 · `lv2-chip` 220 ms, relleno `forwards`, retardo 160 ms + 40 ms por chip: cada chip de serie de la «Ruta» pasa de
-     * `opacity: 0; translateY(6px)` (el estilo del elemento) a su sitio.
+     * `opacity: 0; translateY(6px)` (el estilo del elemento) a su sitio. Memoizado para evitar reiniciar la animación en cada tick.
      */
-    fun chip(index: Int): KpknAnimation = KpknAnimation(
-        kpknKeyframes("lv2-chip", "@keyframes lv2-chip { 100% { opacity: 1; transform: none; } }") {
-            base(KpknChannel.Alpha, 0f)
-            base(KpknChannel.TranslateYDp, 6f)
-            at(1f) { alpha(1f); transformNone() }
-        }, KpknDuration(220), Estandar, delay = KpknDuration(160 + 40 * index), fill = KpknFill.Forwards,
-    )
+    fun chip(index: Int): KpknAnimation =
+        CachedChips.getOrNull(index) ?: KpknAnimation(
+            ChipKeyframes,
+            KpknDuration(220),
+            Estandar,
+            delay = KpknDuration(160 + 40 * index.coerceAtLeast(0)),
+            fill = KpknFill.Forwards,
+        )
 
     /** lv-A12 / lv-T06 · el anillo avanza del valor anterior al nuevo en 700 ms con (.2,.8,.2,1). */
     val RingMs = KpknMotion.D700

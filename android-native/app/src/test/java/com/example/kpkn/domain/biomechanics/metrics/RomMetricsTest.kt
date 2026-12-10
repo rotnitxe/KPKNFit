@@ -165,4 +165,25 @@ class RomMetricsTest {
         assertTrue("ROM vertical $a y horizontal $b", abs(a!! - b!!) <= 2.0)
         assertTrue("ROM horizontal $b", abs(b - 100.0) <= 3.0)
     }
+
+    @Test
+    fun obliqueViewRecoversWorld3dRomAndVerticalBarExcursionPercent() {
+        val fails = RepTestSupport.Failures()
+        val amplitude = squatAmplitudeForRom(100.0)
+        val script = repScript(4, 2.0, 0.5, 1.5, 0.5, amplitude = amplitude, lead = 2.0, tail = 2.0)
+        val oblique = MetricsTestSupport.gen(
+            SynthMovement.SQUAT,
+            script,
+            camera = SynthCamera(yawDeg = 42.0),
+        )
+        val profile = RepTestSupport.profile(AnalysisProfileId.SQUAT)
+        val s = MetricsTestSupport.scene(oblique, profile)!!
+        val rom = RomMetrics.compute(s.ctx)
+        fails.check(s.ctx.view == ViewKind.OBLIQUE) { "esperaba OBLIQUE y fue ${s.ctx.view}" }
+        fails.check(rom.available) { "OBLIQUE debe calcular ROM 3D aproximado" }
+        fails.check(rom.source == RomSource.WORLD_3D_APPROX) { "source=${rom.source}" }
+        fails.check(rom.meanDeg != null && abs(rom.meanDeg - 100.0) <= 15.0) { "ROM 3D oblique ${rom.meanDeg}" }
+        fails.check(rom.perRepVerticalPct.any { !it.isNaN() && it > 80.0 }) { "perRepVerticalPct vacío" }
+        fails.assertNone()
+    }
 }

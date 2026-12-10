@@ -25,8 +25,10 @@ import androidx.compose.ui.unit.dp
 import com.example.kpkn.data.models.ApreBlockReference
 import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseSet
+import com.example.kpkn.data.models.IntensityMetric
 import com.example.kpkn.data.models.IntensityMode
 import com.example.kpkn.data.models.LoadModeV2
+import com.example.kpkn.screens.workout.resolvePreferredEffortMode
 import com.example.kpkn.data.models.TrainingMode
 import com.example.kpkn.data.models.UnilateralTarget
 import com.example.kpkn.data.models.isEffectivelyUnilateral
@@ -105,24 +107,37 @@ internal fun Exercise.recomputePlannedApreLoadsIfLinked(): Exercise {
 internal fun Exercise.withApreBlock(
     variant: ApreVariant,
     effortPreset: ApreEffortPreset = ApreEffortPreset.FAILURE,
+    defaultEffortMode: IntensityMode = IntensityMode.RIR,
+    preservedSetIds: List<String> = emptyList(),
     newId: () -> String = { UUID.randomUUID().toString() },
 ): Exercise {
     val oneRm = resolveApreOneRmKg() ?: return this
     val block = Apre.block(oneRm, variant)
     if (block.isEmpty()) return this
-    val prescribed = block.map { item ->
+    val blockScale = when (effortPreset.intensityMode) {
+        IntensityMode.RIR -> IntensityMode.RIR
+        IntensityMode.RPE -> IntensityMode.RPE
+        else -> if (defaultEffortMode == IntensityMode.RPE) IntensityMode.RPE else IntensityMode.RIR
+    }
+    val prescribed = block.mapIndexed { idx, item ->
         val isAmrap = item.ordinal >= 3
+        val setId = preservedSetIds.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: newId()
+        val setEffortMode = if (isAmrap && effortPreset.intensityMode == IntensityMode.FAILURE) {
+            IntensityMode.FAILURE
+        } else {
+            blockScale
+        }
         val side = if (isEffectivelyUnilateral()) {
             UnilateralTarget(
                 weight = item.loadKg,
                 targetReps = item.targetReps,
                 targetRIR = if (isAmrap) effortPreset.targetRir else null,
                 targetRPE = if (isAmrap) effortPreset.targetRpe else null,
-                intensityMode = if (isAmrap) effortPreset.intensityMode else null,
+                intensityMode = setEffortMode,
             )
         } else null
         ExerciseSet(
-            id = newId(),
+            id = setId,
             weight = item.loadKg,
             targetReps = item.targetReps,
             purpose = item.purpose,
@@ -131,7 +146,7 @@ internal fun Exercise.withApreBlock(
             loadModeV2 = LoadModeV2.LOAD,
             targetRIR = if (isAmrap) effortPreset.targetRir else null,
             targetRPE = if (isAmrap) effortPreset.targetRpe else null,
-            intensityMode = if (isAmrap) effortPreset.intensityMode else null,
+            intensityMode = setEffortMode,
             leftTarget = side,
             rightTarget = side?.copy(),
         )
@@ -150,6 +165,8 @@ internal fun ApreBlockSheet(
     onApply: ((Exercise) -> Exercise) -> Unit,
     onDismiss: () -> Unit,
     onOpenSmartLoad: (() -> Unit)? = null,
+    defaultEffortMetric: IntensityMetric = IntensityMetric.RIR,
+    preservedSetIds: List<String> = emptyList(),
 ) {
     var variant by remember(exercise.id, exercise.apreBlock) {
         mutableStateOf(
@@ -260,11 +277,12 @@ internal fun ApreBlockSheet(
                     }
                 }
             }
+            val defaultScale = resolvePreferredEffortMode(null, null, defaultEffortMetric)
             KpknPrimaryPill(
                 text = "Aplicar ${variant.label}",
                 enabled = block.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
-                onClick = { onApply { it.withApreBlock(variant, effortPreset) }; onDismiss() },
+                onClick = { onApply { it.withApreBlock(variant, effortPreset, defaultEffortMode = defaultScale, preservedSetIds = preservedSetIds) }; onDismiss() },
             )
             KpknTextAction(text = "Cancelar", onClick = onDismiss)
         }

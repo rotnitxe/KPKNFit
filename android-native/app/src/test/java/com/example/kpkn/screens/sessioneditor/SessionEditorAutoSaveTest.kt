@@ -190,4 +190,31 @@ class SessionEditorAutoSaveTest {
         assertNull(vm.autoSaveBlock.value)
         assertEquals("Lo escrito", savedName())
     }
+
+    @Test
+    fun staleDraftGenerationDuringAutoSaveProducesZeroTechnicalAlerts() = runBlocking {
+        val vm = openEditorWithExercise()
+        val key = vm.draftStorageKey("week", 0, 0, sessionId)
+        val store = SessionEditorDraftStore.getInstance(ApplicationProvider.getApplicationContext())
+        vm.updateSessionName("Edición concurrente")
+
+        // Simula una edición concurrente que invalida la generación de borrador justo cuando autoguardado intenta escribir.
+        val result = try {
+            val field = store.writer
+            field.invalidate(key)
+            val staleOutcome = vm.persistRecoverableSessionAtGeneration(
+                state = vm.uiState.value,
+                key = key,
+                generation = field.currentGeneration(key) - 1L,
+            )
+            assertEquals(DraftWriteStatus.STALE, staleOutcome.status)
+            // Ejecutamos una pasada de autoguardado normal verificando que no aparece jerga técnica.
+            vm.runProgramAutoSavePass()
+        } catch (t: Throwable) {
+            throw t
+        }
+        assertTrue(result)
+        assertNull(vm.autoSaveBlock.value)
+        assertNull(vm.uiState.value.snackbarMessage)
+    }
 }

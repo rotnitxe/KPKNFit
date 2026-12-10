@@ -147,6 +147,8 @@ fun ProgramsScreen(
     var showCatalog by remember { mutableStateOf(false) }
     var showBlankSheet by remember { mutableStateOf(false) }
     var showImportSheet by remember { mutableStateOf(false) }
+    var editingProgram by remember { mutableStateOf<Program?>(null) }
+    var editingDraft by remember { mutableStateOf<com.example.kpkn.screens.programdetail.design.ProgramEditDraft?>(null) }
     var selectedProtocol by remember { mutableStateOf<com.example.kpkn.data.protocols.Protocol?>(null) }
     var protocolForTm by remember { mutableStateOf<com.example.kpkn.data.protocols.Protocol?>(null) }
     var templateError by remember { mutableStateOf<String?>(null) }
@@ -285,7 +287,8 @@ fun ProgramsScreen(
             },
             onEdit = {
                 moreProgram = null
-                onEditProgram(program.id)
+                editingProgram = program
+                editingDraft = com.example.kpkn.screens.programdetail.design.programEditDraftOf(program)
             },
             onQueue = {
                 moreProgram = null
@@ -483,8 +486,8 @@ fun ProgramsScreen(
                     cycleLengthDays = cycleLengthDays,
                 )
                 showBlankSheet = false
-                // cr-cero: «Crear y abrir» lleva al programa vacío; si hay uno en curso, antes pasa por «Listo para empezar».
-                if (activeProgram != null) readyProgramId = id else onNavigateToProgram(id)
+                // «Crear y abrir» abre directamente el programa recién creado sin pasar por el wizard «Listo para empezar».
+                onNavigateToProgram(id)
             },
         )
     }
@@ -538,8 +541,40 @@ fun ProgramsScreen(
             },
             onBack = { readyProgramId = null },
             onEditProgram = { id ->
-                readyProgramId = null
-                onEditProgram(id)
+                ProgramRepository.getInstance().getProgramById(id)?.let { target ->
+                    editingProgram = target
+                    editingDraft = com.example.kpkn.screens.programdetail.design.programEditDraftOf(target)
+                }
+            },
+        )
+    }
+    editingProgram?.let { target ->
+        val draft = editingDraft ?: com.example.kpkn.screens.programdetail.design.programEditDraftOf(target)
+        com.example.kpkn.screens.programdetail.design.ProgramEditSheet(
+            program = target,
+            draft = draft,
+            onDraftChange = { editingDraft = it },
+            onSave = {
+                val effectivePreviousMode = com.example.kpkn.screens.programdetail.design.programModeFromIdentityLabel(target.identityLabel) ?: target.mode
+                val nextIdentityLabel = target.identityLabel?.takeIf { label ->
+                    com.example.kpkn.screens.programdetail.design.programModeFromIdentityLabel(label) == null &&
+                        draft.mode == effectivePreviousMode
+                }
+                viewModel.updateProgram(
+                    target.copy(
+                        name = draft.trimmedName,
+                        description = draft.trimmedDescription,
+                        coverImage = draft.cover,
+                        mode = draft.mode,
+                        identityLabel = nextIdentityLabel,
+                    ),
+                )
+                editingProgram = null
+                editingDraft = null
+            },
+            onDismiss = {
+                editingProgram = null
+                editingDraft = null
             },
         )
     }

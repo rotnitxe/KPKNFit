@@ -135,6 +135,10 @@ class WorkoutRestTimerOrchestrator(
                     } ?: nextVisible
                 }
             }
+            val pendingForStart = it.pendingRestSuggestion
+            val initialPlannedSeconds = pendingForStart?.plannedSeconds?.takeIf { s -> s > 0 } ?: seconds
+            val initialSuggestedSeconds = pendingForStart?.adaptiveSeconds?.takeIf { s -> s > 0 } ?: seconds
+            val initialSuggestedReason = pendingForStart?.reason
             it.copy(
                 restTimerTotal = seconds,
                 isRestTimerRunning = true,
@@ -146,6 +150,9 @@ class WorkoutRestTimerOrchestrator(
                     warmupSetId = if (effectiveKind == RestTimerKind.WARMUP) {
                         warmupSetId ?: it.restModalState?.warmupSetId
                     } else null,
+                    plannedSeconds = if (preserveElapsed) it.restModalState.plannedSeconds else initialPlannedSeconds,
+                    suggestedSeconds = if (preserveElapsed) it.restModalState.suggestedSeconds else initialSuggestedSeconds,
+                    suggestedReason = if (preserveElapsed) it.restModalState.suggestedReason else initialSuggestedReason,
                     activeSeconds = seconds,
                     endsAtMs = endMs,
                     isManualOverride = preserveElapsed || it.restModalState.isManualOverride,
@@ -157,12 +164,13 @@ class WorkoutRestTimerOrchestrator(
                     originStepKey = originStepKey,
                     continuation = continuation,
                 ) ?: WorkoutRestModalState(
-                    exerciseId = if (preserveElapsed) it.restModalState?.exerciseId ?: overlayExercise?.id else overlayExercise?.id,
-                    exerciseName = if (preserveElapsed) it.restModalState?.exerciseName ?: overlayName else overlayName,
+                    exerciseId = overlayExercise?.id,
+                    exerciseName = overlayName,
                     kind = effectiveKind,
                     warmupSetId = warmupSetId,
-                    plannedSeconds = seconds,
-                    suggestedSeconds = seconds,
+                    plannedSeconds = initialPlannedSeconds,
+                    suggestedSeconds = initialSuggestedSeconds,
+                    suggestedReason = initialSuggestedReason,
                     activeSeconds = seconds,
                     endsAtMs = endMs,
                     isManualOverride = preserveElapsed,
@@ -444,10 +452,12 @@ class WorkoutRestTimerOrchestrator(
         restTimer.cancelAlerts()
         // Cerrar el descanso (o navegar, que también lo para) deja sin sentido la capa de «Descanso cumplido» (LV6).
         updateState { if (it.restOverrun != null) it.copy(restOverrun = null) else it }
-        val pending = getState().pendingPostExerciseIdx
-        val currentExIdx = getState().currentExerciseIdx
-        val skipExercise = getState().restModalState?.skipCurrentExerciseOnFinish == true
-        val skipExerciseId = getState().restModalState?.skipExerciseIdOnFinish ?: getState().restModalState?.exerciseId
+        val stateAtStop = getState()
+        val hasPendingNext = stateAtStop.pendingPostExerciseId != null || stateAtStop.pendingPostExerciseIdx >= 0
+        val pending = stateAtStop.pendingPostExerciseIdx
+        val currentExIdx = stateAtStop.currentExerciseIdx
+        val skipExercise = stateAtStop.restModalState?.skipCurrentExerciseOnFinish == true
+        val skipExerciseId = stateAtStop.restModalState?.skipExerciseIdOnFinish ?: stateAtStop.restModalState?.exerciseId
         restTimer.clearActiveTimerId()
         restTimer.clearReferences()
         when {
@@ -457,6 +467,9 @@ class WorkoutRestTimerOrchestrator(
                         isRestTimerRunning = false,
                         pendingRestSuggestion = null,
                         restModalState = null,
+                        pendingPostExerciseIdx = -1,
+                        pendingPostExerciseId = null,
+                        pendingPostExerciseTargetStepKey = null,
                         continuityTransitionTarget = null,
                     )
                 }
@@ -464,7 +477,7 @@ class WorkoutRestTimerOrchestrator(
                 if (exercise != null) ports.skipExercise(exercise.id)
                 ports.persistOngoingState()
             }
-            pending >= 0 -> {
+            hasPendingNext -> {
                 updateState { state ->
                     state.copy(
                         isRestTimerRunning = false,
@@ -497,6 +510,8 @@ class WorkoutRestTimerOrchestrator(
                             postExerciseFeedbackTarget = target,
                             showFinishSheet = false,
                             pendingPostExerciseIdx = -2,
+                            pendingPostExerciseId = null,
+                            pendingPostExerciseTargetStepKey = null,
                             continuityTransitionTarget = null,
                         )
                     }
@@ -580,7 +595,8 @@ class WorkoutRestTimerOrchestrator(
             } else {
                 val currentAfterRest = getState()
                 val pending = currentAfterRest.pendingPostExerciseIdx
-                if (pending == -1 && (
+                val hasPendingNext = currentAfterRest.pendingPostExerciseId != null || pending >= 0
+                if (!hasPendingNext && pending == -1 && (
                     currentAfterRest.restModalState?.continuation == WorkoutRestContinuation.FINISH_SESSION ||
                         ports.nextIncompleteStepAfter(currentAfterRest, includeCurrent = true) == null
                     )
@@ -588,7 +604,7 @@ class WorkoutRestTimerOrchestrator(
                     finishFinalSessionAfterRest(currentAfterRest.currentExerciseIdx)
                     return
                 }
-                if (pending >= 0) {
+                if (hasPendingNext) {
                     val currentExIdx = getState().currentExerciseIdx
                     val currentState = getState()
                     val currentExercise = ports.visibleExercises(currentState).getOrNull(currentExIdx)
@@ -621,6 +637,8 @@ class WorkoutRestTimerOrchestrator(
                                 postExerciseFeedbackTarget = target,
                                 showFinishSheet = false,
                                 pendingPostExerciseIdx = -2,
+                                pendingPostExerciseId = null,
+                                pendingPostExerciseTargetStepKey = null,
                             )
                         }
                         ports.persistOngoingState()
@@ -654,6 +672,8 @@ class WorkoutRestTimerOrchestrator(
                 postExerciseTargetIdx = if (shouldShowFeedback) currentExerciseIdx else -1,
                 postExerciseFeedbackTarget = target.takeIf { shouldShowFeedback },
                 pendingPostExerciseIdx = -2,
+                pendingPostExerciseId = null,
+                pendingPostExerciseTargetStepKey = null,
                 showFinishSheet = !shouldShowFeedback,
                 continuityTransitionTarget = null,
             )

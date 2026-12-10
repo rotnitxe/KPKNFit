@@ -333,8 +333,18 @@ internal fun InlineSetRow(
                     isFailure = isFailure,
                 )
             } else {
-                if (side == "L") current.copy(leftTarget = updated)
-                else current.copy(rightTarget = updated)
+                val syncRoot = side == "L" || current.leftTarget == null
+                val nextTargetReps = if (syncRoot) (updated.targetReps ?: current.targetReps) else current.targetReps
+                val nextTargetRange = if (syncRoot && (updated.targetReps != null || updated.targetRepsRange != null)) {
+                    updated.targetRepsRange
+                } else {
+                    current.targetRepsRange
+                }
+                if (side == "L") {
+                    current.copy(leftTarget = updated, targetReps = nextTargetReps, targetRepsRange = nextTargetRange)
+                } else {
+                    current.copy(rightTarget = updated, targetReps = nextTargetReps, targetRepsRange = nextTargetRange)
+                }
             }
         }
     }

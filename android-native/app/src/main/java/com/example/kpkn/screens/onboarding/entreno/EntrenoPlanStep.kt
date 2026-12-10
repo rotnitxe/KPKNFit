@@ -26,6 +26,7 @@ import com.example.kpkn.screens.onboarding.SetupTrainingPath
 import com.example.kpkn.screens.onboarding.SetupWizardState
 import com.example.kpkn.screens.onboarding.SetupWizardViewModel
 import com.example.kpkn.screens.onboarding.effectiveWeekStart
+import com.example.kpkn.screens.onboarding.design.WizardChoiceCard
 import com.example.kpkn.screens.onboarding.design.WizardColors
 import com.example.kpkn.screens.onboarding.design.WizardTypography
 import com.example.kpkn.screens.onboarding.design.entreno.plan.PlanCopy
@@ -164,12 +165,12 @@ internal fun EntrenoPlanStep(state: SetupWizardState, vm: SetupWizardViewModel) 
                     ),
                 )
             }
-            EntrenoTextAction(
-                label = DEFER_LABEL,
+            WizardChoiceCard(
+                title = DEFER_LABEL,
+                subtitle = DEFER_SUBTITLE,
+                selected = false,
                 onClick = { vm.deferProgramUntilLater() },
                 modifier = Modifier.testTag("setup-plan-defer"),
-                color = WizardColors.textMuted,
-                style = WizardTypography.cardSubtitle,
             )
         }
     }
@@ -243,7 +244,13 @@ private fun GeneralReveal(
  */
 @Composable
 private fun DeferredPlan(onResume: () -> Unit) {
-    EntrenoTextAction(label = RESUME_LABEL, onClick = onResume, modifier = Modifier.testTag("setup-plan-resume"))
+    WizardChoiceCard(
+        title = RESUME_LABEL,
+        subtitle = "Vuelve a revisar las opciones generadas con tus respuestas.",
+        selected = false,
+        onClick = onResume,
+        modifier = Modifier.testTag("setup-plan-resume"),
+    )
 }
 
 /**
@@ -271,7 +278,8 @@ private fun LegacyPlanFallback(fromScratch: Boolean, vm: SetupWizardViewModel) {
 private const val MAX_REASONS = 5
 
 /** Textos del revelado (COPY.md, «Revelado del programa»; el aplazado conserva el del resumen de revisión). */
-private const val DEFER_LABEL = "Lo haré más adelante"
+private const val DEFER_LABEL = "Armar mi programa más adelante"
+private const val DEFER_SUBTITLE = "Sin programa por ahora; podrás crearlo o importarlo desde Programas."
 private const val RESUME_LABEL = "Preparar mi programa ahora"
 private const val RETRY_LABEL = "Reintentar"
 private const val ANOTHER_VERSION_LABEL = "Otra versión"

@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -32,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -50,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.kpkn.screens.onboarding.design.WizardColors
+import com.example.kpkn.screens.onboarding.design.WizardSpacing
 import com.example.kpkn.screens.onboarding.design.WizardTypography
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPen
@@ -372,51 +377,60 @@ private fun PlanActions(card: PlanCardModel, isSelected: Boolean, onOpen: (Strin
             val style = WizardTypography.controlLabel
             val open = measurer.measure(text = PlanCopy.SEE_DETAILS, style = style, maxLines = 1, softWrap = false).size.width
             val choose = measurer.measure(text = chooseLabel, style = style, maxLines = 1, softWrap = false).size.width
-            // Cada acción lleva 14 dp de aire a cada lado, y la elegida una marca de 14 dp más 6 dp de hueco; entre las dos, 4 dp.
-            val extras = with(density) { (14.dp * 4 + 4.dp + (if (isSelected) 20.dp else 0.dp)).toPx() }
+            // Cada píldora lleva 18 dp de aire a cada lado, y la elegida una marca de 14 dp más 6 dp de hueco; entre las dos, 10 dp.
+            val extras = with(density) { (18.dp * 4 + 10.dp + (if (isSelected) 20.dp else 0.dp)).toPx() }
             open + choose + extras > widthPx
         }
         val openAction = @Composable {
-            TextAction(
+            PillAction(
                 label = PlanCopy.SEE_DETAILS,
-                color = WizardColors.textMuted,
+                textColor = WizardColors.textMuted,
+                containerColor = WizardColors.glassFill,
+                borderColor = WizardColors.glassBorder,
                 tag = planOpenTag(card.id),
                 onClick = { onOpen(card.id) },
             )
         }
         val chooseAction = @Composable {
-            TextAction(
+            PillAction(
                 label = chooseLabel,
-                color = if (isSelected) WizardColors.done else WizardColors.text,
+                textColor = if (isSelected) WizardColors.done else WizardColors.ctaContent,
+                containerColor = if (isSelected) WizardColors.done.copy(alpha = 0.16f) else WizardColors.cta,
+                borderColor = if (isSelected) WizardColors.done.copy(alpha = 0.72f) else null,
                 tag = planChooseTag(card.id),
                 leadingCheck = isSelected,
                 onClick = { onSelect(card.id) },
             )
         }
         if (stacked) {
-            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                openAction()
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 chooseAction()
+                openAction()
             }
         } else {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 openAction()
-                Spacer(Modifier.width(4.dp))
                 chooseAction()
             }
         }
     }
 }
 
-/** Una acción de texto sin caja: objetivo táctil de 48 dp y un apagado leve mientras se mantiene el dedo encima. */
+/** Píldora táctil para acciones de plan: altura mínima 48 dp, contraste alto en «Elegir» y vidrio en «Ver detalles». */
 @Composable
-private fun TextAction(
+private fun PillAction(
     label: String,
-    color: Color,
+    textColor: Color,
+    containerColor: Color,
+    borderColor: Color?,
     tag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -427,23 +441,26 @@ private fun TextAction(
     Row(
         modifier = modifier
             .testTag(tag)
-            .heightIn(min = 48.dp)
-            .widthIn(min = 48.dp)
+            .heightIn(min = WizardSpacing.touchTarget)
+            .widthIn(min = WizardSpacing.touchTarget)
+            .clip(CircleShape)
+            .background(containerColor, CircleShape)
+            .then(if (borderColor != null) Modifier.border(1.dp, borderColor, CircleShape) else Modifier)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp)
-            .graphicsLayer { alpha = if (pressed) 0.55f else 1f },
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .graphicsLayer { alpha = if (pressed) 0.72f else 1f },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
         if (leadingCheck) {
             Canvas(Modifier.size(14.dp)) {
                 val w = 2.dp.toPx()
-                drawLine(color, Offset(size.width * 0.12f, size.height * 0.54f), Offset(size.width * 0.40f, size.height * 0.82f), w, StrokeCap.Round)
-                drawLine(color, Offset(size.width * 0.40f, size.height * 0.82f), Offset(size.width * 0.90f, size.height * 0.2f), w, StrokeCap.Round)
+                drawLine(textColor, Offset(size.width * 0.12f, size.height * 0.54f), Offset(size.width * 0.40f, size.height * 0.82f), w, StrokeCap.Round)
+                drawLine(textColor, Offset(size.width * 0.40f, size.height * 0.82f), Offset(size.width * 0.90f, size.height * 0.2f), w, StrokeCap.Round)
             }
             Spacer(Modifier.width(6.dp))
         }
-        Text(label, style = WizardTypography.controlLabel, color = color)
+        Text(label, style = WizardTypography.controlLabel, color = textColor)
     }
 }
 

@@ -43,7 +43,7 @@ internal fun collectSessionEditorListGeometry(
                     ?.filter { it.supersetGroupRefOrLegacyId() == groupId }
                     .orEmpty()
                 members.firstOrNull()?.let { member ->
-                    map["$looseId|${member.id}"] = rect
+                    map["superset_block|$looseId|${member.id}"] = rect
                 }
             }
             item.key.startsWith("part-") && item.key.contains("-exercise-") -> {
@@ -61,7 +61,7 @@ internal fun collectSessionEditorListGeometry(
                     ?.filter { it.supersetGroupRefOrLegacyId() == groupId }
                     .orEmpty()
                 members.firstOrNull()?.let { member ->
-                    map["$pid|${member.id}"] = rect
+                    map["superset_block|$pid|${member.id}"] = rect
                 }
             }
             item.key.startsWith("part-header-") -> {

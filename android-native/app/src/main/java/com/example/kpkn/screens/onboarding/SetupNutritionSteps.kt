@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -85,6 +86,7 @@ fun SetupNutritionStepContent(
     step: SetupStepId,
     state: SetupWizardState,
     vm: SetupWizardViewModel,
+    onWeighInEditorOpenChange: (Boolean) -> Unit = {},
 ) {
     when (step) {
         SetupStepId.NUTRITION_START -> NutritionStartContent(state, vm)
@@ -97,7 +99,7 @@ fun SetupNutritionStepContent(
         SetupStepId.NUTRITION_MANUAL_CALORIES -> NutritionManualCaloriesContent(state, vm)
         SetupStepId.NUTRITION_MANUAL_CARBS_FAT -> NutritionManualCarbsFatContent(state, vm)
         SetupStepId.NUTRITION_DISTRIBUTION -> NutritionDistributionContent(state, vm)
-        SetupStepId.NUTRITION_WEIGH_INS -> NutritionWeighInsContent(state, vm)
+        SetupStepId.NUTRITION_WEIGH_INS -> NutritionWeighInsContent(state, vm, onWeighInEditorOpenChange)
         SetupStepId.NUTRITION_RESULT -> NutritionResultContent(state, vm)
         // MILESTONE_NUTRITION lo pinta la raíz (hito del bloque) y NUTRITION_SEX
         // es legacy-only, fuera de la ruta productiva: aquí no se dibuja nada.
@@ -193,7 +195,6 @@ private fun NutritionDirectionContent(state: SetupWizardState, vm: SetupWizardVi
             vm.setStepChoice(step, value)
         },
     )
-    SetupBodySkipAction(step = step, vm = vm, label = "Sin dirección por ahora", visible = selected.isEmpty())
 }
 
 // ─── NUTRITION_RHYTHM ───────────────────────────────────────────────────────
@@ -248,9 +249,6 @@ private fun NutritionTargetContent(state: SetupWizardState, vm: SetupWizardViewM
     } else {
         SetupBodyHint(text = "Primero confirma tu peso actual: desde él medimos el objetivo.")
     }
-    // `inputTexts` se lee siempre con `step.name`: un texto crudo también cuenta como respuesta ya dada.
-    val stored = nutrition?.targetWeightText.orEmpty().ifBlank { state.draft.inputTexts[step.name].orEmpty() }
-    SetupBodySkipAction(step = step, vm = vm, label = "No fijar peso objetivo", visible = stored.isBlank())
 }
 
 /** Escribe el peso objetivo en el borrador nutricional, en [unit] (la del alta), y lo declara como respuesta del paso. */
@@ -432,12 +430,6 @@ private fun NutritionHistoryContextContent(state: SetupWizardState, vm: SetupWiz
             vm.setStepNumber(step, parsed)
         },
     )
-    SetupBodySkipAction(
-        step = step,
-        vm = vm,
-        label = "Sin contexto de peso",
-        visible = selectedTrend.isEmpty() && maximum == null,
-    )
 }
 
 private fun formatWeight(value: Double): String =
@@ -549,11 +541,15 @@ private fun NutritionDistributionContent(state: SetupWizardState, vm: SetupWizar
 // ─── NUTRITION_WEIGH_INS ────────────────────────────────────────────────────
 
 /**
- * Pesajes en la página: tendencia, lista sin caja y editor en su sitio ([WizardWeighInsBody]). «Omitir» no está aquí:
- * es la acción secundaria del dock del anfitrión, que solo se pasa sin pesajes.
+ * Pesajes en la página: tendencia, lista sin caja y editor en su sitio ([WizardWeighInsBody]).
+ * Sin botones de omisión sueltos: cuando no hay pesajes, el check central permite avanzar directamente.
  */
 @Composable
-private fun NutritionWeighInsContent(state: SetupWizardState, vm: SetupWizardViewModel) {
+private fun NutritionWeighInsContent(
+    state: SetupWizardState,
+    vm: SetupWizardViewModel,
+    onWeighInEditorOpenChange: (Boolean) -> Unit = {},
+) {
     val step = SetupStepId.NUTRITION_WEIGH_INS
     WizardWeighInsBody(
         rows = state.draft.historicalWeighIns,
@@ -576,16 +572,8 @@ private fun NutritionWeighInsContent(state: SetupWizardState, vm: SetupWizardVie
                 draft.copy(historicalWeighIns = draft.historicalWeighIns.filterNot { it.id == id })
             }
         },
+        onEditorOpenChange = onWeighInEditorOpenChange,
     )
-    if (state.draft.historicalWeighIns.isEmpty()) {
-        WizardChoiceCard(
-            title = "Omitir pesajes por ahora",
-            subtitle = "Puedes empezar sin pesajes previos y añadirlos más adelante.",
-            selected = false,
-            onClick = { vm.skipStep(step) },
-            modifier = Modifier.testTag("setup-weighins-skip-inline"),
-        )
-    }
 }
 
 // ─── NUTRITION_RESULT ───────────────────────────────────────────────────────
@@ -764,6 +752,11 @@ private fun NutritionPlanEditor(
         }
     }
 
+    var editingOpen by rememberSaveable(state.draft.draftId) { mutableStateOf(false) }
+    LaunchedEffect(session.live.hardStop) {
+        if (session.live.hardStop) editingOpen = true
+    }
+
     var selectedDay by remember { mutableStateOf<Int?>(null) }
     val days = remember(preparation.days, nutrition?.weeklyDistribution) {
         nutritionStripDays(preparation, nutrition?.weeklyDistribution, LocalDate.now())
@@ -810,6 +803,7 @@ private fun NutritionPlanEditor(
                 }
             },
             onSelectDay = { index -> selectedDay = index },
+            onToggleEditing = { editingOpen = !editingOpen },
         )
     }
 
@@ -827,6 +821,8 @@ private fun NutritionPlanEditor(
                 "Restablecer a lo que traías"
             },
             goal = nutritionGoalOf(state),
+            isRecommendation = mode == NutritionConfigurationMode.AUTOMATIC,
+            editingOpen = editingOpen,
         ),
         callbacks = callbacks,
     )

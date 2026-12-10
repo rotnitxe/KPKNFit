@@ -180,4 +180,34 @@ class PlateDetectorTest {
         println("[detector] sin muñecas: ${top?.let { "(${fmt(it.cx.toDouble())}, ${fmt(it.cy.toDouble())}) r=${fmt(it.r.toDouble())}" }} (verdad (${fmt(case.cx)}, ${fmt(case.cy)}))")
         assertTrue("sin muñecas debe encontrar el disco", top != null && hypot(top.cx - case.cx, top.cy - case.cy) < 0.06 * case.radius)
     }
+
+    @Test
+    fun multiFrameConsensusRequiresConsistentDetectionsAndRejectsOutliers() {
+        val consensus = MultiFramePlateConsensus(requiredMatches = 3, maxCenterShiftRadii = 0.5, maxRadiusDeltaRatio = 0.1)
+        val stable = PlateCandidate(cx = 160f, cy = 120f, r = 36f, score = 10f, coverage = 0.75f)
+        val outlier = PlateCandidate(cx = 260f, cy = 200f, r = 36f, score = 12f, coverage = 0.80f)
+
+        // Frame 1 & 2 agree, Frame 3 jumps to an outlier -> resets consensus
+        assertEquals(null, consensus.observe(listOf(stable)))
+        assertEquals(null, consensus.observe(listOf(stable.copy(cx = 163f, cy = 122f))))
+        assertEquals(null, consensus.observe(listOf(outlier)))
+
+        // Fresh 3 consecutive consistent detections confirm consensus
+        assertEquals(null, consensus.observe(listOf(stable)))
+        assertEquals(null, consensus.observe(listOf(stable.copy(cx = 162f))))
+        val agreed = consensus.observe(listOf(stable.copy(cx = 161f, score = 14f)))
+        assertTrue("debe confirmar en el 3.er frame consistente", agreed != null && agreed.cx in 160f..162f)
+    }
+
+    @Test
+    fun proposeNearAnchorsRecoversPlateInsideExpandedWindow() {
+        val case = staticCase(23L)
+        val shiftedAnchor = listOf(Pair((case.cx + 2.6 * case.radius).toFloat(), case.cy.toFloat()))
+        val found = PlateDetector.proposeNearAnchors(case.frame, shiftedAnchor, case.expectedRadius)
+        val top = found.firstOrNull()
+        assertTrue(
+            "proposeNearAnchors debe recuperar el disco cerca de un ancla desplazada",
+            top != null && hypot(top.cx - case.cx, top.cy - case.cy) < 0.08 * case.radius,
+        )
+    }
 }

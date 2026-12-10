@@ -85,7 +85,7 @@ internal suspend fun SessionEditorViewModel.runProgramAutoSavePass(): Boolean {
     val result = saveSession(scope = SessionSaveScope.SESSION_ONLY, skipRefresh = true, autoSave = true)
     if (result.success) {
         setAutoSaveBlock(null)
-    } else {
+    } else if (result.message.isNotBlank()) {
         setAutoSaveBlock(SessionAutoSaveBlock(message = result.message, exerciseId = lastGateBlockExerciseId))
     }
     return result.success

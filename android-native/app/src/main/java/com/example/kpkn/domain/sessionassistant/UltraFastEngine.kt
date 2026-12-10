@@ -525,6 +525,7 @@ fun applyMarkedSeriesTechnique(
     selectedIndices: Set<Int>,
     technique: SeriesTechnique,
     skipIndex: (Int) -> Boolean = { false },
+    recordedLoadForIndex: (Int) -> Double? = { null },
 ): List<ExerciseSet> {
     if (sets.isEmpty() || selectedIndices.isEmpty()) return sets
     val eligible = selectedIndices
@@ -536,6 +537,7 @@ fun applyMarkedSeriesTechnique(
     if (technique == SeriesTechnique.DROPSET) {
         for (followIdx in eligible) {
             val prevWeight = dropWeights[followIdx - 1]
+                ?: recordedLoadForIndex(followIdx - 1)
                 ?: sets.getOrNull(followIdx - 1)?.weight
                 ?: 0.0
             val dropped = com.example.kpkn.domain.workout.nextDropInputLoad(prevWeight, MARKED_DROPSET_WEIGHT_DROP_KG,
@@ -547,6 +549,7 @@ fun applyMarkedSeriesTechnique(
     if (technique == SeriesTechnique.REST_PAUSE) {
         for (followIdx in eligible) {
             val prevWeight = rpWeights[followIdx - 1]
+                ?: recordedLoadForIndex(followIdx - 1)
                 ?: sets.getOrNull(followIdx - 1)?.weight
                 ?: 0.0
             rpWeights[followIdx] = prevWeight
@@ -567,18 +570,36 @@ fun applyMarkedSeriesTechnique(
                 SeriesTechnique.REST_PAUSE -> withFlags.copy(
                     restAfterSeconds = MARKED_REST_PAUSE_SECONDS,
                     weight = rpWeights[idx] ?: withFlags.weight,
-                    targetReps = 3,
-                    plannedTargetV2 = 3.0,
+                    targetReps = ScheduledTechniqueDefaults.FOLLOW_UP_REPS,
+                    targetRepsRange = null,
+                    plannedTargetV2 = ScheduledTechniqueDefaults.FOLLOW_UP_REPS.toDouble(),
+                    leftTarget = withFlags.leftTarget?.copy(
+                        targetReps = ScheduledTechniqueDefaults.FOLLOW_UP_REPS,
+                        targetRepsRange = null,
+                    ),
+                    rightTarget = withFlags.rightTarget?.copy(
+                        targetReps = ScheduledTechniqueDefaults.FOLLOW_UP_REPS,
+                        targetRepsRange = null,
+                    ),
                     isFailure = true,
                     intensityMode = IntensityMode.FAILURE,
                 )
                 SeriesTechnique.DROPSET -> {
-                    val hasFollowUp = eligible.any { it > idx }
+                    val hasFollowUp = (idx + 1) in eligibleSet
                     withFlags.copy(
                         restAfterSeconds = if (hasFollowUp) 0 else null,
                         weight = dropWeights[idx] ?: withFlags.weight,
-                        targetReps = 3,
-                        plannedTargetV2 = 3.0,
+                        targetReps = ScheduledTechniqueDefaults.FOLLOW_UP_REPS,
+                        targetRepsRange = null,
+                        plannedTargetV2 = ScheduledTechniqueDefaults.FOLLOW_UP_REPS.toDouble(),
+                        leftTarget = withFlags.leftTarget?.copy(
+                            targetReps = ScheduledTechniqueDefaults.FOLLOW_UP_REPS,
+                            targetRepsRange = null,
+                        ),
+                        rightTarget = withFlags.rightTarget?.copy(
+                            targetReps = ScheduledTechniqueDefaults.FOLLOW_UP_REPS,
+                            targetRepsRange = null,
+                        ),
                         isFailure = true,
                         intensityMode = IntensityMode.FAILURE,
                     )
@@ -598,7 +619,8 @@ private fun stampBetweenMarkedTechnique(set: ExerciseSet): ExerciseSet {
     return set.copy(
         plannedIntensityTechniques = set.plannedIntensityTechniques.map { technique ->
             if (technique.type == TechniqueType.DROP_SET || technique.type == TechniqueType.REST_PAUSE) {
-                technique.copy(params = technique.params + ("betweenMarked" to "true"))
+                val cleaned = technique.params - "inlineEditor" - "weightPcts"
+                technique.copy(params = cleaned + ("betweenMarked" to "true") + ("chainSet" to "true"))
             } else {
                 technique
             }

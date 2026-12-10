@@ -108,8 +108,13 @@ internal fun WorkoutRestOverlayHost(
         uiState.currentSetIdx,
         uiState.setJustLoggedKey,
         uiState.exerciseTags,
+        uiState.activeTagsByExercise,
         uiState.loadSuggestions,
         uiState.completedSets,
+        uiState.manualLoadOverrides,
+        uiState.setDrafts,
+        uiState.calibrationDecisions,
+        uiState.activeStepKey,
     ) {
         restNextSetSummary(
             exercises = exercises,
@@ -117,9 +122,16 @@ internal fun WorkoutRestOverlayHost(
             currentSetIdx = uiState.currentSetIdx,
             justLoggedExerciseId = uiState.setJustLoggedKey?.let(::parseCompletedSetKey)?.exerciseId,
             nameOf = ::displayWorkoutExerciseName,
-            suggestedKg = { exercise, setIdx ->
-                viewModel.getWeightSuggestionWithAutoRegulation(exercise, setIdx, uiState.exerciseTags[exercise.id])?.suggestedWeight
+            suggestedKgForSide = { exercise, setIdx, side ->
+                viewModel.getWeightSuggestionWithAutoRegulation(
+                    exercise,
+                    setIdx,
+                    uiState.exerciseTags[exercise.id],
+                    side = side,
+                )?.suggestedWeight
             },
+            activeStepKey = uiState.activeStepKey,
+            resolvedLoad = viewModel::resolveDisplayedSetLoad,
         )
     }
     // La cabecera del feedback: el ejercicio terminado y lo que viene después.

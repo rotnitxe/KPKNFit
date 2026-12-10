@@ -9,6 +9,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -16,7 +17,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -105,6 +110,7 @@ internal fun WorkoutV2Body(
     onExpandEdit: () -> Unit,
     /** «Editar» de las opciones de una serie: abre las series del ejercicio en el que se pulsó (no siempre el de turno). */
     onEditExercise: (exerciseId: String) -> Unit = {},
+    onEditExerciseAtSet: (exerciseId: String, setIndex: Int) -> Unit = { id, _ -> onEditExercise(id) },
     onRequestCardioGps: (exerciseId: String, setIndex: Int) -> Unit = { _, _ -> },
     onRequestCardioStart: (CardioStartTarget) -> Unit = {},
     recordActionHolder: RecordActionHolder = remember { RecordActionHolder() },
@@ -143,6 +149,8 @@ internal fun WorkoutV2Body(
     val videoThumbBadges by viewModel.videoThumbBadgeByMediaId.collectAsStateWithLifecycle()
     // «Avanzado» o «Parciales y ROM» pedidos desde «Opciones de la serie» (ejercicio, serie, panel): los abre la tarjeta o la Lista.
     var seriesPanelRequest by remember { mutableStateOf<Triple<String, Int, String>?>(null) }
+    var imbalanceBannerDismissedKey by remember { mutableStateOf<String?>(null) }
+    var imbalanceBannerReopenNonce by remember { mutableIntStateOf(0) }
     val restVideoMedia by viewModel.mediaCapture.sessionMedia.collectAsStateWithLifecycle()
     val restVideoKey = uiState.setJustLoggedKey
     val restVideo = restVideoKey?.let(videoAnalysis::get)
@@ -245,7 +253,7 @@ internal fun WorkoutV2Body(
     }
     val tagTargetExercise = visibleExercises.firstOrNull { it.id == tagTargetExerciseId } ?: currentExercise
     val tagTargetExerciseKey = tagTargetExercise?.let(viewModel::canonicalExerciseKey).orEmpty()
-    val tagTargetTags = remember(tagTargetExercise?.id, allUserTags) {
+    val tagTargetTags = remember(tagTargetExercise?.id, allUserTags, uiState.userCreatedTags) {
         tagTargetExercise?.let { viewModel.tagsForExercise(it.id) }.orEmpty()
     }
     val tagTargetActiveIds = tagTargetExercise?.id?.let { uiState.activeTagsByExercise[it].orEmpty() }.orEmpty()
@@ -258,11 +266,15 @@ internal fun WorkoutV2Body(
         currentExerciseProfiles,
     ) {
         currentExerciseActiveMainTags.associate { tag ->
+            val sameNameCount = currentExerciseTags.count {
+                com.example.kpkn.domain.workout.WorkoutTagResolver.namesMatch(it.name, tag.name)
+            }
+            val brand = currentExerciseProfiles.firstOrNull { it.tagId == tag.id }?.machineBrand
+                ?: currentExerciseProfiles.takeIf { sameNameCount <= 1 }
+                    ?.firstOrNull { it.tagId == tag.name }?.machineBrand
             tag.id to workoutTagDisplayTitle(
                 tagName = tag.name,
-                machineBrand = currentExerciseProfiles.firstOrNull { profile ->
-                    profile.tagId == tag.id || profile.tagId == tag.name
-                }?.machineBrand,
+                machineBrand = brand,
             )
         }
     }
@@ -500,6 +512,9 @@ internal fun WorkoutV2Body(
                         onRename = { newName ->
                             viewModel.renameTag(exercise.id, tag.id, newName)
                         },
+                        onRenameWithSetup = { newName, brand ->
+                            viewModel.renameTag(exercise.id, tag.id, newName, brand)
+                        },
                         onDelete = {
                             viewModel.deleteTag(exercise.id, tag.id)
                             tagManagerTagId = null
@@ -548,13 +563,17 @@ internal fun WorkoutV2Body(
                 val activeIds = uiState.activeTagsByExercise[exercise.id].orEmpty()
                 WorkoutTagListOverlay(
                     rows = tagTargetTags.map { tag ->
+                        val sameNameCount = tagTargetTags.count {
+                            com.example.kpkn.domain.workout.WorkoutTagResolver.namesMatch(it.name, tag.name)
+                        }
+                        val brand = tagTargetProfiles.firstOrNull { it.tagId == tag.id }?.machineBrand
+                            ?: tagTargetProfiles.takeIf { sameNameCount <= 1 }
+                                ?.firstOrNull { it.tagId == tag.name }?.machineBrand
                         WorkoutTagListRow(
                             tag = tag,
                             title = workoutTagDisplayTitle(
                                 tagName = tag.name,
-                                machineBrand = tagTargetProfiles.firstOrNull { profile ->
-                                    profile.tagId == tag.id || profile.tagId == tag.name
-                                }?.machineBrand,
+                                machineBrand = brand,
                             ),
                             lastLoadLabel = viewModel.lastLoadLabelForTag(exercise, tag),
                             isActive = tag.id in activeIds,
@@ -1787,7 +1806,8 @@ internal fun WorkoutV2Body(
                         val cardScale = WorkoutUiTokens.effectiveLivePagerCardScale()
                         val peekPadding = 24.dp
                         val edgeSwipeThresholdPx = with(density) { 48.dp.toPx() }
-                        val edgeNavigationConnection = remember(pagerState, totalSetPages, currentExercise.id) {
+                        val exerciseEnteredAtMs = remember(currentExercise.id) { System.currentTimeMillis() }
+                        val edgeNavigationConnection = remember(pagerState, totalSetPages, currentExercise.id, exerciseEnteredAtMs) {
                             var boundaryDrag = 0f
                             object : NestedScrollConnection {
                                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -1805,10 +1825,12 @@ internal fun WorkoutV2Body(
                                 }
 
                                 override suspend fun onPreFling(available: Velocity): Velocity {
-                                    if (boundaryDrag > edgeSwipeThresholdPx && pagerState.currentPage == 0) {
+                                    val settlingGuardActive = uiState.recordingSetKey != null ||
+                                        (System.currentTimeMillis() - exerciseEnteredAtMs) < 350L
+                                    if (!settlingGuardActive && boundaryDrag > edgeSwipeThresholdPx && pagerState.currentPage == 0) {
                                         boundaryDrag = 0f
                                         viewModel.navigateAdjacentExerciseGroup(forward = false)
-                                    } else if (boundaryDrag < -edgeSwipeThresholdPx && pagerState.currentPage >= totalSetPages - 1) {
+                                    } else if (!settlingGuardActive && boundaryDrag < -edgeSwipeThresholdPx && pagerState.currentPage >= totalSetPages - 1) {
                                         boundaryDrag = 0f
                                         viewModel.navigateAdjacentExerciseGroup(forward = true)
                                     } else {
@@ -1902,6 +1924,7 @@ internal fun WorkoutV2Body(
                                 } ?: com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(settings)
                                 val stackSuggestedWeight = if (pageSpec.type == LivePageType.NORMAL) {
                                     uiState.loadSuggestions[workoutSetKey(stackExercise.id, pageSpec.setIndex, pageSpec.side)]?.suggestedWeight
+                                        ?: pageSpec.side?.let { uiState.loadSuggestions[workoutSetKey(stackExercise.id, pageSpec.setIndex)]?.suggestedWeight }
                                 } else null
                                 val stackLabel = liveCardStackLabel(
                                     page = pageSpec,
@@ -2082,13 +2105,12 @@ internal fun WorkoutV2Body(
                                                     actualReps = completedSet?.reps?.takeIf { isCompleted && it > 0 },
                                                     // El mismo paso de −/+ que la carga de la serie efectiva (`quickLoadIncrementFor`).
                                                     loadIncrementKg = member.sets.firstOrNull()?.let {
-                                                        calibrationIncrement(
+                                                        resolveExerciseLoadIncrementKg(
                                                             exercise = member,
+                                                            settings = settings,
                                                             set = it,
-                                                            inventory = settings.resolvedEquipmentInventory(),
-                                                            customIncrementsKg = settings.exerciseLoadIncrementsKg,
                                                         )
-                                                    } ?: 2.5,
+                                                    } ?: com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(settings),
                                                 ),
                                             )
                                         }
@@ -2270,7 +2292,13 @@ internal fun WorkoutV2Body(
                                     uiState.currentSetIdx,
                                     uiState.setJustLoggedKey,
                                     uiState.exerciseTags,
+                                    uiState.activeTagsByExercise,
                                     uiState.loadSuggestions,
+                                    uiState.completedSets,
+                                    uiState.manualLoadOverrides,
+                                    uiState.setDrafts,
+                                    uiState.calibrationDecisions,
+                                    uiState.activeStepKey,
                                 ) {
                                     restNextSetSummary(
                                         exercises = visibleExercises,
@@ -2278,13 +2306,16 @@ internal fun WorkoutV2Body(
                                         currentSetIdx = uiState.currentSetIdx,
                                         justLoggedExerciseId = uiState.setJustLoggedKey?.let(::parseCompletedSetKey)?.exerciseId,
                                         nameOf = ::displayWorkoutExerciseName,
-                                        suggestedKg = { exercise, setIdx ->
+                                        suggestedKgForSide = { exercise, setIdx, side ->
                                             viewModel.getWeightSuggestionWithAutoRegulation(
                                                 exercise,
                                                 setIdx,
                                                 uiState.exerciseTags[exercise.id],
+                                                side = side,
                                             )?.suggestedWeight
                                         },
+                                        activeStepKey = uiState.activeStepKey,
+                                        resolvedLoad = viewModel::resolveDisplayedSetLoad,
                                     )
                                 }
                                 if (feedbackOnCard) {
@@ -2363,11 +2394,17 @@ internal fun WorkoutV2Body(
                                 val activeSetIndex = pageSpec.setIndex.coerceIn(0, (targetExercise.sets.size - 1).coerceAtLeast(0))
                                 val activeSet = targetExercise.sets.getOrNull(activeSetIndex) ?: currentSetForUi
                                 val cardSide = pageSpec.side ?: (if (targetIsUnilateral) activeSide else null)
+                                val targetActiveTagId = uiState.activeTagsByExercise[targetExercise.id]?.firstOrNull()
                                 val activeGhostSet = remember(
                                     isActivePage,
                                     targetExercise.id,
                                     activeSetIndex,
+                                    cardSide,
                                     uiState.exerciseTags[targetExercise.id],
+                                    targetActiveTagId,
+                                    uiState.userCreatedTags,
+                                    uiState.activeContextProfileByExerciseId,
+                                    uiState.completedSets,
                                 ) {
                                     if (!isActivePage) {
                                         null
@@ -2377,6 +2414,8 @@ internal fun WorkoutV2Body(
                                             setIdx = activeSetIndex,
                                             exerciseDbId = targetExercise.exerciseDbId ?: targetExercise.exerciseId,
                                             activeTag = uiState.exerciseTags[targetExercise.id],
+                                            side = cardSide,
+                                            activeTagId = targetActiveTagId,
                                         )
                                     }
                                 }
@@ -2385,8 +2424,11 @@ internal fun WorkoutV2Body(
                                     targetExercise.id,
                                     activeSetIndex,
                                     uiState.exerciseTags[targetExercise.id],
+                                    targetActiveTagId,
+                                    uiState.userCreatedTags,
                                     uiState.loadSuggestions,
                                     uiState.completedSets,
+                                    uiState.manualLoadOverrides,
                                     uiState.currentAutoRegulation,
                                     uiState.sleepQuality,
                                     cardSide,
@@ -2543,15 +2585,56 @@ internal fun WorkoutV2Body(
                                     ) {
                                         WorkoutSetInputOwner(targetExercise, activeSet.id, executionKey = executionRef(uiState, targetExercise, activeSetIndex, cardSide)) {
                                             val loadStepKey = com.example.kpkn.screens.workout.exerciseLoadIncrementKey(targetExercise)
+                                            val activeTagToken = uiState.exerciseTags[targetExercise.id]
+                                            val activeTagId = uiState.activeTagsByExercise[targetExercise.id]?.firstOrNull()
+                                            val thisSessionPrev = if (isActivePage) {
+                                                resolveThisSessionPreviousSet(
+                                                    completedSets = uiState.completedSets,
+                                                    exerciseId = targetExercise.id,
+                                                    activeSetIndex = activeSetIndex,
+                                                    cardSide = cardSide,
+                                                    activeTagToken = activeTagToken,
+                                                    activeTagId = activeTagId,
+                                                )
+                                            } else {
+                                                null
+                                            }
+                                            val thisSessionWorkingWeight = if (!isActivePage) {
+                                                null
+                                            } else if (thisSessionPrev != null && !thisSessionPrev.set.isWarmup && thisSessionPrev.set.weight > 0.0) {
+                                                thisSessionPrev.set.weight
+                                            } else {
+                                                resolveThisSessionPreviousSet(
+                                                    completedSets = uiState.completedSets,
+                                                    exerciseId = targetExercise.id,
+                                                    activeSetIndex = activeSetIndex,
+                                                    cardSide = cardSide,
+                                                    activeTagToken = activeTagToken,
+                                                    activeTagId = activeTagId,
+                                                    includeWarmups = false,
+                                                    requirePositiveWeight = true,
+                                                )?.set?.weight
+                                            }
                                             SetInputCardV2(
-                                                equipmentInventory = settings.equipmentInventory,
-                                                customLoadStepKg = settings.exerciseLoadIncrementsKg[loadStepKey],
+                                                equipmentInventory = settings.resolvedEquipmentInventory(),
+                                                customLoadStepKg = settings.exerciseLoadIncrementsKg[loadStepKey]
+                                                    ?: settings.exerciseLoadIncrementsKg[targetExercise.id],
                                                 onCustomLoadStepChange = { step ->
                                                     viewModel.setExerciseLoadIncrementKg(loadStepKey, step)
                                                 },
                                                 defaultLoadStepKg = com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(settings),
                                                 preferredInputDockMode = uiState.preferredInputDockMode,
                                                 onPreferredInputDockModeChange = viewModel::setPreferredLiveInputDockMode,
+                                                preferredIntensityMetric = settings.intensityMetric,
+                                                exerciseEffortOverride = uiState.exerciseEffortMetricOverrides[targetExercise.id],
+                                                onEffortMetricOverrideChange = { mode ->
+                                                    viewModel.setExerciseEffortMetricOverride(targetExercise.id, mode)
+                                                },
+                                                unilateralImbalance = uiState.unilateralImbalance?.takeIf { it.exerciseId == targetExercise.id },
+                                                onImbalanceSymbolClick = {
+                                                    imbalanceBannerDismissedKey = null
+                                                    imbalanceBannerReopenNonce++
+                                                },
                                     exercise = targetExercise,
                                     setIndex = activeSetIndex,
                                     currentSet = activeSet,
@@ -2579,38 +2662,17 @@ internal fun WorkoutV2Body(
                                     weightSuggestion = activeWeightSuggestion,
                                     previousSessionFirstSetWeight = if (isActivePage) {
                                         viewModel.getPreviousSessionFirstSetWeight(
-                                            targetExercise,
-                                            uiState.exerciseTags[targetExercise.id],
+                                            exercise = targetExercise,
+                                            activeTag = uiState.exerciseTags[targetExercise.id],
+                                            activeTagId = targetActiveTagId,
                                         )
                                     } else {
                                         null
                                     },
-                                    thisSessionPreviousWorkingWeight = if (isActivePage) {
-                                        val activeTagToken = uiState.exerciseTags[targetExercise.id]
-                                        val activeTagId = uiState.activeTagsByExercise[targetExercise.id]?.firstOrNull()
-                                        uiState.completedSets.entries
-                                            .mapNotNull { (key, set) ->
-                                                val parsed = parseCompletedSetKey(key) ?: return@mapNotNull null
-                                                if (parsed.exerciseId != targetExercise.id) return@mapNotNull null
-                                                if (parsed.setIdx >= activeSetIndex) return@mapNotNull null
-                                                if (cardSide != null && parsed.side != null && parsed.side != cardSide) return@mapNotNull null
-                                                if (set.isWarmup || set.skipped || set.weight <= 0.0) return@mapNotNull null
-                                                if (!activeTagToken.isNullOrBlank() || !activeTagId.isNullOrBlank()) {
-                                                    val id = set.tagId.orEmpty()
-                                                    val name = set.tagName.orEmpty()
-                                                    val matches = id == activeTagId ||
-                                                        id.equals(activeTagToken, ignoreCase = true) ||
-                                                        name.equals(activeTagToken, ignoreCase = true)
-                                                    if (!matches) return@mapNotNull null
-                                                }
-                                                parsed.setIdx to set.weight
-                                            }
-                                            .maxByOrNull { it.first }
-                                            ?.second
-                                    } else {
-                                        null
-                                    },
-                                    activeTag = uiState.exerciseTags[targetExercise.id],
+                                    thisSessionPreviousWorkingWeight = thisSessionWorkingWeight,
+                                    thisSessionPreviousSet = thisSessionPrev?.set,
+                                    thisSessionPreviousSetLabel = thisSessionPrev?.label,
+                                    activeTag = targetActiveTagId ?: uiState.exerciseTags[targetExercise.id],
                                     availableSubTags = run {
                                         val activeTagIds = uiState.activeTagsByExercise[targetExercise.id].orEmpty()
                                         viewModel.tagsForExercise(targetExercise.id)
@@ -2643,7 +2705,21 @@ internal fun WorkoutV2Body(
                                                 record = viewModel.calibrationForSet(sessionCompletedSet),
                                                 program = viewModel.amrapProgramPreview(targetExercise, activeSetIndex, sessionCompletedSet),
                                                 onResolve = viewModel::resolveCalibrationDecision,
-                                                onContinue = { viewModel.nextSet(stopRest = false) }, onEdit = edit)
+                                                onContinue = {
+                                                    viewModel.nextSet(
+                                                        stopRest = false,
+                                                        expectedOriginExerciseId = targetExercise.id,
+                                                        expandActiveRest = true,
+                                                    )
+                                                },
+                                                onEdit = edit,
+                                                restRemainingSeconds = restTimerRemaining.takeIf { uiState.isRestTimerRunning && uiState.isRestMinimized },
+                                                onOpenRest = {
+                                                    if (uiState.isRestTimerRunning && uiState.isRestMinimized) {
+                                                        viewModel.toggleRestMinimized()
+                                                    }
+                                                },
+                                            )
                                         }
                                     } else null,
                                     isActivePage = isActivePage,
@@ -2662,6 +2738,7 @@ internal fun WorkoutV2Body(
                                     onConfigureSet = { viewModel.showSeriesTypeSheet(targetExercise.id, activeSetIndex, activeSetIndex) },
                                     // «Registrar ROM» de «Detalle del registro»: el mismo dato que el interruptor del editor, para el resto de la sesión.
                                     onTrackRomChange = { on, toProgram -> viewModel.setExerciseTrackRom(targetExercise.id, on, toProgram) },
+                                    onPlannedRomChange = { target, toProgram -> viewModel.setExerciseTrackRom(targetExercise.id, true, toProgram, plannedRom = target) },
                                     // «RONDA n · A1»: la letra del ejercicio dentro de su superserie (A1, A2…), en el orden de la sesión.
                                     supersetLabel = targetExercise.takeIf { it.isInSuperset() }?.let { member ->
                                         val group = member.supersetGroupRef?.takeIf { it.isNotBlank() } ?: member.supersetId
@@ -2691,14 +2768,14 @@ internal fun WorkoutV2Body(
                                                 loadMode = resolvePersistedLoadModeForSet(
                                                     exerciseId = targetExercise.id,
                                                     setIdx = activeSetIndex,
-                                                    tagId = uiState.exerciseTags[targetExercise.id],
+                                                    tagId = targetActiveTagId ?: uiState.exerciseTags[targetExercise.id],
                                                     persistedLoadModeBySet = uiState.persistedLoadModeBySet,
                                                     persistedLoadModeByExercise = uiState.persistedLoadModeByExercise,
                                                 ) ?: activeSet.loadModeV2,
                                                 unitMode = activeSet.unitModeV2,
                                                 bodyWeight = viewModel.currentBodyWeight(),
                                                 side = cardSide,
-                                                tagId = uiState.exerciseTags[targetExercise.id],
+                                                tagId = targetActiveTagId ?: uiState.exerciseTags[targetExercise.id],
                                                 setupId = activeSet.setupId,
                                                 machineBrand = activeSet.machineBrand,
                                                 amrapOverride = false,
@@ -2734,7 +2811,7 @@ internal fun WorkoutV2Body(
                                                     unitMode = unitMode,
                                                     bodyWeight = bodyWeight,
                                                     side = side,
-                                                    tagId = uiState.exerciseTags[targetExercise.id],
+                                                    tagId = targetActiveTagId ?: uiState.exerciseTags[targetExercise.id],
                                                     setupId = activeSet.setupId,
                                                     machineBrand = activeSet.machineBrand,
                                                     amrapOverride = amrap,
@@ -2743,6 +2820,7 @@ internal fun WorkoutV2Body(
                                                     expectedSetIdx = activeSetIndex,
                                                     expectedSide = side ?: cardSide,
                                                     expectedSourceRef = executionRef(uiState, targetExercise, activeSetIndex, side ?: cardSide),
+                                                    expectedActiveTagIds = uiState.activeTagsByExercise[targetExercise.id].orEmpty(),
                                                 )
                                                 onResult(result)
                                             }
@@ -2799,40 +2877,6 @@ internal fun WorkoutV2Body(
             } // BoxWithConstraints body
         } // header + body Column
 
-    // ── «Configurar serie» (prototipo 02): objetivos de una serie, con alcance a las pendientes del ejercicio ──────────────────
-    var setConfigTarget by remember { mutableStateOf<SeriesTypeTarget?>(null) }
-    setConfigTarget?.let { target ->
-        val ex = visibleExercises.firstOrNull { it.id == target.exerciseId }
-        if (ex == null) {
-            setConfigTarget = null
-        } else {
-            val pending = ex.sets.indices.filter { index ->
-                uiState.completedSets.keys.none { it == "${ex.id}_$index" || it.startsWith("${ex.id}_${index}_") }
-            }.toSet()
-            com.example.kpkn.screens.workout.components.LiveSetConfigSheet(
-                exercise = ex,
-                setIndex = target.fromSetIdx,
-                pendingIndices = pending,
-                onSave = { updated ->
-                    val editedSetsById = updated.mapNotNull { (index, edited) ->
-                        ex.sets.getOrNull(index)?.let { original -> original.id to edited }
-                    }.toMap()
-                    viewModel.saveExercisePrescriptionFromLiveConfig(ex.id, editedSetsById)
-                },
-                onOpenTechnique = {
-                    setConfigTarget = null
-                    viewModel.showSeriesTypeSheet(ex.id, target.fromSetIdx, target.toSetIdx)
-                },
-                onOpenAllSeries = { setConfigTarget = null; onEditExercise(ex.id) },
-                onDismiss = { setConfigTarget = null },
-                onOpenDetails = {
-                    setConfigTarget = null
-                    seriesPanelRequest = Triple(ex.id, target.fromSetIdx, "details")
-                },
-            )
-        }
-    }
-
     // ── Opciones de la serie (LV11, A1): pulsación larga en un paso de la serie ───────────────────────────────────────────────
     uiState.seriesTypeTarget?.let { target ->
         val ex = visibleExercises.firstOrNull { it.id == target.exerciseId } ?: currentExercise
@@ -2856,7 +2900,7 @@ internal fun WorkoutV2Body(
                     )
                     viewModel.hideSeriesTypeSheet()
                 },
-                onEdit = { setConfigTarget = target },
+                onEdit = { onEditExerciseAtSet(ex.id, target.fromSetIdx) },
                 onAdvanced = { seriesPanelRequest = Triple(ex.id, target.fromSetIdx, "advanced") },
                 onDetails = { seriesPanelRequest = Triple(ex.id, target.fromSetIdx, "details") },
                 onAddSet = { viewModel.addSetToCurrentExercise(ex.id) },
@@ -2980,25 +3024,89 @@ internal fun WorkoutV2Body(
     }
 
         if (!showingPostExerciseCard) {
-        imbalanceNoticeText(uiState.imbalanceNotice)?.let { notice ->
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 12.dp, end = 12.dp, bottom = dockBottomClearance + 8.dp)
-                    .zIndex(4f)
-                    .fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
-            ) {
-                Text(
-                    text = notice,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            val activeImbalance = uiState.unilateralImbalance?.takeIf { currentExercise?.id == it.exerciseId }
+            val fallbackNotice = if (activeImbalance == null) imbalanceNoticeText(uiState.imbalanceNotice) else null
+            val bannerTitle = activeImbalance?.bannerTitle ?: fallbackNotice?.let { "Desbalance unilateral" }
+            val bannerSubtitle = activeImbalance?.bannerSubtitle ?: fallbackNotice
+            val bannerKey = activeImbalance?.let {
+                "${it.exerciseId}:${it.laggingSide}:${it.source}:${it.bannerSubtitle}"
+            } ?: fallbackNotice
+
+            LaunchedEffect(bannerKey, imbalanceBannerReopenNonce) {
+                imbalanceBannerDismissedKey = null
+                if (bannerKey != null) {
+                    delay(6_000L)
+                    imbalanceBannerDismissedKey = bannerKey
+                }
             }
-        }
+
+            if (bannerTitle != null && bannerSubtitle != null && imbalanceBannerDismissedKey != bannerKey) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                        .zIndex(8f)
+                        .fillMaxWidth()
+                        .testTag("unilateral-imbalance-banner"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xF01C1B19),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x70F49A6E)),
+                    tonalElevation = 6.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x26F49A6E)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = Color(0xFFF49A6E),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = bannerTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color(0xFFF2EEE6),
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = bannerSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFB5B1AC),
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { imbalanceBannerDismissedKey = bannerKey },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Cerrar aviso de desbalance",
+                                tint = Color(0xFF9C9892),
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -3130,7 +3238,13 @@ private fun buildCardioTransitionOut(
     val first = next.sets.firstOrNull()
     val firstKg = first?.weight?.takeIf { it > 0.0 }
     val firstReps = first?.targetReps ?: first?.targetRepsRange?.max
-    val ghost = viewModel.getGhostForSet(next.id, 0, next.exerciseDbId ?: next.exerciseId, uiState.exerciseTags[next.id])
+    val ghost = viewModel.getGhostForSet(
+        exerciseId = next.id,
+        setIdx = 0,
+        exerciseDbId = next.exerciseDbId ?: next.exerciseId,
+        activeTag = uiState.exerciseTags[next.id],
+        activeTagId = uiState.activeTagsByExercise[next.id]?.firstOrNull(),
+    )
     return CardioTransitionOutInfo(
         exerciseName = displayWorkoutExerciseName(next),
         meta = listOfNotNull(

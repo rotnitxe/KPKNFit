@@ -184,7 +184,12 @@ class ResolverV2(private val catalog: ConceptCatalogV2) {
         val wantedState = portionState(concept, draft, desiredState) ?: desiredState
         val variant = pickVariant(concept, wantedState, desiredForm)
         val record = catalog.record(variant?.recordId)
-        val state = if (variant != null) variant.state else wantedState
+        val state = when {
+            draft.state == FoodStateV2.SAUTEED && variant != null && stateSatisfied(FoodStateV2.SAUTEED, variant.state) ->
+                FoodStateV2.SAUTEED
+            variant != null -> variant.state
+            else -> wantedState
+        }
         val form = variant?.form ?: desiredForm
         val powder = form == FoodFormV2.POWDER_DRY
         val flags = Flags()
@@ -196,6 +201,9 @@ class ResolverV2(private val catalog: ConceptCatalogV2) {
         }
         return Solved(variant, record, state, form, grams, kind, flags)
     }
+
+    private fun catalogStateFor(state: FoodStateV2?): FoodStateV2? =
+        if (state == FoodStateV2.SAUTEED) FoodStateV2.COOKED else state
 
     /**
      * Estado que impone la porción: si el texto no dijo estado y la medida casera o el envase («un plato de avena») solo
@@ -217,9 +225,12 @@ class ResolverV2(private val catalog: ConceptCatalogV2) {
     }
 
     /** El estado pedido se cubre con el de la variante (los de cocción seca se tratan como equivalentes entre sí). */
-    private fun stateSatisfied(wanted: FoodStateV2?, got: FoodStateV2?): Boolean =
-        wanted == got || (wanted in DRY_HEAT && got in DRY_HEAT) || (wanted == FoodStateV2.COOKED && got in COOKED_LIKE) ||
-            (got == FoodStateV2.COOKED && wanted in COOKED_LIKE)
+    private fun stateSatisfied(wanted: FoodStateV2?, got: FoodStateV2?): Boolean {
+        val w = catalogStateFor(wanted)
+        val g = catalogStateFor(got)
+        return w == g || (w in DRY_HEAT && g in DRY_HEAT) || (w == FoodStateV2.COOKED && g in COOKED_LIKE) ||
+            (g == FoodStateV2.COOKED && w in COOKED_LIKE)
+    }
 
     private fun formSatisfied(wanted: FoodFormV2?, got: FoodFormV2): Boolean =
         wanted == got || (wanted in DIET_FORMS && got in DIET_FORMS)
@@ -227,18 +238,22 @@ class ResolverV2(private val catalog: ConceptCatalogV2) {
     private fun pickVariant(concept: ConceptV2, state: FoodStateV2?, form: FoodFormV2): ConceptVariantV2? {
         val candidates = concept.variants.filter { it.recordId != null }
         if (candidates.isEmpty()) return null
-        return candidates.firstOrNull { it.state == state && it.form == form }
-            ?: candidates.firstOrNull { it.form == form && statesCompatible(it.state, state) }
-            ?: candidates.firstOrNull { form in DIET_FORMS && it.form in DIET_FORMS && statesCompatible(it.state, state) }
-            ?: candidates.firstOrNull { it.state == state && it.form == concept.defaultForm }
-            ?: candidates.firstOrNull { it.state == state }
+        val targetState = catalogStateFor(state)
+        return candidates.firstOrNull { it.state == targetState && it.form == form }
+            ?: candidates.firstOrNull { it.form == form && statesCompatible(it.state, targetState) }
+            ?: candidates.firstOrNull { form in DIET_FORMS && it.form in DIET_FORMS && statesCompatible(it.state, targetState) }
+            ?: candidates.firstOrNull { it.state == targetState && it.form == concept.defaultForm }
+            ?: candidates.firstOrNull { it.state == targetState }
             ?: candidates.firstOrNull { it.form == form }
             ?: candidates.firstOrNull { it.state == concept.defaultState && it.form == concept.defaultForm }
             ?: candidates.first()
     }
 
-    private fun statesCompatible(a: FoodStateV2?, b: FoodStateV2?): Boolean =
-        a == b || (a == FoodStateV2.COOKED && b in COOKED_LIKE) || (b == FoodStateV2.COOKED && a in COOKED_LIKE)
+    private fun statesCompatible(a: FoodStateV2?, b: FoodStateV2?): Boolean {
+        val na = catalogStateFor(a)
+        val nb = catalogStateFor(b)
+        return na == nb || (na == FoodStateV2.COOKED && nb in COOKED_LIKE) || (nb == FoodStateV2.COOKED && na in COOKED_LIKE)
+    }
 
     // ─── Reconstitución ────────────────────────────────────────────────
 
@@ -417,7 +432,8 @@ class ResolverV2(private val catalog: ConceptCatalogV2) {
     private fun conceptPortion(concept: ConceptV2, label: String, state: FoodStateV2?): ConceptPortionV2? {
         val matching = concept.portions.filter { normalize(it.label) == label }
         if (matching.isEmpty()) return null
-        return matching.firstOrNull { state != null && it.state == state }
+        val targetState = catalogStateFor(state)
+        return matching.firstOrNull { targetState != null && (it.state == targetState || it.state == state) }
             ?: matching.firstOrNull { it.state == null }
             ?: matching.first()
     }

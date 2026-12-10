@@ -116,8 +116,16 @@ internal fun RestTimerOverlay(
     val title = headline?.title ?: state.exerciseName
     val lastSet = lastCompletedSet ?: pendingRestSuggestion?.lastSet
     val lastSetText = lastSet?.let { restRef02LastSetText(it, lastCompletedCustomUnit) }
-    val suggestedSeconds = pendingRestSuggestion?.adaptiveSeconds?.takeIf { onUseAdaptive != null && !isAdaptiveActive }
-    val suggestion = restSuggestionLine(state.plannedSeconds, totalSeconds, suggestedSeconds, isAdaptiveActive)
+    val suggestedSeconds = pendingRestSuggestion?.adaptiveSeconds
+        ?.takeIf { onUseAdaptive != null && !isAdaptiveActive && it > 0 && it != state.plannedSeconds }
+    val suggestedReason = pendingRestSuggestion?.reason ?: state.suggestedReason
+    val suggestion = restSuggestionLine(
+        plannedSeconds = state.plannedSeconds,
+        totalSeconds = totalSeconds,
+        suggestedSeconds = suggestedSeconds,
+        adaptiveActive = isAdaptiveActive,
+        suggestedReason = suggestedReason,
+    )
     val running = remainingSeconds > 0
     val endRest: @Composable ColumnScope.() -> Unit = { RestRef02FullPrimary("Terminar descanso", onSkip, "rest-end") }
 
@@ -193,6 +201,7 @@ internal fun RestTimerOverlay(
                     nextTitle = nextSet?.let { restRef02NextTitle(it, title, card = false) },
                     nextDose = nextSet?.doseText(),
                     onPlay = { playing = true },
+                    nextNote = nextSet?.adjustmentNote,
                 )
             }
         }
@@ -206,6 +215,7 @@ internal fun RestTimerOverlay(
             elapsedSeconds = totalSeconds - remainingSeconds.coerceAtLeast(0),
             onApply = onUseAdaptive,
             onDismiss = { suggestionOpen = false },
+            reason = pending.reason ?: state.suggestedReason,
         )
     }
 }

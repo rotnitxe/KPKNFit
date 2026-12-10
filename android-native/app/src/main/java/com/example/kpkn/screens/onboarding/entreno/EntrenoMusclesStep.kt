@@ -26,22 +26,21 @@ import com.example.kpkn.domain.onboarding.SetupStepId
 import com.example.kpkn.screens.onboarding.SetupWizardState
 import com.example.kpkn.screens.onboarding.SetupWizardViewModel
 import com.example.kpkn.screens.onboarding.design.WizardColors
+import com.example.kpkn.screens.onboarding.design.WizardSpacing
 import com.example.kpkn.screens.onboarding.design.WizardTypography
 import com.example.kpkn.screens.onboarding.design.entreno.MuscleSymbolGrid
 
-/** Marca de prueba del «Omitir» de los músculos. */
-internal const val MUSCLES_SKIP_TAG = "setup-muscles-skip"
+/** Marca de prueba de «Limpiar selección» de músculos. */
+internal const val MUSCLES_CLEAR_TAG = "setup-muscles-clear"
 
 /**
- * PRIORITIES · «¿Qué músculos priorizas?»: la cuadrícula de los diez músculos dibujados, hasta 5; omitir es válido.
+ * PRIORITIES · «¿Qué músculos priorizas?»: la cuadrícula de los diez músculos dibujados, hasta 5; omitir es válido
+ * avanzando directamente con el botón central de check (sin textos sueltos de avance).
  *
  * Lee la bolsa de orden (`MuscleSymbols.symbolsOf(draft.trainingOptions.orderPriorities)`) y escribe SOLO con
  * `vm.toggleMuscle(symbol)` y `vm.clearMuscles()`. Las sugerencias del perfil (`MuscleSuggestions`) llegan precargadas
  * mientras la persona no toca el paso: la cuadrícula las rotula «Sugerido» hasta que se toca cada una y nunca se confirman
  * solas. Si el paso ya estaba declarado al entrar (se vuelve a editar), no hay nada que sugerir: lo elegido es suyo.
- *
- * «Omitir», arriba a la derecha y en texto discreto, deja el paso sin músculos (también sin las sugerencias) y lo confirma:
- * es una respuesta válida.
  */
 @Composable
 internal fun EntrenoMusclesStep(state: SetupWizardState, vm: SetupWizardViewModel) {
@@ -52,12 +51,9 @@ internal fun EntrenoMusclesStep(state: SetupWizardState, vm: SetupWizardViewMode
         if (SetupStepId.PRIORITIES in draft.declaredSteps) emptySet() else MuscleSuggestions.forProfile(draft.goalProfile)
     }
     Column(modifier = Modifier.fillMaxWidth()) {
-        MusclesSkip(
-            onSkip = {
-                vm.clearMuscles()
-                vm.submitCurrentStep(SetupStepId.PRIORITIES)
-            },
-        )
+        if (selected.isNotEmpty()) {
+            MusclesClearAction(onClear = { vm.clearMuscles() })
+        }
         MuscleSymbolGrid(
             selected = selected,
             suggested = suggested,
@@ -67,13 +63,13 @@ internal fun EntrenoMusclesStep(state: SetupWizardState, vm: SetupWizardViewMode
     }
 }
 
-/** «Omitir»: un texto discreto alineado a la derecha, con un objetivo táctil de 48 dp y sin caja ni resplandor. */
+/** Acción secundaria pura para vaciar la selección actual (nunca avanza el paso). */
 @Composable
-private fun MusclesSkip(onSkip: () -> Unit) {
+private fun MusclesClearAction(onClear: () -> Unit) {
     Box(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), contentAlignment = Alignment.CenterEnd) {
         Row(
             modifier = Modifier
-                .testTag(MUSCLES_SKIP_TAG)
+                .testTag(MUSCLES_CLEAR_TAG)
                 .clip(RoundedCornerShape(999.dp))
                 .background(WizardColors.glassFill, RoundedCornerShape(999.dp))
                 .border(1.dp, WizardColors.glassBorder, RoundedCornerShape(999.dp))
@@ -81,14 +77,14 @@ private fun MusclesSkip(onSkip: () -> Unit) {
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     role = Role.Button,
-                    onClickLabel = "Omitir los músculos",
-                    onClick = onSkip,
+                    onClickLabel = "Limpiar músculos seleccionados",
+                    onClick = onClear,
                 )
-                .defaultMinSize(minWidth = 48.dp, minHeight = 44.dp)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .defaultMinSize(minWidth = WizardSpacing.touchTarget, minHeight = WizardSpacing.touchTarget)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "Omitir", style = WizardTypography.controlLabel, color = WizardColors.text)
+            Text(text = "Limpiar selección", style = WizardTypography.controlLabel, color = WizardColors.textMuted)
         }
     }
 }

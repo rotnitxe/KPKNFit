@@ -7,6 +7,7 @@ import org.junit.Test
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.hypot
 
 /** Rastreador del disco (§8 puntos 4 y 5) sobre el generador sintético de §10.4: centro, radio, readquisición y a/b. */
 class PlateTrackerTest {
@@ -240,5 +241,27 @@ class PlateTrackerTest {
             assertTrue("radio no positivo", s.r > 0f)
             assertTrue("axisRatio fuera de 0,5..2: ${s.axisRatio}", s.axisRatio in 0.5f..2f)
         }
+    }
+
+    @Test
+    fun impossibleSingleFrameJumpIsRejectedAndFallsBackToPrediction() {
+        val params = SyntheticPlateFrames.params(5L)
+        val initialScene = SyntheticPlateFrames.scene(params, StaticPath(200.0, 400.0))
+        val jumpedScene = SyntheticPlateFrames.scene(params, StaticPath(450.0, 820.0))
+        val tracker = PlateTracker(
+            seed = com.example.kpkn.domain.biomechanics.bar.PlateSeed(
+                0L, 200f, 400f, params.equivalentRadiusPx.toFloat(), userConfirmed = true,
+            ),
+            fps = 30f,
+            config = PlateTrackerConfig(plateDiameterMm = 450),
+        )
+        val f0 = tracker.track(initialScene.frame(0.0, 0), 0L, null)
+        assertTrue("frame 0 sigue cerca del disco", hypot(f0.cx - 200.0, f0.cy - 400.0) <= 5.0)
+        val f1 = tracker.track(jumpedScene.frame(0.033, 1), 33_333L, null)
+        assertTrue(
+            "un salto imposible (+490px en 33ms) no puede aceptarse como detección del disco",
+            hypot(f1.cx - 450.0, f1.cy - 820.0) > 100.0 &&
+                (f1.source == BarSampleSource.PREDICTED || hypot(f1.cx - 200.0, f1.cy - 400.0) < 30.0),
+        )
     }
 }

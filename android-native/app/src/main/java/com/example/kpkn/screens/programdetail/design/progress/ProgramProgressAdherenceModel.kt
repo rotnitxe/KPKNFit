@@ -158,6 +158,10 @@ private fun coincidenceOf(name: String, logs: List<WorkoutLog>): String? {
     return "Coincide con ${spanishList(parts)}"
 }
 
+/** Normaliza títulos heredados con «Bloque Bloque N cerrado» a «Bloque N cerrado». */
+internal fun sanitizeDecisionTitle(title: String): String =
+    title.replace(Regex("^(Bloque\\s+)+", RegexOption.IGNORE_CASE), "Bloque ")
+
 /** Las [max] decisiones más recientes, como entradas de la línea de tiempo. */
 internal fun progressDecisionRows(
     decisions: List<DecisionLine>,
@@ -167,7 +171,7 @@ internal fun progressDecisionRows(
 ): List<ProgressDecisionRow> = decisions.sortedByDescending { it.atMs }.take(max).map { line ->
     val date = progressDayLabel(Instant.ofEpochMilli(line.atMs).atZone(zone).toLocalDate(), today)
     ProgressDecisionRow(
-        title = line.title,
+        title = sanitizeDecisionTitle(line.title),
         line = if (line.detail.isBlank()) date else "$date · ${line.detail.lines().first()}",
     )
 }

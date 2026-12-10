@@ -178,4 +178,31 @@ class NutritionGoalResolverTest {
         assertEquals(NutritionDayGoal.TrackingOnly, resolution.goal)
         assertNull(resolution.fixSnapshot)
     }
+
+    @Test
+    fun `historical evidence snapshot captures past day only when plan already covered that date`() {
+        val past = today.minusDays(2)
+        val planWithoutOrigin = currentPlan.copy(createdAt = "")
+        assertNull(
+            resolveHistoricalEvidenceSnapshot(
+                date = past,
+                today = today,
+                activePlan = planWithoutOrigin,
+                existingSnapshots = emptyList(),
+                capturedAtEpochMs = 10L,
+            ),
+        )
+
+        val planCoveringPast = currentPlan.copy(createdAt = past.minusDays(1).toString())
+        val recovered = resolveHistoricalEvidenceSnapshot(
+            date = past,
+            today = today,
+            activePlan = planCoveringPast,
+            existingSnapshots = emptyList(),
+            capturedAtEpochMs = 20L,
+        )
+        assertEquals(past.toString(), recovered?.date)
+        assertEquals(2_500, recovered?.calorieTargetKcal)
+        assertEquals("current", recovered?.planId)
+    }
 }

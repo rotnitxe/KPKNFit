@@ -22,7 +22,26 @@ internal fun buildIntensityCarouselItems(
     reportedIntensityMode: IntensityMode?,
     targetRir: Int?,
     targetRpe: Double?,
+    preferredFallback: IntensityMode? = null,
 ): List<IntensityCarouselItem> {
+    if (preferredFallback != null) {
+        val activeScale = when {
+            reportedIntensityMode == IntensityMode.RIR -> IntensityMode.RIR
+            reportedIntensityMode == IntensityMode.RPE -> IntensityMode.RPE
+            plannedIntensityMode == IntensityMode.RIR -> IntensityMode.RIR
+            plannedIntensityMode == IntensityMode.RPE -> IntensityMode.RPE
+            else -> if (preferredFallback == IntensityMode.RPE) IntensityMode.RPE else IntensityMode.RIR
+        }
+        val singleScale = when (activeScale) {
+            IntensityMode.RIR -> buildRirCarouselItems(targetRir)
+            else -> buildRpeCarouselItems()
+        }
+        return if (plannedIntensityMode == IntensityMode.SOLO_RM && reportedIntensityMode == null) {
+            listOf(IntensityCarouselItem(display = "—")) + singleScale
+        } else {
+            singleScale
+        }
+    }
     if (plannedIntensityMode == IntensityMode.FAILURE) {
         return buildPlannedFailureCarouselItems(targetRir, targetRpe)
     }

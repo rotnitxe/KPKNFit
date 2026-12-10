@@ -1,5 +1,10 @@
 package com.example.kpkn.screens.workout.components
 
+import com.example.kpkn.data.models.CompletedSet
+import com.example.kpkn.data.models.PlannedRomTarget
+import com.example.kpkn.data.models.RomScaleMode
+import com.example.kpkn.domain.workout.RomTargetCatalog
+import com.example.kpkn.domain.workout.displayRomLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -38,5 +43,22 @@ class LiveSetRomTest {
         assertEquals("ROM 75 %", liveSetRomLabel(75))
         assertEquals("ROM 100 %", liveSetRomLabel(130))
         assertEquals("ROM 0 %", liveSetRomLabel(-1))
+    }
+
+    @Test fun romTargetCatalogFormateaYCalculaPorcentajeDeDiezACien() {
+        assertEquals("80%", CompletedSet(id = "a", weight = 50.0, reps = 8, rom = 80).displayRomLabel())
+        assertEquals(
+            "90°",
+            CompletedSet(
+                id = "b",
+                weight = 50.0,
+                reps = 8,
+                rom = 100,
+                recordedRomTarget = PlannedRomTarget(mode = RomScaleMode.DEGREES, numericValue = 90),
+            ).displayRomLabel(),
+        )
+        assertEquals(PlannedRomTarget(RomScaleMode.PERCENT, 10), RomTargetCatalog.fromFraction(RomScaleMode.PERCENT, 0f))
+        assertEquals(PlannedRomTarget(RomScaleMode.PERCENT, 55), RomTargetCatalog.fromFraction(RomScaleMode.PERCENT, 0.5f))
+        assertEquals(PlannedRomTarget(RomScaleMode.PERCENT, 100), RomTargetCatalog.fromFraction(RomScaleMode.PERCENT, 1f))
     }
 }

@@ -17,7 +17,11 @@ fun validateBodyValue(metric: BodyMetric, valueSi: Double): BodyValidationResult
         BodyMetric.WEIGHT -> valueSi in 20.0..500.0
         BodyMetric.BODY_FAT_PERCENT, BodyMetric.MUSCLE_MASS_PERCENT -> valueSi in 0.0..100.0
         BodyMetric.WAIST, BodyMetric.HIP, BodyMetric.NECK,
-        BodyMetric.CHEST, BodyMetric.ARM, BodyMetric.THIGH -> valueSi in 1.0..300.0
+        BodyMetric.CHEST, BodyMetric.ARM, BodyMetric.THIGH,
+        BodyMetric.ARM_LEFT, BodyMetric.ARM_RIGHT,
+        BodyMetric.THIGH_LEFT, BodyMetric.THIGH_RIGHT,
+        BodyMetric.CALF_LEFT, BodyMetric.CALF_RIGHT,
+        BodyMetric.FOREARM_LEFT, BodyMetric.FOREARM_RIGHT -> valueSi in 1.0..300.0
     }
     return if (valid) BodyValidationResult(true) else BodyValidationResult(false, "El valor está fuera de rango")
 }
