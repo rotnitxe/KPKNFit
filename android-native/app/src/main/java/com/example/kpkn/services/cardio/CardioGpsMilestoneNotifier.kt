@@ -30,7 +30,7 @@ class CardioGpsMilestoneNotifier(context: Context) {
     suspend fun notifyReached(sessionKey: String, distanceMeters: Double, targetDistanceKm: Double?) {
         withContext(Dispatchers.IO) {
             notificationMutex.withLock {
-                if (sessionKey.isBlank()) return@withLock
+                if (sessionKey.isBlank() || !distanceMeters.isFinite() || distanceMeters <= 0.0) return@withLock
                 val distanceKm = distanceMeters / 1_000.0
                 val emitted = readEmitted(sessionKey)
                 val reached = CardioGpsMilestoneEngine.reachedKilometres(
@@ -87,7 +87,7 @@ class CardioGpsMilestoneNotifier(context: Context) {
 
     private fun key(sessionKey: String, kilometre: Int): String = "$PREFERENCE_PREFIX$sessionKey#$kilometre"
     private fun notificationId(sessionKey: String, kilometre: Int): Int =
-        ("$sessionKey#$kilometre").hashCode().coerceAtLeast(1)
+        milestoneNotificationId(sessionKey, kilometre)
 
     companion object {
         private const val PREFERENCES = "cardio_gps_milestones"
@@ -96,3 +96,6 @@ class CardioGpsMilestoneNotifier(context: Context) {
         private const val MAX_MILESTONE_LOOKBACK = 1000
     }
 }
+
+internal fun milestoneNotificationId(sessionKey: String, kilometre: Int): Int =
+    (("$sessionKey#$kilometre").hashCode() and 0x7fffffff).coerceAtLeast(1)

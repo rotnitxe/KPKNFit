@@ -120,7 +120,8 @@ internal fun CardioNowContent(
     val label = leftKm?.let { cardioDecimal(it, 2) } ?: cardioClock(stepLeft)
     val lost = gpsMode && gpsState?.status == CardioGpsStatus.SIGNAL_LOST
     val gpsDenied = gpsMode && (gpsState?.status == CardioGpsStatus.PERMISSION_DENIED || gpsState?.status == CardioGpsStatus.LOCATION_DISABLED)
-    val gpsNoted = lost || gpsDenied
+    val gpsInactive = gpsMode && !paused && gpsState?.status == CardioGpsStatus.INACTIVE
+    val gpsNoted = lost || gpsDenied || (gpsInactive && onRetryGps != null)
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = if (compact) 148.dp else 166.dp)) {
         if (lost) {
@@ -137,6 +138,14 @@ internal fun CardioNowContent(
                 actionLabel = "Reintentar permiso",
                 onAction = onRetryGps,
                 actionTag = "cardio-gps-retry",
+            )
+        } else if (gpsInactive && onRetryGps != null) {
+            CvGpsNoteBanner(
+                icon = KpknLineIcons.CardioRoute,
+                title = "GPS en pausa tras reiniciar",
+                actionLabel = "Reanudar GPS",
+                onAction = onRetryGps,
+                actionTag = "cardio-gps-resume",
             )
         }
 
@@ -210,7 +219,7 @@ internal fun CardioNowContent(
                 Box(Modifier.align(Alignment.CenterStart).fillMaxWidth().height(3.dp).clip(CircleShape).background(Color(0x14FFFFFF))) {
                     Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(CvInk).testTag("cardio-clock-progress"))
                 }
-                Box(Modifier.align(Alignment.CenterStart).offset(x = (maxWidth * fraction - 4.5.dp).coerceIn(0.dp, maxWidth - 9.dp))
+                Box(Modifier.align(Alignment.CenterStart).offset(x = (maxWidth * fraction - 4.5.dp).coerceIn(0.dp, (maxWidth - 9.dp).coerceAtLeast(0.dp)))
                     .size(9.dp).kpknShadow(KpknShadow.ResplandorZona12, CircleShape, color).clip(CircleShape).background(color))
             }
         }

@@ -1,11 +1,14 @@
 package com.example.kpkn.data.media
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import com.example.kpkn.data.models.WorkoutMedia
 import com.example.kpkn.data.models.WorkoutMediaKind
 import java.io.File
@@ -15,6 +18,13 @@ object WorkoutMediaGallerySaver {
     fun save(context: Context, media: WorkoutMedia): Boolean {
         val source = File(media.filePath)
         if (!source.isFile || source.length() <= 0L) return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
         val resolver = context.contentResolver
         val isVideo = media.kind == WorkoutMediaKind.VIDEO
         val displayName = source.name.ifBlank {
@@ -74,7 +84,7 @@ object WorkoutMediaGallerySaver {
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
         }
-        val uri = resolver.insert(collection, values) ?: return false
+        val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: return false
         return runCatching {
             resolver.openOutputStream(uri)?.use { output ->
                 source.inputStream().use { input -> input.copyTo(output) }

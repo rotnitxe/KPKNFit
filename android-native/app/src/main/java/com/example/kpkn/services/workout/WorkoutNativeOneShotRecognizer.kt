@@ -102,10 +102,11 @@ class WorkoutNativeOneShotRecognizer(
                         val hypotheses = texts.mapIndexedNotNull { index, value ->
                             value?.trim()?.takeIf { it.isNotBlank() }?.let {
                                 val conf = confidences?.getOrNull(index)
+                                val hasValidConf = conf != null && conf >= 0f
                                 VoiceHypothesis(
                                     text = it,
-                                    confidence = conf ?: 0f,
-                                    confidenceKnown = conf != null,
+                                    confidence = if (hasValidConf) conf!! else 0f,
+                                    confidenceKnown = hasValidConf,
                                 )
                             }
                         }

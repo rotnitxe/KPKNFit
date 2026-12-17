@@ -52,12 +52,14 @@ import com.example.kpkn.data.models.UnilateralSideOrder
 import com.example.kpkn.data.models.UnilateralTarget
 import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.domain.calculations.calculateSuggestedLoad
+import com.example.kpkn.domain.training.Apre
 import com.example.kpkn.domain.training.resolveLiveApreBlock
 import com.example.kpkn.screens.onboarding.design.WizardColors
 import com.example.kpkn.screens.sessioneditor.RestBundleDialog
 import com.example.kpkn.screens.sessioneditor.SideOrderChip
 import com.example.kpkn.screens.sessioneditor.apreExitPreview
 import com.example.kpkn.screens.sessioneditor.components.ApreBlockSheet
+import com.example.kpkn.screens.sessioneditor.components.ExerciseCustomUnitDialog
 import com.example.kpkn.screens.sessioneditor.components.InlineSetRow
 import com.example.kpkn.screens.sessioneditor.components.AmrapSetFocus
 import com.example.kpkn.screens.sessioneditor.components.RmSetFocus
@@ -130,6 +132,9 @@ internal fun LiveEditSeriesBody(
     onOpenSmartLoad: () -> Unit,
     completedSetCount: Int = 0,
     defaultEffortMetric: IntensityMetric = IntensityMetric.RIR,
+    sourceProtocolId: String? = null,
+    hasApreProgression: Boolean = false,
+    defaultApreIncrementKg: Double = Apre.DEFAULT_INCREMENT_KG,
 ) {
     val unilateral = exercise.isEffectivelyUnilateral()
     val sets = exercise.sets
@@ -141,21 +146,38 @@ internal fun LiveEditSeriesBody(
     var showOptions by remember { mutableStateOf(false) }
     var showLaterality by remember { mutableStateOf(false) }
     var showApreSheet by remember { mutableStateOf(false) }
+    var showCustomUnitDialog by remember { mutableStateOf(false) }
+    var customUnitInput by remember(exercise.id, exercise.customUnit) { mutableStateOf(exercise.customUnit.orEmpty()) }
     var pendingApply by remember { mutableStateOf<PendingApplyAll?>(null) }
-    val apreBlock = remember(exercise.id, exercise.apreBlock, exercise.sets) { resolveLiveApreBlock(exercise) }
+    val apreBlock = remember(exercise.id, exercise.apreBlock, exercise.sets, sourceProtocolId, hasApreProgression) {
+        resolveLiveApreBlock(exercise, sourceProtocolId = sourceProtocolId, hasApreProgression = hasApreProgression)
+    }
     val apreNeedsReview = exercise.apreBlock != null && apreBlock == null
     val apreExitSummary = remember(exercise) { exercise.apreExitPreview().summary }
+    val hasMixedOrOrphanAmrap = exercise.trainingMode == TrainingMode.REPS &&
+        apreBlock == null &&
+        !apreNeedsReview &&
+        sets.any { it.purpose.isAmrap }
 
     val selectedIndex = sets.indexOfFirst { it.id == selectedId }.takeIf { it >= 0 }
         ?: initialSetIndex.coerceIn(0, (sets.size - 1).coerceAtLeast(0))
     val selected = sets.getOrNull(selectedIndex)
     val side = if (unilateral) selectedSide.takeIf { it in orderedSides } ?: orderedSides.first() else null
-    val predicted = remember(exercise.trainingMode, exercise.reference1RM, exercise.referenceTrainingMax, exercise.smartLoadBasis, exercise.loadReference, exercise.prFor1RM, exercise.sets) {
+    val predicted = remember(
+        exercise.trainingMode,
+        exercise.reference1RM,
+        exercise.referenceTrainingMax,
+        exercise.smartLoadBasis,
+        exercise.loadReference,
+        exercise.prFor1RM,
+        exercise.apreBlock,
+        exercise.sets,
+    ) {
         buildMap<Pair<String, String?>, Double?> {
             sets.forEach { set ->
                 put(set.id to null, com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, null))
-                put(set.id to "L", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.leftTarget))
-                put(set.id to "R", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.rightTarget))
+                put(set.id to "L", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.leftTarget, side = "L"))
+                put(set.id to "R", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.rightTarget, side = "R"))
             }
         }
     }
@@ -229,12 +251,14 @@ internal fun LiveEditSeriesBody(
                 apreLabel = when {
                     apreBlock != null -> "APRE ${apreBlock.variant.xrmReps}"
                     apreNeedsReview -> "APRE · revisar"
+                    hasMixedOrOrphanAmrap -> "Reps · AMRAP"
                     else -> null
                 },
                 hasApreBlock = apreBlock != null || apreNeedsReview,
                 hasInvalidApreBlock = apreNeedsReview,
+                hasMixedOrOrphanAmrap = hasMixedOrOrphanAmrap,
                 apreExitPreview = apreExitSummary,
-                onSelect = { mode -> onUpdateExercise { it.withTrainingMode(mode) } },
+                onSelect = { mode -> onUpdateExercise { it.withoutApreBlock().withTrainingMode(mode) } },
                 onSelectApre = { showApreSheet = true },
                 onExitApre = { onUpdateExercise { it.withoutApreBlock() } },
             )
@@ -410,9 +434,24 @@ internal fun LiveEditSeriesBody(
                             }
                         }
                         if (selected.purpose.isAmrap) {
-                            AmrapSetFocus(exercise, selected, selectedIndex, fixedUnilateralSide = side, onUpdate = updateSelected)
+                            AmrapSetFocus(
+                                exercise = exercise,
+                                set = selected,
+                                index = selectedIndex,
+                                fixedUnilateralSide = side,
+                                onOpenSmartLoad = onOpenSmartLoad,
+                                canDisableAmrap = apreBlock == null,
+                                onUpdate = updateSelected,
+                            )
                         } else if (exercise.trainingMode == TrainingMode.RM) {
-                            RmSetFocus(exercise, selected, updateSelected, onUpdateExercise, fixedUnilateralSide = side)
+                            RmSetFocus(
+                                exercise = exercise,
+                                set = selected,
+                                onUpdate = updateSelected,
+                                onUpdateExercise = onUpdateExercise,
+                                fixedUnilateralSide = side,
+                                onOpenSmartLoad = onOpenSmartLoad,
+                            )
                         } else InlineSetRow(
                             set = selected,
                             index = selectedIndex,
@@ -435,6 +474,7 @@ internal fun LiveEditSeriesBody(
                             onMoveDown = {},
                             fillHeight = false,
                             presentation = SetRowPresentation.List,
+                            onOpenSmartLoad = onOpenSmartLoad,
                         )
                     }
                 }
@@ -507,7 +547,42 @@ internal fun LiveEditSeriesBody(
                 showOptions = false
                 showLaterality = true
             })
+            if (unilateral) {
+                val intensityLabel = if (sharedSides) "Compartida entre lados" else "Independiente por lado"
+                KpknTextAction(text = "Lados: $intensityLabel", onClick = {
+                    onUpdateExercise { current ->
+                        val nextMode = if (current.unilateralIntensityMode == UnilateralIntensityMode.SHARED) {
+                            UnilateralIntensityMode.INDEPENDENT
+                        } else UnilateralIntensityMode.SHARED
+                        current.copy(unilateralIntensityMode = nextMode)
+                    }
+                    showOptions = false
+                })
+            }
+            KpknTextAction(
+                text = "Registrar ROM: ${if (exercise.trackRom) "Activo" else "Inactivo"}",
+                onClick = {
+                    onUpdateExercise { current -> current.copy(trackRom = !current.trackRom) }
+                    showOptions = false
+                },
+            )
+            KpknTextAction(
+                text = "Unidad personalizada: ${exercise.customUnit?.takeIf { it.isNotBlank() } ?: "Ninguna"}",
+                onClick = {
+                    customUnitInput = exercise.customUnit.orEmpty()
+                    showOptions = false
+                    showCustomUnitDialog = true
+                },
+            )
         }
+    }
+    if (showCustomUnitDialog) {
+        ExerciseCustomUnitDialog(
+            customUnitInput = customUnitInput,
+            onCustomUnitInputChange = { customUnitInput = it },
+            onUpdateExercise = onUpdateExercise,
+            onDismiss = { showCustomUnitDialog = false },
+        )
     }
     if (showLaterality) KpknSheet(onDismissRequest = { showLaterality = false }) {
         Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -535,6 +610,9 @@ internal fun LiveEditSeriesBody(
                 onUpdateExercise { draft ->
                     draft.copy(
                         restTime = primary,
+                        sets = draft.sets.map { set ->
+                            if (set.restAfterSeconds != null) set.copy(restAfterSeconds = null) else set
+                        },
                         restBetweenSidesSeconds = if (draft.isEffectivelyUnilateral()) sideSeconds ?: draft.restBetweenSidesSeconds else draft.restBetweenSidesSeconds,
                     )
                 }
@@ -570,6 +648,7 @@ internal fun LiveEditSeriesBody(
             onOpenSmartLoad = onOpenSmartLoad,
             defaultEffortMetric = defaultEffortMetric,
             preservedSetIds = if (completedSetCount > 0) sets.take(completedSetCount).map { it.id } else emptyList(),
+            defaultIncrementKg = defaultApreIncrementKg,
         )
     }
 }
@@ -598,6 +677,7 @@ private fun LiveEditModePill(
     apreLabel: String? = null,
     hasApreBlock: Boolean = false,
     hasInvalidApreBlock: Boolean = false,
+    hasMixedOrOrphanAmrap: Boolean = false,
     apreExitPreview: String? = null,
     onSelectApre: (() -> Unit)? = null,
     onExitApre: (() -> Unit)? = null,
@@ -641,6 +721,7 @@ private fun LiveEditModePill(
             },
             hasApreBlock = hasApreBlock,
             hasInvalidApreBlock = hasInvalidApreBlock,
+            hasMixedOrOrphanAmrap = hasMixedOrOrphanAmrap,
             apreExitPreview = apreExitPreview,
             onExitApre = onExitApre?.let { exitApre ->
                 {

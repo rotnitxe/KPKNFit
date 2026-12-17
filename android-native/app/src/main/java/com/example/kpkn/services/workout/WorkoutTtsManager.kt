@@ -72,46 +72,85 @@ class WorkoutTtsManager(context: Context) {
             initializationStarted = true
         }
 
-        tts = TextToSpeech(appContext) { status ->
-            when (status) {
-                TextToSpeech.SUCCESS -> {
-                    val ttsEngine = tts ?: return@TextToSpeech
-                    ttsEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) {
-                            utteranceStarted(utteranceId)
+        val createdRef = java.util.concurrent.atomic.AtomicReference<TextToSpeech?>(null)
+        lateinit var handleInit: (Int) -> Unit
+        handleInit = { status ->
+            val ttsEngine = tts ?: createdRef.get()
+            if (status == TextToSpeech.SUCCESS && ttsEngine == null) {
+                mainHandler.post { handleInit(status) }
+            } else {
+                when (status) {
+                    TextToSpeech.SUCCESS -> {
+                        val activeEngine = ttsEngine!!
+                        activeEngine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                utteranceStarted(utteranceId)
+                            }
+                            override fun onDone(utteranceId: String?) {
+                                utteranceEnded(utteranceId)
+                                complete(utteranceId)
+                            }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                utteranceEnded(utteranceId)
+                                complete(utteranceId)
+                            }
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                utteranceEnded(utteranceId)
+                                complete(utteranceId)
+                            }
+                            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                                utteranceEnded(utteranceId)
+                                complete(utteranceId)
+                            }
+                        })
+                        activeEngine.language = Locale("es", "CL")
+                        val langResult = activeEngine.setLanguage(Locale("es", "CL"))
+                        val primaryOk = langResult != TextToSpeech.LANG_MISSING_DATA &&
+                            langResult != TextToSpeech.LANG_NOT_SUPPORTED
+                        val languageOk = if (primaryOk) {
+                            true
+                        } else {
+                            activeEngine.language = Locale("es", "ES")
+                            val fallback = activeEngine.setLanguage(Locale("es", "ES"))
+                            fallback != TextToSpeech.LANG_MISSING_DATA &&
+                                fallback != TextToSpeech.LANG_NOT_SUPPORTED
                         }
-                        override fun onDone(utteranceId: String?) {
-                            utteranceEnded(utteranceId)
-                            complete(utteranceId)
+                        if (!languageOk) {
+                            val message = "TTS language unavailable"
+                            val callbacks = synchronized(ttsLock) {
+                                _isInitialized = false
+                                _initError = message
+                                initializationStarted = false
+                                val snapshot = errorCallbacks.toList()
+                                readyCallbacks.clear()
+                                errorCallbacks.clear()
+                                snapshot
+                            }
+                            callbacks.forEach { callback -> mainHandler.post { callback(message) } }
+                        } else {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                activeEngine.setAudioAttributes(
+                                    AudioAttributes.Builder()
+                                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                        .build()
+                                )
+                            }
+                            val callbacks = synchronized(ttsLock) {
+                                _isInitialized = true
+                                _initError = null
+                                initializationStarted = false
+                                val snapshot = readyCallbacks.toList()
+                                readyCallbacks.clear()
+                                errorCallbacks.clear()
+                                snapshot
+                            }
+                            callbacks.forEach { callback -> mainHandler.post(callback) }
                         }
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            utteranceEnded(utteranceId)
-                            complete(utteranceId)
-                        }
-                        override fun onError(utteranceId: String?, errorCode: Int) {
-                            utteranceEnded(utteranceId)
-                            complete(utteranceId)
-                        }
-                        override fun onStop(utteranceId: String?, interrupted: Boolean) {
-                            utteranceEnded(utteranceId)
-                            if (interrupted) complete(utteranceId)
-                        }
-                    })
-                    ttsEngine.language = Locale("es", "CL")
-                    val langResult = ttsEngine.setLanguage(Locale("es", "CL"))
-                    val primaryOk = langResult != TextToSpeech.LANG_MISSING_DATA &&
-                        langResult != TextToSpeech.LANG_NOT_SUPPORTED
-                    val languageOk = if (primaryOk) {
-                        true
-                    } else {
-                        ttsEngine.language = Locale("es", "ES")
-                        val fallback = ttsEngine.setLanguage(Locale("es", "ES"))
-                        fallback != TextToSpeech.LANG_MISSING_DATA &&
-                            fallback != TextToSpeech.LANG_NOT_SUPPORTED
                     }
-                    if (!languageOk) {
-                        val message = "TTS language unavailable"
+                    else -> {
+                        val message = "TTS init error: $status"
                         val callbacks = synchronized(ttsLock) {
                             _isInitialized = false
                             _initError = message
@@ -122,42 +161,13 @@ class WorkoutTtsManager(context: Context) {
                             snapshot
                         }
                         callbacks.forEach { callback -> mainHandler.post { callback(message) } }
-                        return@TextToSpeech
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        ttsEngine.setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                    }
-                    val callbacks = synchronized(ttsLock) {
-                        _isInitialized = true
-                        _initError = null
-                        initializationStarted = false
-                        val snapshot = readyCallbacks.toList()
-                        readyCallbacks.clear()
-                        errorCallbacks.clear()
-                        snapshot
-                    }
-                    callbacks.forEach { callback -> mainHandler.post(callback) }
-                }
-                else -> {
-                    val message = "TTS init error: $status"
-                    val callbacks = synchronized(ttsLock) {
-                        _isInitialized = false
-                        _initError = message
-                        initializationStarted = false
-                        val snapshot = errorCallbacks.toList()
-                        readyCallbacks.clear()
-                        errorCallbacks.clear()
-                        snapshot
-                    }
-                    callbacks.forEach { callback -> mainHandler.post { callback(message) } }
                 }
             }
         }
+        val engine = TextToSpeech(appContext) { status -> handleInit(status) }
+        createdRef.set(engine)
+        tts = engine
     }
 
     /**
@@ -365,7 +375,7 @@ class WorkoutTtsManager(context: Context) {
 
     fun speak(text: String, queueFlush: Boolean = false) {
         val engine = tts
-        if (engine == null || !_isInitialized) {
+        if (text.isBlank() || engine == null || !_isInitialized) {
             val callbackToInvoke = synchronized(ttsLock) {
                 val key = openGroupKey
                 openGroupKey = null
@@ -415,6 +425,12 @@ class WorkoutTtsManager(context: Context) {
     }
 
     fun stop() {
+        synchronized(ttsLock) {
+            openGroupKey = null
+            latestGroupKey = null
+            completionGroups.clear()
+            completionIds.clear()
+        }
         tts?.stop()
         utteranceTexts.clear()
         speakingUtteranceId = null

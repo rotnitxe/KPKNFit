@@ -116,6 +116,36 @@ class SmartLoadModeSuggestionTest {
     }
 
     @Test
+    fun effectiveSetsDescendInSmartLoadPreviewWhileIneffectiveSetsStayNeutral() {
+        val s1 = ExerciseSet(id = "s1", targetReps = 8, targetRIR = 2)
+        val s2 = ExerciseSet(id = "s2", targetReps = 8, targetRIR = 2)
+        val s3 = ExerciseSet(id = "s3", targetReps = 8, targetRIR = 2)
+        val s4 = ExerciseSet(id = "s4", targetReps = 8, targetRIR = 2)
+        val exercise = Exercise(
+            id = "squat",
+            name = "Sentadilla",
+            trainingMode = TrainingMode.REPS,
+            reference1RM = 125.0,
+            sets = listOf(s1, s2, s3, s4),
+        )
+
+        val w1 = calculateSuggestedLoad(exercise, s1)!!
+        val w2 = calculateSuggestedLoad(exercise, s2)!!
+        val w3 = calculateSuggestedLoad(exercise, s3)!!
+        val w4 = calculateSuggestedLoad(exercise, s4)!!
+        assertTrue("S2 ($w2) debe ser menor que S1 ($w1)", w2 < w1)
+        assertTrue("S3 ($w3) debe ser menor que S2 ($w2)", w3 < w2)
+        assertTrue("S4 ($w4) debe ser menor que S3 ($w3)", w4 < w3)
+
+        val feeder = ExerciseSet(id = "f1", targetReps = 8, targetRIR = 2, isIneffective = true)
+        val working1 = ExerciseSet(id = "w1", targetReps = 8, targetRIR = 2)
+        val working2 = ExerciseSet(id = "w2", targetReps = 8, targetRIR = 2)
+        val withFeeder = exercise.copy(sets = listOf(feeder, working1, working2))
+        assertEquals(w1, calculateSuggestedLoad(withFeeder, working1)!!, 0.0)
+        assertEquals(w2, calculateSuggestedLoad(withFeeder, working2)!!, 0.0)
+    }
+
+    @Test
     fun smartTrainingMaxUsesExplicitThenRecipeFractionThenNinetyPercent() {
         val base = Exercise(
             id = "squat",

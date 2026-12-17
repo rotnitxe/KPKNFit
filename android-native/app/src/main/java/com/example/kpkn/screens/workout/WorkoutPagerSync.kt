@@ -24,13 +24,34 @@ internal enum class WorkoutPagerSettlementOrigin {
 internal class WorkoutPagerSyncCoordinator {
     private var hasObservedInitialPage = false
     private var programmaticTargetPage: Int? = null
+    private var programmaticToken: Long = 0L
 
     fun beginProgrammaticScroll(targetPage: Int) {
+        programmaticToken++
         programmaticTargetPage = targetPage
+    }
+
+    fun beginProgrammaticScrollToken(targetPage: Int): Long {
+        programmaticToken++
+        programmaticTargetPage = targetPage
+        return programmaticToken
     }
 
     fun clearProgrammaticScroll(targetPage: Int? = null) {
         if (targetPage == null || programmaticTargetPage == targetPage) {
+            programmaticTargetPage = null
+        }
+    }
+
+    fun clearProgrammaticScrollToken(targetPage: Int, token: Long) {
+        if (programmaticToken == token && programmaticTargetPage == targetPage) {
+            programmaticTargetPage = null
+        }
+    }
+
+    fun reconcilePageCount(totalPages: Int) {
+        val target = programmaticTargetPage ?: return
+        if (totalPages <= 0 || target !in 0 until totalPages) {
             programmaticTargetPage = null
         }
     }

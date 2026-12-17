@@ -149,6 +149,7 @@ object WorkoutSetLoadAdaptation {
         }
 
         val actualRpe = resolvedRpe(last)
+        val actualRir = effectiveRir(last)
         val targetRpe = nextSet.targetRPE ?: nextSet.targetRIR?.let { 10.0 - it }
             ?: if (nextSet.isFailure || nextSet.intensityMode == IntensityMode.FAILURE) 10.0 else null
 
@@ -180,14 +181,59 @@ object WorkoutSetLoadAdaptation {
             )
         }
 
+        val isEffectiveTransition = EffectiveSetFatigueModel.isEffectivePlannedSet(nextSet) &&
+            (previousPlannedSet == null || EffectiveSetFatigueModel.isEffectivePlannedSet(previousPlannedSet))
+        val explicitHigherLoad = nextSet.weight != null &&
+            nextSet.weight > 0.0 &&
+            previousPlannedSet?.weight != null &&
+            nextSet.weight > previousPlannedSet.weight + 1e-4
+        val repChanged = nextTargetReps != null && nextTargetReps != last.reps
+
+        if (isEffectiveTransition && !explicitHigherLoad) {
+            val drop = EffectiveSetFatigueModel.liveDropFraction(
+                actualRpe = actualRpe,
+                actualRir = actualRir?.toDouble(),
+                reachedFailure = isExplicitFailure(last),
+                previousPlannedSet = previousPlannedSet,
+                completedEffectiveCount = completedCount,
+            )
+            val fatiguedBase = repProjectedBase * (1.0 - drop)
+            val nearestFatigued = LoadRounding.roundToStep(fatiguedBase, safeStep, LoadRoundDirection.NEAREST)
+            val shouldGuardStall = nearestFatigued >= lastLoad - 1e-4 &&
+                (nextTargetReps == null || nextTargetReps >= last.reps) &&
+                lastLoad > safeStep &&
+                (safeStep / lastLoad) <= 0.08
+            val finalWeight = if (shouldGuardStall) {
+                val floored = LoadRounding.roundToStep(fatiguedBase, safeStep, LoadRoundDirection.FLOOR)
+                if (floored < lastLoad - 1e-4) floored
+                else LoadRounding.roundToStep((lastLoad - safeStep).coerceAtLeast(safeStep), safeStep, LoadRoundDirection.NEAREST)
+            } else {
+                nearestFatigued
+            }
+            val lowered = finalWeight < lastLoad - 1e-4
+            val dropPct = (drop * 100.0).roundToInt().coerceAtLeast(1)
+            return IntraSessionLoadSuggestion(
+                weightKg = finalWeight,
+                reason = when {
+                    lowered && repChanged -> "Fatiga (-$dropPct %) y ajuste a $nextTargetReps reps · serie $completedCount"
+                    lowered -> "Fatiga acumulada (-$dropPct %) · serie $completedCount"
+                    repChanged -> "Ajustado a $nextTargetReps reps · serie $completedCount"
+                    else -> "Basado en serie $completedCount"
+                },
+                isAdjusted = lowered || repChanged,
+                isDownwardAdjustment = lowered,
+                referenceLoadKg = if (lowered) lastLoad else null,
+            )
+        }
+
         val roundedCarryover = LoadRounding.roundToStep(repProjectedBase, safeStep, LoadRoundDirection.NEAREST)
-        val repChanged = nextTargetReps != null && nextTargetReps != last.reps &&
+        val roundedChanged = repChanged &&
             kotlin.math.abs(roundedCarryover - LoadRounding.roundToStep(lastLoad, safeStep, LoadRoundDirection.NEAREST)) > 1e-4
-        val isDownward = repChanged && roundedCarryover < lastLoad - 1e-4
+        val isDownward = roundedChanged && roundedCarryover < lastLoad - 1e-4
         return IntraSessionLoadSuggestion(
             weightKg = roundedCarryover,
-            reason = if (repChanged) "Ajustado a $nextTargetReps reps · serie $completedCount" else "Basado en serie $completedCount",
-            isAdjusted = repChanged,
+            reason = if (roundedChanged) "Ajustado a $nextTargetReps reps · serie $completedCount" else "Basado en serie $completedCount",
+            isAdjusted = roundedChanged,
             isDownwardAdjustment = isDownward,
             referenceLoadKg = if (isDownward) lastLoad else null,
         )

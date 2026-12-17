@@ -14,6 +14,7 @@ import com.example.kpkn.data.models.OngoingWorkoutState
 import com.example.kpkn.data.models.Program
 import com.example.kpkn.data.models.Session
 import com.example.kpkn.data.models.SessionPart
+import com.example.kpkn.data.models.SetPurpose
 import com.example.kpkn.data.models.UnitModeV2
 import com.example.kpkn.data.models.WorkoutLog
 import com.example.kpkn.data.protocols.PlanProvenanceClass
@@ -325,6 +326,7 @@ fun Exercise.replacedWithCatalogExercise(
     } else {
         null
     }
+    val hadApreBlock = apreBlock != null
     return copy(
         name = info.name,
         exerciseDbId = info.id,
@@ -332,10 +334,11 @@ fun Exercise.replacedWithCatalogExercise(
         canonicalExerciseId = canonicalId,
         exerciseFamilyId = canonicalId,
         trainingMode = TrainingMode.REPS,
+        apreBlock = null,
         relativeToCanonicalExerciseId = null,
         relationshipType = null,
         relationshipNotes = null,
-        sets = sets.map { it.resetForCatalogReplacement(defaultLoadMode) },
+        sets = sets.map { it.resetForCatalogReplacement(defaultLoadMode, stripApre = hadApreBlock) },
         warmupSets = emptyList(),
         reference1RM = null,
         referenceTrainingMax = null,
@@ -380,13 +383,24 @@ private fun defaultReplacementLoadMode(info: ExerciseMuscleInfo): LoadModeV2 {
     }
 }
 
-private fun ExerciseSet.resetForCatalogReplacement(defaultLoadMode: LoadModeV2): ExerciseSet {
-    val isTimeExercise = targetDuration != null && targetReps == null
+private fun ExerciseSet.resetForCatalogReplacement(
+    defaultLoadMode: LoadModeV2,
+    stripApre: Boolean = false,
+): ExerciseSet {
+    val isTimeExercise = targetDuration != null && targetReps == null && !(stripApre && purpose.isAmrap)
     val newUnitMode = if (isTimeExercise) UnitModeV2.TIME else UnitModeV2.REPS
+    val resolvedReps = if (stripApre && purpose.isAmrap) {
+        targetReps ?: amrapMinimumReps ?: 10
+    } else {
+        targetReps ?: 10
+    }
     return copy(
         weight = null,
         targetPercentageRM = null,
         intensityMode = null,
+        purpose = if (stripApre) SetPurpose.NONE else purpose,
+        amrapMinimumReps = if (stripApre) null else amrapMinimumReps,
+        calibrationScope = if (stripApre) null else calibrationScope,
         completedReps = null,
         completedDuration = null,
         completedRPE = null,
@@ -401,7 +415,7 @@ private fun ExerciseSet.resetForCatalogReplacement(defaultLoadMode: LoadModeV2):
         refereeNotes = null,
         loadModeV2 = defaultLoadMode,
         unitModeV2 = newUnitMode,
-        targetReps = if (newUnitMode == UnitModeV2.REPS) (targetReps ?: 10) else null,
+        targetReps = if (newUnitMode == UnitModeV2.REPS) resolvedReps else null,
         targetDuration = if (newUnitMode == UnitModeV2.TIME) targetDuration else null,
         plannedTargetV2 = null,
         tagId = null,

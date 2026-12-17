@@ -1,6 +1,8 @@
 package com.example.kpkn.screens.home.design
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +17,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -46,6 +50,7 @@ data class HomeMastheadState(
     val name: String,
     val initial: String,
     val program: HomeProgramLine?,
+    val avatar: Bitmap? = null,
 )
 
 /** Fecha de la cabecera en español y en mayúsculas: «MARTES 13 DE OCTUBRE». */
@@ -84,6 +89,7 @@ fun HomeMasthead(
             Spacer(Modifier.width(12.dp))
             HomeProfileButton(
                 initial = state.initial,
+                avatar = state.avatar,
                 onClick = onOpenProfile,
                 modifier = Modifier.tourAnchor(TourAnchors.HOME_PERFIL),
             )
@@ -153,10 +159,11 @@ private fun MastheadGreeting(greeting: String, name: String) {
     }
 }
 
-/** Botón de perfil: círculo de 48 dp con borde de 1 dp y la inicial en Syne. Se anuncia como «Abrir tu perfil». */
+/** Botón de perfil: círculo de 48 dp con borde de 1 dp y la foto de perfil o la inicial en Syne. Se anuncia como «Abrir tu perfil». */
 @Composable
 private fun HomeProfileButton(
     initial: String,
+    avatar: Bitmap?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -170,7 +177,16 @@ private fun HomeProfileButton(
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = initial, style = HomeTypography.avatarInitial, color = WizardColors.text)
+        if (avatar != null) {
+            Image(
+                bitmap = avatar.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            Text(text = initial, style = HomeTypography.avatarInitial, color = WizardColors.text)
+        }
     }
 }
 

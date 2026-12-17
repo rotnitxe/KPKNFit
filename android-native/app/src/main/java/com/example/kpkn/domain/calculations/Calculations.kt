@@ -18,6 +18,8 @@ import com.example.kpkn.domain.training.TrainingMaxResolver
 import com.example.kpkn.domain.training.observedApreXrmBlock
 import com.example.kpkn.domain.training.resolveLiveApreBlock
 import com.example.kpkn.domain.performance.StrengthModel
+import com.example.kpkn.domain.workout.EffectiveSetFatigueModel
+import com.example.kpkn.domain.workout.LoadSuggestionEngine
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.round
@@ -303,10 +305,20 @@ private fun resolveApreBlockSetWeight(
     set: ExerciseSet,
     history: List<WorkoutLog>?,
 ): Double? {
+    if (exercise.trainingMode == TrainingMode.RM &&
+        set.loadBasis == LoadBasis.PERCENT_TM &&
+        observedApreXrmBlock(exercise) == null
+    ) {
+        return null
+    }
     val apreBlock = resolveLiveApreBlock(exercise) ?: return null
     val blockIdx = apreBlock.indices.indexOfFirst { idx -> exercise.sets.getOrNull(idx)?.id == set.id }
     if (blockIdx < 0) return null
     set.weight?.takeIf { it.isFinite() && it > 0.0 }?.let { return it }
+    val step = Apre.resolveBlockIncrementKg(
+        blockIncrementKg = exercise.apreBlock?.incrementKg,
+        recipeIncrementKg = exercise.loadReference?.metadata?.loadIncrementKg,
+    )
     observedApreXrmBlock(exercise)?.let {
         val capturedXrm = exercise.loadReference?.capturedLoadKg?.takeIf { kg -> kg.isFinite() && kg > 0.0 }
         if (capturedXrm != null) {
@@ -315,14 +327,21 @@ private fun resolveApreBlockSetWeight(
                 1 -> Apre.SET2_FRACTION
                 else -> 1.0
             }
-            return roundSuggestedLoad(capturedXrm * fraction)
+            return LoadSuggestionEngine.roundLoad(capturedXrm * fraction, step)
         }
     }
     val oneRm = generatedLoadReference(exercise, set, history) ?: return null
-    return Apre.block(oneRm, apreBlock.variant).getOrNull(blockIdx)?.loadKg
+    return Apre.block(oneRm, apreBlock.variant, step).getOrNull(blockIdx)?.loadKg
 }
 
-fun calculateSuggestedLoad(exercise: Exercise, set: ExerciseSet): Double? {
+fun calculateSuggestedLoad(exercise: Exercise, set: ExerciseSet): Double? =
+    calculateSuggestedLoadInternal(exercise, set, side = null)
+
+private fun calculateSuggestedLoadInternal(
+    exercise: Exercise,
+    set: ExerciseSet,
+    side: String?,
+): Double? {
     val loadMode = set.loadModeV2 ?: LoadModeV2.LOAD
     if (loadMode == LoadModeV2.BODYWEIGHT) return 0.0
     if (loadMode == LoadModeV2.ASSISTED || loadMode == LoadModeV2.LASTRE) {
@@ -335,11 +354,14 @@ fun calculateSuggestedLoad(exercise: Exercise, set: ExerciseSet): Double? {
                 targetMetric = targetMetric,
             )
         } else {
-            calculateLastreLoadFromPr(
+            val baseLastre = calculateLastreLoadFromPr(
                 prLastre = pr.weight,
                 prMetric = pr.reps.toDouble(),
                 targetMetric = targetMetric,
             )
+            if (EffectiveSetFatigueModel.isEffectivePlannedSet(set)) {
+                baseLastre * EffectiveSetFatigueModel.cumulativePlannedRetention(exercise, set, side)
+            } else baseLastre
         }
         return if (suggested > 0.0) roundSuggestedLoad(suggested) else null
     }
@@ -350,7 +372,7 @@ fun calculateSuggestedLoad(exercise: Exercise, set: ExerciseSet): Double? {
         return explicitTrainingMaxLoad(exercise, set)
     }
     val referenceCapacity = generatedLoadReference(exercise, set, null) ?: return null
-    val suggested = when (exercise.trainingMode) {
+    val rawSuggested = when (exercise.trainingMode) {
         TrainingMode.RM -> {
             val percent = (set.targetPercentageRM ?: estimatePercent1RM(set.plannedRepAnchor() ?: 1)).coerceIn(40.0, 100.0)
             referenceCapacity * percent / 100.0
@@ -372,6 +394,11 @@ fun calculateSuggestedLoad(exercise: Exercise, set: ExerciseSet): Double? {
             StrengthModel.weightFor(referenceCapacity, effectiveMetric)
         }
     } ?: return null
+    val appliesFatigue = (exercise.trainingMode == TrainingMode.REPS || exercise.trainingMode == TrainingMode.AMRAP) &&
+        EffectiveSetFatigueModel.isEffectivePlannedSet(set)
+    val suggested = if (appliesFatigue) {
+        rawSuggested * EffectiveSetFatigueModel.cumulativePlannedRetention(exercise, set, side)
+    } else rawSuggested
     return if (suggested > 0.0) roundSuggestedLoad(suggested) else null
 }
 
@@ -379,8 +406,14 @@ fun calculateSuggestedLoadForTarget(
     exercise: Exercise,
     set: ExerciseSet,
     sideTarget: UnilateralTarget?,
+    side: String? = null,
 ): Double? {
-    if (sideTarget == null) return calculateSuggestedLoad(exercise, set)
+    if (sideTarget == null) return calculateSuggestedLoadInternal(exercise, set, side)
+    val resolvedSide = side ?: when {
+        sideTarget === set.leftTarget || sideTarget == set.leftTarget -> "L"
+        sideTarget === set.rightTarget || sideTarget == set.rightTarget -> "R"
+        else -> null
+    }
     val effectiveIntensityMode = sideTarget.intensityMode ?: set.intensityMode
     val isFailure = effectiveIntensityMode == IntensityMode.FAILURE
     val projectedSet = set.copy(
@@ -394,7 +427,7 @@ fun calculateSuggestedLoadForTarget(
         targetRIR = if (isFailure) null else sideTarget.targetRIR,
         isFailure = isFailure,
     )
-    return calculateSuggestedLoad(exercise, projectedSet)
+    return calculateSuggestedLoadInternal(exercise, projectedSet, resolvedSide)
 }
 
 fun calculateSuggestedLoad(
@@ -414,11 +447,14 @@ fun calculateSuggestedLoad(
                 targetMetric = targetMetric,
             )
         } else {
-            calculateLastreLoadFromPr(
+            val baseLastre = calculateLastreLoadFromPr(
                 prLastre = pr.weight,
                 prMetric = pr.reps.toDouble(),
                 targetMetric = targetMetric,
             )
+            if (EffectiveSetFatigueModel.isEffectivePlannedSet(set)) {
+                baseLastre * EffectiveSetFatigueModel.cumulativePlannedRetention(exercise, set)
+            } else baseLastre
         }
         return if (suggested > 0.0) roundSuggestedLoad(suggested) else null
     }
@@ -429,7 +465,7 @@ fun calculateSuggestedLoad(
         return explicitTrainingMaxLoad(exercise, set)
     }
     val referenceCapacity = generatedLoadReference(exercise, set, history) ?: return null
-    val suggested = when (exercise.trainingMode) {
+    val rawSuggested = when (exercise.trainingMode) {
         TrainingMode.RM -> {
             val percent = (set.targetPercentageRM ?: estimatePercent1RM(set.plannedRepAnchor() ?: 1)).coerceIn(40.0, 100.0)
             referenceCapacity * percent / 100.0
@@ -451,6 +487,11 @@ fun calculateSuggestedLoad(
             StrengthModel.weightFor(referenceCapacity, effectiveMetric)
         }
     } ?: return null
+    val appliesFatigue = (exercise.trainingMode == TrainingMode.REPS || exercise.trainingMode == TrainingMode.AMRAP) &&
+        EffectiveSetFatigueModel.isEffectivePlannedSet(set)
+    val suggested = if (appliesFatigue) {
+        rawSuggested * EffectiveSetFatigueModel.cumulativePlannedRetention(exercise, set)
+    } else rawSuggested
     return if (suggested > 0.0) roundSuggestedLoad(suggested) else null
 }
 

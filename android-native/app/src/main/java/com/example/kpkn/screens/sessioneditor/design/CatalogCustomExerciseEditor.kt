@@ -269,11 +269,57 @@ internal fun CustomExerciseEditorContent(
                     onSelect = { value -> onEdit { it.copy(laterality = value) } }
                 }
             }
+            val customImplements = remember(picker) {
+                if (picker == CustomOptionKind.MATERIAL) {
+                    com.example.kpkn.domain.exercises.CustomImplementVariantFactory.collectReusableCustomImplements(
+                        com.example.kpkn.data.repository.CustomExerciseRepository.customExercises.value,
+                    )
+                } else emptyList()
+            }
+            var customImplementInput by remember(picker, currentValue) {
+                mutableStateOf(
+                    if (picker == CustomOptionKind.MATERIAL && currentValue != null && currentValue !in SmartExerciseCreator.IMPLEMENTO_IDS) {
+                        currentValue
+                    } else "",
+                )
+            }
             KpknSheet(onDismissRequest = { activeOption = null }) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp)) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(title, style = KpknType.title, color = WizardColors.text)
                     options.forEach { option ->
                         KpknRadioRow(selected = currentValue == option, title = label(option), onClick = { onSelect(option); activeOption = null })
+                    }
+                    if (picker == CustomOptionKind.MATERIAL) {
+                        if (customImplements.isNotEmpty()) {
+                            Text("Implementos personalizados guardados", style = KpknType.caption, color = WizardColors.textMuted)
+                            customImplements.forEach { custom ->
+                                KpknRadioRow(
+                                    selected = currentValue.equals(custom, ignoreCase = true),
+                                    title = custom,
+                                    onClick = { onSelect(custom); activeOption = null },
+                                )
+                            }
+                        }
+                        Text("Otro implemento personalizado", style = KpknType.caption, color = WizardColors.textMuted)
+                        com.example.kpkn.ui.design.KpknTextField(
+                            value = customImplementInput,
+                            onValueChange = { customImplementInput = it },
+                            label = "Ej.: Barra Safety, Landmine, Cinturón",
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        com.example.kpkn.ui.design.KpknPrimaryPill(
+                            text = "Usar implemento personalizado",
+                            enabled = customImplementInput.trim().isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val clean = com.example.kpkn.domain.exercises.CustomImplementVariantFactory.normalizeLabel(customImplementInput)
+                                if (clean.isNotEmpty()) {
+                                    onSelect(clean)
+                                    activeOption = null
+                                }
+                            },
+                        )
                     }
                     KpknTextAction("Cancelar", onClick = { activeOption = null })
                 }

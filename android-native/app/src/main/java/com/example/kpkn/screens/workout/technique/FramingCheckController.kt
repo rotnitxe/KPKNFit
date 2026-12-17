@@ -115,9 +115,12 @@ class FramingCheckController(
     @Volatile
     private var isSampling: Boolean = false
 
+    @Volatile
+    private var closed = false
     private var internalEstimator: PoseEstimator? = null
 
     private fun getOrInitEstimator(): PoseEstimator? {
+        if (closed) return null
         if (externalEstimator != null) return externalEstimator
         if (internalEstimator != null) return internalEstimator
         val ctx = context?.applicationContext ?: return null
@@ -142,20 +145,30 @@ class FramingCheckController(
             while (isActive) {
                 // Claim the inference slot before asking PreviewView for a bitmap. This avoids full-resolution copies
                 // every 500 ms while a previous pose inference is still running.
-                if (!isRecording && isSampling && isProcessing.compareAndSet(false, true)) {
+                if (!closed && !isRecording && isSampling && isProcessing.compareAndSet(false, true)) {
                     val bmp = runCatching { bitmapProvider() }.getOrNull()
                     if (bmp == null) {
                         isProcessing.set(false)
+                    } else if (closed) {
+                        if (!bmp.isRecycled) bmp.recycle()
+                        isProcessing.set(false)
                     } else {
-                        launch(framingDispatcher) {
-                            try {
-                                processBitmapInternal(bmp, activeGeneration)
-                            } catch (_: Throwable) {
-                            } finally {
-                                // PreviewView.bitmap returns an owned snapshot; release it after inference.
-                                if (!bmp.isRecycled) bmp.recycle()
-                                isProcessing.set(false)
+                        runCatching {
+                            launch(framingDispatcher) {
+                                try {
+                                    if (!closed) {
+                                        processBitmapInternal(bmp, activeGeneration)
+                                    }
+                                } catch (_: Throwable) {
+                                } finally {
+                                    // PreviewView.bitmap returns an owned snapshot; release it after inference.
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                    isProcessing.set(false)
+                                }
                             }
+                        }.onFailure {
+                            if (!bmp.isRecycled) bmp.recycle()
+                            isProcessing.set(false)
                         }
                     }
                 }
@@ -391,10 +404,18 @@ class FramingCheckController(
     }
 
     override fun close() {
+        if (closed) return
+        closed = true
         stop()
         val ownedEstimator = if (externalEstimator == null) internalEstimator else null
         internalEstimator = null
-        if (ownedEstimator != null) runCatching { executor.execute { ownedEstimator.close() } }
-        framingDispatcher.close()
+        if (ownedEstimator != null) {
+            runCatching {
+                executor.execute {
+                    runCatching { ownedEstimator.close() }
+                }
+            }
+        }
+        runCatching { framingDispatcher.close() }
     }
 }

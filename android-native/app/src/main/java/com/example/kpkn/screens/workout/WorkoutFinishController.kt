@@ -434,7 +434,7 @@ class WorkoutFinishController(
                         sessionId = sessionId,
                     )
                 }
-                runPostCommitSafely(log.id, "cancel_rest_alerts") { restAlertManager.cancelRestAlerts() }
+                runPostCommitSafely(log.id, "cancel_rest_alerts") { restAlertManager.cancelRestAlerts(cancelFinished = true) }
                 runPostCommitSafely(log.id, "clear_rest_timer") { restTimer.clearActiveTimerId() }
                 schedulePostCommitPersistence(log, activeSession, state)
 
@@ -602,13 +602,17 @@ class WorkoutFinishController(
         completedSets: Map<String, CompletedSet>,
     ): List<MuscleAdvance> {
         val state = getState()
-        val baseline = state.plannedSessionBaseline ?: plannedSession
-        val live = state.session ?: plannedSession
+        val activeMode = state.activeMode
+        val baseline = sessionForActiveMode(state.plannedSessionBaseline ?: plannedSession, activeMode)
+        val live = sessionForActiveMode(state.session ?: plannedSession, activeMode)
+        val resolvedWeekId = ProgramProgressEngine.templateWeekIdFromInstance(state.weekId)
+            ?.takeIf { state.weekId.isNotBlank() }
+            ?: state.weekId
         return computeWorkoutVolumeDelta(
             programId = state.programId,
             macroIndex = state.macroIndex,
             mesoIndex = state.mesoIndex,
-            weekId = state.weekId,
+            weekId = resolvedWeekId,
             plannedSession = baseline,
             completedSets = completedSets,
             exerciseIndex = exerciseIndex(),

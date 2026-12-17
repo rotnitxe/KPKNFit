@@ -29,4 +29,14 @@ class WorkoutSetDraftTagScopeTest {
         assertNull(target[baseKey])
         assertEquals("100", target[tagScopedWorkoutSetDraftKey(baseKey, "hammer")]?.weightText)
     }
+
+    @Test fun `switching A to B to A restores saved draft for A even when B had no draft`() {
+        val baseKey = workoutSetKey("exercise", 0)
+        val initial = mapOf(baseKey to WorkoutSetDraft(tagId = "tagA", weightText = "60", isDirty = true))
+        val onB = switchWorkoutSetDraftTagContext(initial, "exercise", "tagA", "tagB")
+        assertNull(onB[baseKey])
+        val backToA = switchWorkoutSetDraftTagContext(onB, "exercise", "tagB", "tagA")
+        assertEquals("60", backToA[baseKey]?.weightText)
+        assertEquals("tagA", backToA[baseKey]?.tagId)
+    }
 }

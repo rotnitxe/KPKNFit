@@ -97,18 +97,9 @@ object WorkoutStepRules {
     fun completionKeysForRoadmapSet(exercise: Exercise, setIndex: Int): List<String> {
         if (setIndex !in exercise.sets.indices || exercise.sets[setIndex].isEmptySlot) return emptyList()
         if (!exercise.isEffectivelyUnilateral()) return listOf(workingStepKey(exercise.id, setIndex))
-
-        val set = exercise.sets[setIndex]
-        val hasLeftOnly = set.leftTarget != null && set.rightTarget == null
-        val hasRightOnly = set.rightTarget != null && set.leftTarget == null
-        return when {
-            hasLeftOnly -> listOf(workingStepKey(exercise.id, setIndex, "left"))
-            hasRightOnly -> listOf(workingStepKey(exercise.id, setIndex, "right"))
-            else -> listOf(
-                workingStepKey(exercise.id, setIndex, "left"),
-                workingStepKey(exercise.id, setIndex, "right"),
-            )
-        }
+        val sideNames = exercise.expectedSideNamesForSetIndex(setIndex)
+        if (sideNames.isEmpty()) return listOf(workingStepKey(exercise.id, setIndex))
+        return sideNames.map { side -> workingStepKey(exercise.id, setIndex, side) }
     }
 
     fun totalRoadmapSlotsForExercise(

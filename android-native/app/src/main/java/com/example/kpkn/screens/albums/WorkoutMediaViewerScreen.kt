@@ -1,6 +1,12 @@
 package com.example.kpkn.screens.albums
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,6 +79,16 @@ fun WorkoutMediaViewerScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
 
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.saveToGallery()
+        } else {
+            Toast.makeText(context, "Permiso de almacenamiento denegado", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     LaunchedEffect(message) {
         val text = message ?: return@LaunchedEffect
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
@@ -103,7 +119,20 @@ fun WorkoutMediaViewerScreen(
                     ) {
                         Icon(Icons.Default.Share, contentDescription = "Compartir")
                     }
-                    IconButton(onClick = { viewModel.saveToGallery() }) {
+                    IconButton(
+                        onClick = {
+                            val needsStoragePerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                ) != PackageManager.PERMISSION_GRANTED
+                            if (needsStoragePerm) {
+                                storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            } else {
+                                viewModel.saveToGallery()
+                            }
+                        },
+                    ) {
                         Icon(Icons.Default.Save, contentDescription = "Guardar en galería")
                     }
                     IconButton(onClick = { confirmDelete = true }) {

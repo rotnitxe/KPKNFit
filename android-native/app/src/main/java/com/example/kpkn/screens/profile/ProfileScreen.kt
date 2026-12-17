@@ -251,7 +251,8 @@ fun ProfileScreen(
     val state by viewModel.uiState.collectAsState()
     var sheet by remember { mutableStateOf<ProfileSheet?>(null) }
 
-    val avatar: Bitmap? by produceState<Bitmap?>(initialValue = null, state.settings.profilePicture) {
+    val photoVersion by ProfilePhotoStore.version.collectAsState()
+    val avatar: Bitmap? by produceState<Bitmap?>(initialValue = null, state.settings.profilePicture, photoVersion) {
         value = withContext(Dispatchers.IO) {
             ProfilePhotoStore.loadBitmap(context, state.settings.profilePicture)
         }

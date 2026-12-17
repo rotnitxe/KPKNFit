@@ -444,7 +444,16 @@ class WorkoutVoiceCommandHandler(
             handleVoiceCommand(command)
         }
         // Android 14+: crear el FGS de micrófono mientras la Activity aún es visible.
-        WorkoutVoiceForegroundService.start(appContext)
+        val fgsStarted = runCatching {
+            WorkoutVoiceForegroundService.start(appContext)
+            true
+        }.getOrElse { error ->
+            WorkoutVoiceDiagnosticLogger.event(
+                "voice_fgs_start_blocked",
+                mapOf("exceptionType" to error.javaClass.name, "message" to (error.message ?: "")),
+            )
+            false
+        }
         voiceController.enable(captureModeOverride)
         val controllerState = voiceController.state.value
         if (!voiceController.isEnabled() ||
@@ -460,7 +469,7 @@ class WorkoutVoiceCommandHandler(
                     ),
                 )
             }
-            WorkoutVoiceForegroundService.stop(appContext)
+            if (fgsStarted) runCatching { WorkoutVoiceForegroundService.stop(appContext) }
             return
         }
         updateState {
@@ -537,7 +546,9 @@ class WorkoutVoiceCommandHandler(
 
         when (command) {
             is VoiceSessionCommand.RegisterSet -> {
-                if (!handleVoicePreparationReport(command.interpretation)) {
+                if (handleVoicePreparationReport(command.interpretation)) {
+                    voiceController.onVoiceNonWorkingSetHandled()
+                } else {
                     handleVoiceRegisterSet(command.interpretation)
                 }
             }
@@ -1440,6 +1451,7 @@ class WorkoutVoiceCommandHandler(
             ports.visibleExercises(state).getOrNull(state.currentExerciseIdx)
         }
         if (exercise == null) {
+            voiceController.onVoiceNonWorkingSetHandled()
             voiceController.speakFeedbackUpdated("Ese ejercicio ya no está.")
             return
         }
@@ -1467,6 +1479,7 @@ class WorkoutVoiceCommandHandler(
                 warmupSetId = activeStep.warmupSetId,
                 rpe = interpretation.intensityValue!!.coerceIn(1.0, 10.0),
             )
+            voiceController.onVoiceNonWorkingSetHandled()
             if (result.succeeded) {
                 voiceController.speakFeedbackUpdated("Esfuerzo de aproximación guardado. Di hecha para continuar.")
             } else {

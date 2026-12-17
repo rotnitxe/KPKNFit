@@ -407,4 +407,27 @@ class WorkoutReplacementRulesTest {
         assertTrue("sale de los 100 kg del press, no de los 40 de las dominadas ($fromOwnHistory)", (fromOwnHistory ?: 0.0) in 60.0..120.0)
         assertNull("sin historial propio no sugiere nada con el del anterior", withoutOwnHistory)
     }
+
+    @Test
+    fun reemplazarEjercicioApreLimpiaBloqueApreYPropositosAmrapParaQueNoQuedeDesincronizado() {
+        val apreExercise = Exercise(
+            id = "slot-apre",
+            name = "Press banca",
+            trainingMode = TrainingMode.REPS,
+            apreBlock = com.example.kpkn.data.models.ApreBlockReference(6, listOf("s1", "s2", "s3", "s4"), incrementKg = 5.0),
+            sets = listOf(
+                ExerciseSet("s1", weight = 50.0, targetReps = 10, purpose = SetPurpose.NONE),
+                ExerciseSet("s2", weight = 75.0, targetReps = 6, purpose = SetPurpose.NONE),
+                ExerciseSet("s3", weight = 100.0, purpose = SetPurpose.AMRAP, amrapMinimumReps = 6),
+                ExerciseSet("s4", weight = 100.0, purpose = SetPurpose.AMRAP, amrapMinimumReps = 6),
+            ),
+        )
+        val replaced = replacementExerciseFor(apreExercise, infoB)
+        assertNull(replaced.apreBlock)
+        assertEquals(TrainingMode.REPS, replaced.trainingMode)
+        assertTrue(replaced.sets.none { it.purpose.isAmrap })
+        assertTrue(replaced.sets.all { it.amrapMinimumReps == null && it.calibrationScope == null })
+        assertEquals(6, replaced.sets[2].targetReps)
+        assertEquals(6, replaced.sets[3].targetReps)
+    }
 }

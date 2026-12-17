@@ -337,7 +337,14 @@ internal class WorkoutRemoteVoiceEngineClient(context: Context) : WorkoutVoiceEn
             val stopped = if (endpoint != null) boundedBinderCall(1_500L) {
                 runCatching { endpoint.stop(requestedGeneration) }.getOrDefault(false)
             } else false
-            if (generation == requestedGeneration && !activeRequested && stopped) finishConfirmedStop()
+            if (generation == requestedGeneration && !activeRequested) {
+                if (stopped) finishConfirmedStop()
+                else {
+                    stopUnconfirmed = false
+                    captureDispatched = false
+                    WorkoutVoiceForegroundService.stop(appContext)
+                }
+            }
         }
     }
 
@@ -351,7 +358,12 @@ internal class WorkoutRemoteVoiceEngineClient(context: Context) : WorkoutVoiceEn
         val endpoint = remote ?: awaitStopEndpoint(timeoutMs)
         fun confirmedIdle() = !activeRequested && !binding && remote == null && !captureDispatched && !stopUnconfirmed
         if (generation != previous || activeRequested) return confirmedIdle()
-        if (endpoint == null) return false
+        if (endpoint == null) {
+            WorkoutVoiceForegroundService.stop(appContext)
+            unbind()
+            publishStopped()
+            return false
+        }
         val remainingMs = (timeoutMs - (SystemClock.elapsedRealtime() - startedAt)).coerceAtLeast(0L)
         val stopped = boundedBinderCall(remainingMs) {
             runCatching { endpoint.stop(previous) }.getOrDefault(false)
@@ -359,6 +371,7 @@ internal class WorkoutRemoteVoiceEngineClient(context: Context) : WorkoutVoiceEn
         // A newer start/stop may have run while IPC suspended. Never unbind a replacement capture.
         if (generation != previous || activeRequested) return confirmedIdle()
         if (stopped) finishConfirmedStop() else {
+            WorkoutVoiceForegroundService.stop(appContext)
             unbind()
             publishStopped()
         }
@@ -476,6 +489,7 @@ internal class WorkoutRemoteVoiceEngineClient(context: Context) : WorkoutVoiceEn
         val accepted = runCatching { appContext.bindService(intent, connection, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
         if (!accepted) {
             binding = false
+            WorkoutVoiceForegroundService.stop(appContext)
             handleBinderDeath()
         }
     }

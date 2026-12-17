@@ -92,10 +92,14 @@ internal fun ExerciseOptionsBar(
     val apre = remember(exercise) { resolveLiveApreBlock(exercise) }
     val apreNeedsReview = exercise.apreBlock != null && apre == null
     val apreExitPreview = remember(exercise) { exercise.apreExitPreview().summary }
+    val hasMixedOrOrphanAmrap = exercise.trainingMode == TrainingMode.REPS &&
+        exercise.apreBlock == null &&
+        exercise.sets.any { it.purpose.isAmrap }
     val modeLabel = when {
-        exercise.apreBlock == null -> trainingModeLabel(exercise.trainingMode)
-        apre == null -> "APRE · revisar"
-        else -> "APRE ${apre.variant.xrmReps}"
+        exercise.apreBlock != null && apre == null -> "APRE · revisar"
+        exercise.apreBlock != null && apre != null -> "APRE ${apre.variant.xrmReps}"
+        hasMixedOrOrphanAmrap -> "Reps · AMRAP"
+        else -> trainingModeLabel(exercise.trainingMode)
     }
 
     EdFlexRow(modifier = Modifier.fillMaxWidth(), gap = 8.dp, lineGap = 8.dp) {
@@ -255,13 +259,14 @@ internal fun ExerciseOptionsBar(
             onSelect = { mode ->
                 showModeSheet = false
                 // B4: el modo se aplica con `withTrainingMode` para que AMRAP conserve propósito y mínimo.
-                onUpdateExercise { current -> current.withTrainingMode(mode) }
+                onUpdateExercise { current -> current.withoutApreBlock().withTrainingMode(mode) }
             },
             onSelectApre = if (exercise.apreBlock != null || exercise.trainingMode in listOf(TrainingMode.REPS, TrainingMode.RM, TrainingMode.AMRAP)) {
                 { showModeSheet = false; showApreSheet = true }
             } else null,
             hasApreBlock = exercise.apreBlock != null,
             hasInvalidApreBlock = apreNeedsReview,
+            hasMixedOrOrphanAmrap = hasMixedOrOrphanAmrap,
             apreExitPreview = apreExitPreview,
             onExitApre = { onUpdateExercise { current -> current.withoutApreBlock() } },
             onDismiss = { showModeSheet = false },
@@ -348,10 +353,13 @@ internal fun ExerciseModeSheet(
     onSelectApre: (() -> Unit)? = null,
     hasApreBlock: Boolean = false,
     hasInvalidApreBlock: Boolean = false,
+    hasMixedOrOrphanAmrap: Boolean = false,
     apreExitPreview: String? = null,
     onExitApre: (() -> Unit)? = null,
 ) {
-    var selected by remember(current, hasApreBlock) { mutableStateOf<TrainingMode?>(if (hasApreBlock) null else current) }
+    var selected by remember(current, hasApreBlock, hasMixedOrOrphanAmrap) {
+        mutableStateOf<TrainingMode?>(if (hasApreBlock) null else current)
+    }
     EdSheet(onDismiss = onDismiss) {
         // pulido:ed-J05 closeLayer(cb): la hoja baja (230 ms) y después se aplica el modo elegido
         val close = LocalEdSheetClose.current
@@ -362,6 +370,7 @@ internal fun ExerciseModeSheet(
             onSelectApre = onSelectApre,
             hasApreBlock = hasApreBlock,
             hasInvalidApreBlock = hasInvalidApreBlock,
+            hasMixedOrOrphanAmrap = hasMixedOrOrphanAmrap,
             apreExitPreview = apreExitPreview,
             onConfirm = {
                 val chosen = selected
@@ -369,7 +378,8 @@ internal fun ExerciseModeSheet(
                     when {
                         hasApreBlock && chosen == TrainingMode.REPS -> onExitApre?.invoke() ?: onDismiss()
                         hasApreBlock && chosen == null -> onDismiss()
-                        chosen != null && (chosen != current || hasApreBlock) -> onSelect(chosen)
+                        chosen != null && (chosen != current || hasApreBlock || (chosen == TrainingMode.REPS && hasMixedOrOrphanAmrap)) ->
+                            onSelect(chosen)
                         else -> onDismiss()
                     }
                 }
@@ -388,6 +398,7 @@ internal fun ExerciseModeSheetBody(
     onSelectApre: (() -> Unit)? = null,
     hasApreBlock: Boolean = false,
     hasInvalidApreBlock: Boolean = false,
+    hasMixedOrOrphanAmrap: Boolean = false,
     apreExitPreview: String? = null,
 ) {
     val effectiveSelected = selected ?: if (hasApreBlock) null else current
@@ -396,6 +407,8 @@ internal fun ExerciseModeSheetBody(
             apreExitPreview ?: "Vista previa: se conservan las cuatro series, cargas y objetivos; S3 deja de ajustar S4 y se retira la calibración APRE."
         hasApreBlock && effectiveSelected != null ->
             "Vista previa: se retiran el marcador y las reglas APRE S1–S4; se conservan las series, cargas y objetivos antes de aplicar ${trainingModeLabel(effectiveSelected)}."
+        hasMixedOrOrphanAmrap && effectiveSelected == TrainingMode.REPS ->
+            "Al aplicar Reps se reinician todas las series desde cero a repeticiones normales (sin AMRAP)."
         else -> null
     }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -408,9 +421,13 @@ internal fun ExerciseModeSheetBody(
                 val isChecked = effectiveSelected != null && mode == effectiveSelected
                 EdMenuRow(
                     title = label,
-                    subtitle = if (mode == TrainingMode.REPS && hasApreBlock) {
-                        "Salir de APRE y conservar sus cuatro series como repeticiones fijas."
-                    } else description,
+                    subtitle = when {
+                        mode == TrainingMode.REPS && hasApreBlock ->
+                            "Salir de APRE y conservar sus cuatro series como repeticiones fijas."
+                        mode == TrainingMode.REPS && hasMixedOrOrphanAmrap ->
+                            "Convertir todas las series a repeticiones normales (quita AMRAP)."
+                        else -> description
+                    },
                     checked = isChecked,
                     description = if (isChecked) "$label, ${if (!hasApreBlock && mode == current) "modo actual" else "modo elegido"}" else label,
                     onClick = { onSelect(mode) },
@@ -437,6 +454,7 @@ internal fun ExerciseModeSheetBody(
                 hasApreBlock && hasInvalidApreBlock && effectiveSelected == TrainingMode.REPS -> "Salir de APRE con esta previsualización"
                 hasApreBlock && effectiveSelected == TrainingMode.REPS -> "Salir de APRE y conservar las cuatro series"
                 hasApreBlock && effectiveSelected == null -> "Listo"
+                effectiveSelected == TrainingMode.REPS && hasMixedOrOrphanAmrap -> "Reiniciar todas a Reps"
                 effectiveSelected == null || (!hasApreBlock && effectiveSelected == current) -> "Listo"
                 else -> "Aplicar ${trainingModeLabel(effectiveSelected)}"
             },

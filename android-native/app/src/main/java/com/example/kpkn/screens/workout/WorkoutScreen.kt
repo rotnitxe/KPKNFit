@@ -135,6 +135,7 @@ import com.example.kpkn.data.models.unresolvedDiscomfortIdsFrom
 import com.example.kpkn.domain.exercises.exerciseDisplayParts
 import com.example.kpkn.domain.exercises.ExerciseMuscleResolver
 import com.example.kpkn.domain.workout.SupersetRules
+import com.example.kpkn.domain.workout.expectedSideNamesForSetIndex
 import com.example.kpkn.screens.sessioneditor.CompactModeSelector
 import com.example.kpkn.screens.sessioneditor.ExerciseSetsCarousel
 import com.example.kpkn.screens.sessioneditor.SideOrderChip
@@ -199,6 +200,7 @@ fun WorkoutScreen(
     sessionId: String,
     onBack: () -> Unit,
     onComplete: () -> Unit = onBack,
+    onSessionEndedDurable: () -> Unit = {},
     onNavigateToWikiLab: (String) -> Unit = {},
     onOpenCatalog: ((CatalogLaunchRequest) -> Unit)? = null,
     catalogResult: CatalogResult? = null,
@@ -277,7 +279,21 @@ fun WorkoutScreen(
     val mediaCaptureError by viewModel.mediaCapture.captureError.collectAsStateWithLifecycle()
     val showSessionAlbumSheet by viewModel.mediaCapture.showSessionAlbumSheet.collectAsStateWithLifecycle()
     LaunchedEffect(uiState.wasCancelled) {
-        if (uiState.wasCancelled) onBack()
+        if (uiState.wasCancelled) {
+            onSessionEndedDurable()
+            onBack()
+        }
+    }
+    LaunchedEffect(
+        uiState.finishSessionSaved,
+        uiState.isComplete,
+        uiState.logAlreadyWrittenId,
+        uiState.showVolumeAdvanceModal,
+    ) {
+        val ended = uiState.finishSessionSaved ||
+            uiState.isComplete ||
+            (!uiState.logAlreadyWrittenId.isNullOrBlank() && !uiState.showVolumeAdvanceModal)
+        if (ended) onSessionEndedDurable()
     }
     LaunchedEffect(reviewedAnalysisResult) {
         val result = reviewedAnalysisResult ?: return@LaunchedEffect
@@ -1201,10 +1217,22 @@ fun WorkoutScreen(
             structureSheets.addExerciseSelectedIds = emptySet()
         },
         onSelectSet = { id, index ->
-            // La clave del paso lleva el lado en los unilaterales por lados; una clave que no existe se ignora.
-            viewModel.selectWorkoutStep(WorkoutStepRules.workingStepKey(id, index), preserveRestForNextStep = uiState.isRestTimerRunning)
-            viewModel.selectWorkoutStep(WorkoutStepRules.workingStepKey(id, index, "left"), preserveRestForNextStep = uiState.isRestTimerRunning)
-            viewModel.selectWorkoutStep(WorkoutStepRules.workingStepKey(id, index, "right"), preserveRestForNextStep = uiState.isRestTimerRunning)
+            val targetExercise = visibleExercises.firstOrNull { it.id == id }
+            if (targetExercise != null && targetExercise.isEffectivelyUnilateral()) {
+                val sideNames = targetExercise.expectedSideNamesForSetIndex(index)
+                val targetSide = sideNames.firstOrNull { side ->
+                    WorkoutStepRules.workingStepKey(id, index, side) !in uiState.completedSets
+                } ?: sideNames.firstOrNull()
+                viewModel.selectWorkoutStep(
+                    WorkoutStepRules.workingStepKey(id, index, targetSide),
+                    preserveRestForNextStep = uiState.isRestTimerRunning,
+                )
+            } else {
+                viewModel.selectWorkoutStep(
+                    WorkoutStepRules.workingStepKey(id, index),
+                    preserveRestForNextStep = uiState.isRestTimerRunning,
+                )
+            }
         },
         onReorder = {
             structureSheets.reorderSheetExerciseIds = visibleExercises.map { it.id }

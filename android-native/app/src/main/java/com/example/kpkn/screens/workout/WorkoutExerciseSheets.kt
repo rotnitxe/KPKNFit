@@ -444,7 +444,9 @@ internal fun WorkoutTagManagerModal(
             danger = true, wide = false)
         LiveSheetTextAction(if (tag.subTags.isEmpty()) "Subetiquetas" else "Subetiquetas · ${tag.subTags.size}", { showSubTags = true },
             wide = false)
-        LiveSheetTextAction("Eliminar etiqueta", onDelete, danger = true, wide = false)
+        if (!tag.isDefault) {
+            LiveSheetTextAction("Eliminar etiqueta", onDelete, danger = true, wide = false)
+        }
     }
 
     if (showResetConfirm) {
@@ -527,6 +529,7 @@ internal fun ExerciseSetupSheetContent(
             WorkoutExerciseSetupContent(
                 exercise = exercise,
                 currentSet = setupSet,
+                exerciseTag = currentTag,
                 profiles = profiles,
                 activeProfileId = activeProfileId,
                 onSelectProfile = onSelectProfile,

@@ -237,6 +237,12 @@ class WorkoutVoiceController(
         )
     }
 
+    fun onVoiceNonWorkingSetHandled() {
+        voiceSetPersistenceInFlight = false
+        pendingRestAnnouncement = null
+        clearPendingConfirmation()
+    }
+
     data class ExerciseInfo(
         val exercise: Exercise,
         val setIndex: Int,
@@ -259,6 +265,8 @@ class WorkoutVoiceController(
         val isUnilateralSidePending: Boolean = false,
         val completedSidesCount: Int = 0,
         val pendingUnilateralSide: String? = null,
+        val isWarmupPhase: Boolean = false,
+        val isMobilityPhase: Boolean = false,
     )
 
     fun initialize(scope: CoroutineScope) {
@@ -473,7 +481,14 @@ class WorkoutVoiceController(
     }
 
     fun stopSpeaking() {
+        utteranceWatchdogJob?.cancel()
+        utteranceWatchdogJob = null
+        ttsManager.setOnUtteranceComplete(null)
         ttsManager.stop()
+        activeSpeechPriority?.let {
+            speechBus.release(it)
+            activeSpeechPriority = null
+        }
         releaseDucking(immediate = true)
         if (sessionWanted) {
             resumeListening()
@@ -737,6 +752,7 @@ class WorkoutVoiceController(
 
     fun requestExerciseNavigationConfirmation(exerciseId: String, exerciseName: String) {
         confirmedOrCancelled = false
+        val timeoutToken = ++confirmationToken
         _state.update {
             it.copy(
                 pendingAction = VoicePendingAction.ExerciseNavigation(
@@ -750,6 +766,7 @@ class WorkoutVoiceController(
                 updateStage(VoicePipelineStage.CONFIRM_WAIT)
                 pushGrammar(VoicePipelineStage.CONFIRM_WAIT)
                 scope?.let(::startEngineForCurrentInputMode)
+                startPendingActionConfirmationTimeout(timeoutToken)
             },
             speak = { ttsManager.speakError("¿Quieres ir a $exerciseName?") },
         )
@@ -761,6 +778,7 @@ class WorkoutVoiceController(
         replacement: ExerciseMuscleInfo,
     ) {
         confirmedOrCancelled = false
+        val timeoutToken = ++confirmationToken
         val replacementName = spokenExerciseReplacementName(replacement)
         _state.update {
             it.copy(
@@ -776,6 +794,7 @@ class WorkoutVoiceController(
                 updateStage(VoicePipelineStage.CONFIRM_WAIT)
                 pushGrammar(VoicePipelineStage.CONFIRM_WAIT)
                 scope?.let(::startEngineForCurrentInputMode)
+                startPendingActionConfirmationTimeout(timeoutToken)
             },
             speak = { ttsManager.speakError("¿Reemplazo $targetName por $replacementName?") },
         )
@@ -788,6 +807,7 @@ class WorkoutVoiceController(
         positionDescription: String = "",
     ) {
         confirmedOrCancelled = false
+        val timeoutToken = ++confirmationToken
         val exerciseName = spokenExerciseReplacementName(exercise)
         _state.update {
             it.copy(
@@ -814,6 +834,7 @@ class WorkoutVoiceController(
                 updateStage(VoicePipelineStage.CONFIRM_WAIT)
                 pushGrammar(VoicePipelineStage.CONFIRM_WAIT)
                 scope?.let(::startEngineForCurrentInputMode)
+                startPendingActionConfirmationTimeout(timeoutToken)
             },
             speak = { ttsManager.speakError(promptText) },
         )
@@ -839,12 +860,14 @@ class WorkoutVoiceController(
 
     fun requestTagCreationConfirmation(tagName: String) {
         confirmedOrCancelled = false
+        val timeoutToken = ++confirmationToken
         _state.update { it.copy(pendingAction = VoicePendingAction.TagCreation(tagName = tagName)) }
         runSpeakingOrSkip(
             onComplete = {
                 updateStage(VoicePipelineStage.CONFIRM_WAIT)
                 pushGrammar(VoicePipelineStage.CONFIRM_WAIT)
                 scope?.let(::startEngineForCurrentInputMode)
+                startPendingActionConfirmationTimeout(timeoutToken)
             },
             speak = { ttsManager.speakError("No existe. ¿Quieres crear la etiqueta $tagName?") },
         )
@@ -852,12 +875,14 @@ class WorkoutVoiceController(
 
     fun requestFinishWithPendingConfirmation(pendingExerciseNames: List<String>) {
         confirmedOrCancelled = false
+        val timeoutToken = ++confirmationToken
         _state.update { it.copy(pendingAction = VoicePendingAction.FinishWithPending(pendingExerciseNames = pendingExerciseNames)) }
         runSpeakingOrSkip(
             onComplete = {
                 updateStage(VoicePipelineStage.CONFIRM_WAIT)
                 pushGrammar(VoicePipelineStage.CONFIRM_WAIT)
                 scope?.let(::startEngineForCurrentInputMode)
+                startPendingActionConfirmationTimeout(timeoutToken)
             },
             speak = { ttsManager.speakError("Quedan ${pendingExerciseNames.size} ejercicios: ${pendingExerciseNames.joinToString(", ")}. ¿Confirmas dejar hasta acá?") },
         )
@@ -1000,6 +1025,7 @@ class WorkoutVoiceController(
         if (!ttsManager.isInitialized) {
             speechBus.release(priority)
             if (activeSpeechPriority == priority) activeSpeechPriority = null
+            releaseDucking()
             WorkoutVoiceDiagnosticLogger.event("voice_phase", mapOf("phase" to "TTS", "state" to "DONE"))
             onComplete()
             return
@@ -1011,6 +1037,7 @@ class WorkoutVoiceController(
             lastTtsCompletedAtMs = SystemClock.elapsedRealtime()
             speechBus.release(priority)
             if (activeSpeechPriority == priority) activeSpeechPriority = null
+            releaseDucking()
             WorkoutVoiceDiagnosticLogger.event("voice_phase", mapOf("phase" to "TTS", "state" to "DONE"))
             onComplete()
         }
@@ -1435,6 +1462,13 @@ class WorkoutVoiceController(
             priority = WorkoutSpeechPriority.HIGH,
             alreadyAcquired = true,
             onComplete = {
+                val targetStage = if (wasConfirmWait) {
+                    VoicePipelineStage.CONFIRM_WAIT
+                } else {
+                    VoicePipelineStage.LISTENING
+                }
+                updateStage(targetStage)
+                pushGrammar(targetStage)
                 releaseDucking()
                 startEngineForCurrentInputMode(activeScope)
             },
@@ -1578,13 +1612,13 @@ class WorkoutVoiceController(
         if (key == lastInstantPartialKey) return
         lastInstantPartialKey = key
 
-        if (confirmWait) {
-            handleConfirmInput(text)
+        if (command is VoiceSessionCommand.StopSpeaking) {
+            stopSpeaking()
             return
         }
 
-        if (command is VoiceSessionCommand.StopSpeaking) {
-            stopSpeaking()
+        if (confirmWait) {
+            handleConfirmInput(text)
             return
         }
 
@@ -1773,8 +1807,10 @@ class WorkoutVoiceController(
             val finalCmd = WorkoutVoiceCommandParser.parseFinalFeedbackCommand(transcript)
             _state.update { it.copy(lastCommand = finalCmd) }
             onCommandDetected?.invoke(finalCmd)
-            releaseDucking()
-            resumeListening()
+            if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                releaseDucking()
+                resumeListening()
+            }
             return
         }
 
@@ -1788,8 +1824,10 @@ class WorkoutVoiceController(
             if (!feedbackCmd.isEmpty || !WorkoutVoiceCommandParser.looksLikeSetPattern(transcript)) {
                 _state.update { it.copy(lastCommand = feedbackCmd) }
                 onCommandDetected?.invoke(feedbackCmd)
-                releaseDucking()
-                resumeListening()
+                if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                    releaseDucking()
+                    resumeListening()
+                }
                 return
             }
         }
@@ -2145,8 +2183,10 @@ class WorkoutVoiceController(
                         mapOf("type" to pendingClarification.action.javaClass.simpleName, "confirmed" to true),
                     )
                     onCommandDetected?.invoke(pendingClarification.action)
-                    releaseDucking()
-                    resumeListening()
+                    if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                        releaseDucking()
+                        resumeListening()
+                    }
                 } else {
                     _state.update { it.copy(pendingAction = null) }
                     WorkoutVoiceDiagnosticLogger.event(
@@ -2172,8 +2212,10 @@ class WorkoutVoiceController(
                         ),
                     )
                     onCommandDetected?.invoke(pendingClarification.command)
-                    releaseDucking()
-                    resumeListening()
+                    if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                        releaseDucking()
+                        resumeListening()
+                    }
                 } else {
                     _state.update { it.copy(pendingAction = null) }
                     WorkoutVoiceDiagnosticLogger.event(
@@ -2202,8 +2244,10 @@ class WorkoutVoiceController(
                         ),
                     )
                     onCommandDetected?.invoke(pendingClarification.command)
-                    releaseDucking()
-                    resumeListening()
+                    if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                        releaseDucking()
+                        resumeListening()
+                    }
                 } else {
                     _state.update { it.copy(pendingAction = null) }
                     WorkoutVoiceDiagnosticLogger.event(
@@ -2221,28 +2265,18 @@ class WorkoutVoiceController(
                 return
             }
             is VoicePendingAction.SupersetCollectMembers -> {
-                if (isAffirmativeReply(transcript)) {
-                    if (pendingClarification.members.size < 2) {
-                        runSpeakingOrSkip(
-                            onComplete = { resumeListening() },
-                            speak = {
-                                ttsManager.speakError(
-                                    "Necesito al menos dos ejercicios. Di el nombre del siguiente o listo para cancelar.",
-                                )
-                            },
-                        )
-                        return
-                    }
+                if (isNegativeReply(transcript) ||
+                    transcript.trim().equals("cancelar", ignoreCase = true) ||
+                    (pendingClarification.members.size < 2 && isAffirmativeReply(transcript))
+                ) {
                     _state.update { it.copy(pendingAction = null) }
                     runSpeakingOrSkip(
                         onComplete = { resumeListening() },
-                        speak = {
-                            ttsManager.speakError(
-                                "¿Crear superserie con ${pendingClarification.exerciseNames.joinToString(", ")}?",
-                            )
-                        },
+                        speak = { ttsManager.speakError("Superserie cancelada.") },
                     )
-                    // Se confirma en el siguiente turno vía ConfirmStructureAction.
+                    return
+                }
+                if (isAffirmativeReply(transcript)) {
                     _state.update {
                         it.copy(
                             pendingAction = VoicePendingAction.ConfirmStructureAction(
@@ -2253,6 +2287,14 @@ class WorkoutVoiceController(
                             ),
                         )
                     }
+                    runSpeakingOrSkip(
+                        onComplete = { resumeListening() },
+                        speak = {
+                            ttsManager.speakError(
+                                "¿Crear superserie con ${pendingClarification.exerciseNames.joinToString(", ")}?",
+                            )
+                        },
+                    )
                     return
                 }
                 val exercises = sessionExercisesProvider?.invoke().orEmpty()
@@ -2320,6 +2362,8 @@ class WorkoutVoiceController(
             tagNames = exerciseInfo?.tagNames.orEmpty(),
             isCardioTimerActive = cardioTimerActiveProvider?.invoke() == true,
             captureActive = TechniqueCaptureVoiceLink.recorderOpen.value,
+            isMobilityPhase = exerciseInfo?.isMobilityPhase == true,
+            isWarmupPhase = exerciseInfo?.isWarmupPhase == true,
         ).let { cmd ->
             if (cmd is VoiceSessionCommand.RegisterSet && isUnilateral && cmd.interpretation.side == null) {
                 val side = exerciseInfo?.pendingUnilateralSide
@@ -2690,6 +2734,16 @@ class WorkoutVoiceController(
                     base.transcript,
                     interpretation.transcript,
                 ),
+                weightKg = interpretation.weightKg ?: base.weightKg,
+                metricValue = interpretation.metricValue ?: base.metricValue,
+                metricDecimalValue = interpretation.metricDecimalValue ?: base.metricDecimalValue,
+                side = interpretation.side ?: base.side,
+                romPercent = interpretation.romPercent ?: base.romPercent,
+                tagName = interpretation.tagName ?: base.tagName,
+                reachedFailure = interpretation.reachedFailure || base.reachedFailure,
+                helpedReps = interpretation.helpedReps ?: base.helpedReps,
+                isFailedSet = interpretation.isFailedSet || base.isFailedSet,
+                isBarWeightOnly = interpretation.isBarWeightOnly || base.isBarWeightOnly,
                 intensityValue = interpretation.intensityValue ?: base.intensityValue,
                 intensityKind = interpretation.intensityKind ?: base.intensityKind,
                 loadModeOverride = interpretation.loadModeOverride ?: base.loadModeOverride,
@@ -3019,6 +3073,20 @@ class WorkoutVoiceController(
     }
 
     private fun handleConfirmCorrection(text: String) {
+        if (_state.value.pendingAction != null) {
+            val timeoutToken = ++confirmationToken
+            continuousEngine.pause()
+            runSpeakingOrSkip(
+                onComplete = {
+                    updateStage(VoicePipelineStage.CONFIRM_WAIT)
+                    pushGrammar(VoicePipelineStage.CONFIRM_WAIT)
+                    scope?.let(::startEngineForCurrentInputMode)
+                    startPendingActionConfirmationTimeout(timeoutToken)
+                },
+                speak = { ttsManager.speakError("Dime sí o no.") },
+            )
+            return
+        }
         val info = exerciseInfoProvider?.invoke()
         val current = _state.value.lastInterpretation ?: WorkoutVoiceInterpretation(transcript = text)
         val correction = WorkoutVoiceConfirmationCorrections.buildCorrection(
@@ -3171,40 +3239,60 @@ class WorkoutVoiceController(
         if (navigation != null) {
             _state.update { it.copy(pendingAction = null) }
             onCommandDetected?.invoke(navigation.command)
-            releaseDucking()
-            resumeListening()
+            if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                releaseDucking()
+                resumeListening()
+            }
             return
         }
         val replacement = _state.value.pendingAction as? VoicePendingAction.ExerciseReplacement
         if (replacement != null) {
             _state.update { it.copy(pendingAction = null) }
             onCommandDetected?.invoke(replacement.command)
-            releaseDucking()
-            resumeListening()
+            if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                releaseDucking()
+                resumeListening()
+            }
             return
         }
         val addition = _state.value.pendingAction as? VoicePendingAction.ExerciseAddition
         if (addition != null) {
             _state.update { it.copy(pendingAction = null) }
             onCommandDetected?.invoke(addition.command)
-            releaseDucking()
-            resumeListening()
+            if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                releaseDucking()
+                resumeListening()
+            }
             return
         }
         val tagCreation = _state.value.pendingAction as? VoicePendingAction.TagCreation
         if (tagCreation != null) {
             _state.update { it.copy(pendingAction = null) }
             onCommandDetected?.invoke(VoiceSessionCommand.ApplyConfirmedTag(tagCreation.tagName))
-            releaseDucking()
-            resumeListening()
+            if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                releaseDucking()
+                resumeListening()
+            }
             return
         }
         val finishPending = _state.value.pendingAction as? VoicePendingAction.FinishWithPending
         if (finishPending != null) {
             _state.update { it.copy(pendingAction = null) }
             onCommandDetected?.invoke(VoiceSessionCommand.ConfirmFinishWithPending)
-            releaseDucking()
-            resumeListening()
+            if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                releaseDucking()
+                resumeListening()
+            }
+            return
+        }
+        val structureAction = _state.value.pendingAction as? VoicePendingAction.ConfirmStructureAction
+        if (structureAction != null) {
+            _state.update { it.copy(pendingAction = null) }
+            onCommandDetected?.invoke(structureAction.action)
+            if (_state.value.stage != VoicePipelineStage.TTS_SPEAKING) {
+                releaseDucking()
+                resumeListening()
+            }
             return
         }
 
@@ -3284,6 +3372,26 @@ class WorkoutVoiceController(
             },
             speak = { ttsManager.speakError(message) },
         )
+    }
+
+    private fun startPendingActionConfirmationTimeout(
+        token: Long = confirmationToken,
+        delayMs: Long = WorkoutVoiceSessionGate.CONFIRM_WAIT_TIMEOUT_MS,
+    ) {
+        confirmationJob?.cancel()
+        confirmationJob = scope?.launch {
+            delay(delayMs)
+            if (token != confirmationToken || confirmedOrCancelled) return@launch
+            val current = _state.value
+            if (current.stage == VoicePipelineStage.CONFIRM_WAIT && current.pendingAction != null) {
+                confirmedOrCancelled = true
+                _state.update { it.copy(pendingAction = null, errorMessage = null) }
+                runSpeakingOrSkip(
+                    onComplete = { resumeListening() },
+                    speak = { ttsManager.speakError("Confirmación cancelada por tiempo.") },
+                )
+            }
+        }
     }
 
     private fun startConfirmationTimeout(

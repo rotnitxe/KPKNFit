@@ -887,11 +887,14 @@ class ProgramRepository private constructor(
         macroIndex: Int,
         mesoIndex: Int,
         sessionId: String,
-    ): Session? = program.macrocycles.getOrNull(macroIndex)
-        ?.blocks?.flatMap { it.mesocycles }
-        ?.getOrNull(mesoIndex)?.weeks
-        ?.firstOrNull { it.id == weekId }
-        ?.sessions?.firstOrNull { it.id == sessionId }
+    ): Session? {
+        val templateWeekId = ProgramProgressEngine.templateWeekIdFromInstance(weekId) ?: weekId
+        return program.macrocycles.getOrNull(macroIndex)
+            ?.blocks?.flatMap { it.mesocycles }
+            ?.getOrNull(mesoIndex)?.weeks
+            ?.firstOrNull { it.id == weekId || it.id == templateWeekId }
+            ?.sessions?.firstOrNull { it.id == sessionId }
+    }
 
     private fun Session.variantSession(variant: WeekVariant): Session? = when (variant) {
         WeekVariant.A -> this
@@ -2716,7 +2719,8 @@ class ProgramRepository private constructor(
                             ?: return@fold draft
                         val next = discounts.entries.fold(target) { session, (exerciseId, count) ->
                             com.example.kpkn.domain.workout.WorkoutStructuralEditor.replaceExerciseById(session, exerciseId) {
-                                it.copy(sets = it.sets.dropLast(count))
+                                val safeDrop = count.coerceAtMost((it.sets.size - 1).coerceAtLeast(0))
+                                it.copy(sets = it.sets.dropLast(safeDrop))
                             }
                         }
                         if (next == target) draft else draft.upsertSessionInWeek(weekId, macroIndex, mesoIndex, next)

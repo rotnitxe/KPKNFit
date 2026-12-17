@@ -86,6 +86,7 @@ internal fun validateApreApplicationContract(
 internal fun buildRecordedApreCalibration(
     state: WorkoutUiState, exercise: Exercise, index: Int, completed: CompletedSet, now: Long,
     inventory: EquipmentInventory? = null,
+    settings: Settings? = null,
 ): CalibrationDecisionRecord? {
     val block = liveApreBlock(state, exercise) ?: return null
     if (index != block.thirdIndex || completed.skipped || completed.isWarmup ||
@@ -94,7 +95,13 @@ internal fun buildRecordedApreCalibration(
     val context = calibrationContextForSet(state, exercise, index, completed.side, completed)
     val sourceLoad = completed.originalLoad ?: completed.recordedPayloadV3?.externalLoad
         ?: completed.weight.takeUnless { context.loadMode == LoadModeV2.LASTRE } ?: 0.0
-    val increment = calibrationIncrement(exercise, exercise.sets[block.fourthIndex], inventory)
+    val increment = calibrationIncrement(
+        exercise = exercise,
+        set = exercise.sets[block.fourthIndex],
+        inventory = inventory ?: settings?.resolvedEquipmentInventory(),
+        customIncrementsKg = settings?.exerciseLoadIncrementsKg.orEmpty(),
+        defaultStepKg = settings?.let { com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(it) },
+    )
     // CompletedSet.reps es CAL1.fullReps. Restar partialReps aquí descontaría dos veces la técnica inválida.
     val valid = Apre.validReps(completed.reps)
     val eligibility = when {
@@ -165,15 +172,23 @@ internal fun buildRecordedApreCalibration(
 internal fun buildRecordedApreXrm(
     state: WorkoutUiState, exercise: Exercise, index: Int, completed: CompletedSet, now: Long,
     inventory: EquipmentInventory? = null,
+    settings: Settings? = null,
 ): ApreXrmCapture? {
     val plannedSet = exercise.sets.getOrNull(index) ?: return null
     val plannedContext = com.example.kpkn.domain.training.plannedApreContext(exercise, plannedSet, completed.side)
     val liveContext = calibrationContextForSet(state, exercise, index, completed.side, completed)
     val effectiveContext = normalizeDefaultTagInLiveApreContext(state, exercise, liveContext, plannedContext)
+    val increment = calibrationIncrement(
+        exercise = exercise,
+        set = plannedSet,
+        inventory = inventory ?: settings?.resolvedEquipmentInventory(),
+        customIncrementsKg = settings?.exerciseLoadIncrementsKg.orEmpty(),
+        defaultStepKg = settings?.let { com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(it) },
+    )
     return com.example.kpkn.domain.training.captureApreXrm(
         exercise, index, completed, state.livePlanContext?.sourceProtocolId,
         state.livePlanContext?.progression is ProgressionRule.ApreXrm,
-        calibrationIncrement(exercise, plannedSet, inventory), now,
+        increment, now,
         state.programId.takeIf { it.isNotBlank() }, effectiveContext,
     )
 }

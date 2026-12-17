@@ -104,24 +104,27 @@ internal fun PrescriptionSetDelta.applyTo(current: ExerciseSet, source: Boolean)
         before.plannedIntensityTechniques,
         after.plannedIntensityTechniques,
     )
+    val subTags = exact(existing.subTagIds, before.subTagIds, after.subTagIds)
+    val plannedRom = exact(existing.plannedRom, before.plannedRom, after.plannedRom)
+    val ineffective = exact(existing.isIneffective, before.isIneffective, after.isIneffective)
     val exactFields = listOf(
         technique.valid, purpose.valid, amrap.valid, calibration.valid, drop.valid, pause.valid,
         drops.valid, pauses.valid, performance.valid, loadMode.valid, unitMode.valid, progression.valid,
         topSet.valid, failure.valid, loadBasis.valid, convention.valid, left.valid, right.valid, manualSides.valid,
-        rest.valid, plannedTechniques.valid,
+        rest.valid, plannedTechniques.valid, subTags.valid, plannedRom.valid, ineffective.valid,
     )
     if (exactFields.any { !it }) return null
 
     return current.copy(
-        targetReps = reps.value,
+        targetReps = reps.value?.coerceAtLeast(1),
         targetRepsRange = range.value,
-        targetDuration = duration.value,
-        targetRPE = rpe.value,
-        targetRIR = rir.value,
+        targetDuration = duration.value?.coerceAtLeast(1),
+        targetRPE = rpe.value?.coerceIn(1.0, 10.0),
+        targetRIR = rir.value?.coerceIn(0, 10),
         intensityMode = intensity.value,
-        targetPercentageRM = percentage.value,
-        weight = weight.value,
-        plannedTargetV2 = plannedTarget.value,
+        targetPercentageRM = percentage.value?.coerceAtLeast(1.0),
+        weight = weight.value?.coerceAtLeast(0.0),
+        plannedTargetV2 = plannedTarget.value?.coerceAtLeast(0.0),
         advancedTechnique = technique.value,
         purpose = purpose.value ?: current.purpose,
         amrapMinimumReps = amrap.value,
@@ -143,6 +146,9 @@ internal fun PrescriptionSetDelta.applyTo(current: ExerciseSet, source: Boolean)
         manualLoadRequiredSides = manualSides.value ?: current.manualLoadRequiredSides,
         restAfterSeconds = rest.value,
         plannedIntensityTechniques = plannedTechniques.value ?: current.plannedIntensityTechniques,
+        subTagIds = subTags.value ?: current.subTagIds,
+        plannedRom = plannedRom.value,
+        isIneffective = ineffective.value ?: current.isIneffective,
     )
 }
 
@@ -177,6 +183,9 @@ internal fun SetPrescriptionSnapshot.applyTo(current: ExerciseSet): ExerciseSet 
     manualLoadRequiredSides = manualLoadRequiredSides,
     restAfterSeconds = restAfterSeconds,
     plannedIntensityTechniques = plannedIntensityTechniques,
+    subTagIds = subTagIds,
+    plannedRom = plannedRom,
+    isIneffective = isIneffective,
 )
 
 internal fun applyExerciseLevelPrescriptionSnapshot(
@@ -206,6 +215,13 @@ internal fun applyExerciseLevelPrescriptionSnapshot(
         smartLoadBasis = mergeField(current.smartLoadBasis, before.smartLoadBasis, after.smartLoadBasis),
         reference1RM = mergeField(current.reference1RM, before.reference1RM, after.reference1RM),
         referenceTrainingMax = mergeField(current.referenceTrainingMax, before.referenceTrainingMax, after.referenceTrainingMax),
+        prFor1RM = mergeField(current.prFor1RM, before.prFor1RM, after.prFor1RM),
+        customUnit = mergeField(current.customUnit, before.customUnit, after.customUnit),
+        goal1RM = mergeField(current.goal1RM, before.goal1RM, after.goal1RM),
+        goalPr = mergeField(current.goalPr, before.goalPr, after.goalPr),
+        loadQuantityConvention = mergeField(current.loadQuantityConvention, before.loadQuantityConvention, after.loadQuantityConvention),
+        loadReference = mergeField(current.loadReference, before.loadReference, after.loadReference),
+        apreBlock = mergeField(current.apreBlock, before.apreBlock, after.apreBlock),
         warmupSets = mergeField(current.warmupSets, before.warmupSets, after.warmupSets),
         mobilitySeries = mergeField(current.mobilitySeries, before.mobilitySeries, after.mobilitySeries),
         mobilityConfig = mergeField(current.mobilityConfig, before.mobilityConfig, after.mobilityConfig),

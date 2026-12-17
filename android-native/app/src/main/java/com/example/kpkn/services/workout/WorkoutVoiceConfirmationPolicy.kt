@@ -96,9 +96,9 @@ object WorkoutVoiceConfirmationPolicy {
     ) == ConfirmationDecision.AUTO
 
     private fun confidenceOk(asrConfidence: Float, confidenceKnown: Boolean): Boolean {
-        // Vosk (y cualquier motor sin score real) no puede auto-confirmar por confianza inventada.
-        if (!confidenceKnown) return false
-        if (asrConfidence <= 0f) return true // nativo sin CONFIDENCE_SCORES (legacy)
+        // Vosk y cualquier motor con confianza desconocida o centinela negativo (-1f) no auto-confirman.
+        if (!confidenceKnown || asrConfidence < 0f) return false
+        if (asrConfidence == 0f) return true // nativo sin CONFIDENCE_SCORES (legacy)
         return asrConfidence >= WorkoutVoiceHypothesisScorer.AUTO_CONFIRM_MIN_CONFIDENCE
     }
 }

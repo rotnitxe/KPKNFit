@@ -431,6 +431,7 @@ class WorkoutStepNavigator(
         // the set until both sides are complete (or skipSet explicitly marks
         // the missing side). This also protects the footer/voice "Siguiente"
         // action from jumping over the right-side card.
+        val currentSupersetGroupId = currentEx.supersetGroupRefOrLegacyId()
         if (currentEx.isEffectivelyUnilateral() &&
             !ports.isSetDone(
                 state.completedSets,
@@ -438,7 +439,12 @@ class WorkoutStepNavigator(
                 state.currentSetIdx,
                 true,
             ) &&
-            nextStep?.setIndex != state.currentSetIdx
+            nextStep?.let { step ->
+                val sameSupersetCounterpart = currentSupersetGroupId != null &&
+                    step.supersetGroupId == currentSupersetGroupId &&
+                    step.exerciseId != currentEx.id
+                step.exerciseId == currentEx.id && step.setIndex != state.currentSetIdx && !sameSupersetCounterpart
+            } == true
         ) {
             return
         }
@@ -918,11 +924,7 @@ class WorkoutStepNavigator(
                 if (exercise.isEffectivelyUnilateral() && step.side != null) {
                     val thisSideDone = completedSets.containsKey(buildCompletedSetKey(exercise.id, setIdx, step.side))
                     if (!thisSideDone) return false
-                    if (isStackedTechniqueStillOpen(exercise, setIdx, completedSets)) {
-                        val lastSide = WorkoutStepRules.workingSidesForSet(exercise, setIdx).lastOrNull()
-                        return step.side != lastSide
-                    }
-                    return true
+                    return !isStackedTechniqueStillOpen(exercise, setIdx, completedSets, step.side)
                 }
                 if (isStackedTechniqueStillOpen(exercise, setIdx, completedSets)) return false
                 ports.isSetDone(completedSets, exercise.id, setIdx, exercise.isEffectivelyUnilateral())

@@ -2,6 +2,8 @@ package com.example.kpkn.domain.training
 
 import com.example.kpkn.data.models.CalibrationScope
 import com.example.kpkn.data.models.SetPurpose
+import com.example.kpkn.domain.calculations.LoadRoundDirection
+import com.example.kpkn.domain.calculations.LoadRounding
 import com.example.kpkn.domain.workout.LoadSuggestionEngine
 
 /**
@@ -50,6 +52,22 @@ object Apre {
 
     /** Salto de material por defecto: la barra con discos de 1,25 kg por lado. */
     const val DEFAULT_INCREMENT_KG = 2.5
+
+    fun resolveBlockIncrementKg(
+        blockIncrementKg: Double? = null,
+        exerciseIncrementKg: Double? = null,
+        machineIncrementKg: Double? = null,
+        defaultIncrementKg: Double? = null,
+        recipeIncrementKg: Double? = null,
+    ): Double = listOf(
+        blockIncrementKg,
+        exerciseIncrementKg,
+        machineIncrementKg,
+        defaultIncrementKg,
+        recipeIncrementKg,
+    ).firstNotNullOfOrNull { candidate ->
+        candidate?.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(0.1, 25.0)
+    } ?: DEFAULT_INCREMENT_KG
 
     /** Carga del ejemplo de Mann con la que se pasa la tabla de libras a porcentaje. */
     private const val EXAMPLE_LOAD_LB = 300.0
@@ -132,11 +150,20 @@ object Apre {
         if (loadKg <= 0.0) return 0.0
         val band = band(variant, validReps)
         if (band == Band.HOLD) return loadKg
-        val step = incrementKg.coerceAtLeast(0.5)
+        val step = incrementKg.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(0.1, 25.0) ?: DEFAULT_INCREMENT_KG
         val raw = LoadSuggestionEngine.roundLoad(loadKg * (1.0 + band.percent / 100.0), step)
         return when (band) {
-            Band.DROP_SMALL, Band.DROP_LARGE -> minOf(raw, loadKg - step).coerceAtLeast(step)
-            Band.RAISE_SMALL, Band.RAISE_LARGE -> maxOf(raw, loadKg + step)
+            Band.DROP_SMALL, Band.DROP_LARGE -> {
+                val steppedDown = LoadRounding.roundToStep((loadKg - step).coerceAtLeast(step), step, LoadRoundDirection.FLOOR)
+                    .coerceAtLeast(step)
+                val bounded = minOf(raw, steppedDown)
+                LoadRounding.roundToStep(bounded, step, LoadRoundDirection.NEAREST).coerceAtLeast(step)
+            }
+            Band.RAISE_SMALL, Band.RAISE_LARGE -> {
+                val steppedUp = LoadRounding.roundToStep(loadKg + step, step, LoadRoundDirection.CEIL)
+                val bounded = maxOf(raw, steppedUp)
+                LoadRounding.roundToStep(bounded, step, LoadRoundDirection.NEAREST)
+            }
             Band.HOLD -> loadKg
         }
     }

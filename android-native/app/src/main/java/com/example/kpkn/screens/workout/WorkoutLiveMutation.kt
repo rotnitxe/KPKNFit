@@ -20,6 +20,7 @@ internal fun mergeCommittedLiveMutation(base: WorkoutUiState, candidate: Workout
         session = field(base.session, candidate.session, current.session),
         completedSets = delta(base.completedSets, candidate.completedSets, current.completedSets),
         archivedCompletedExercises = field(base.archivedCompletedExercises, candidate.archivedCompletedExercises, current.archivedCompletedExercises),
+        calibrationDecisions = field(base.calibrationDecisions, candidate.calibrationDecisions, current.calibrationDecisions),
         skippedExerciseIds = field(base.skippedExerciseIds, candidate.skippedExerciseIds, current.skippedExerciseIds),
         omittedSetKeys = field(base.omittedSetKeys, candidate.omittedSetKeys, current.omittedSetKeys),
         preparationReports = delta(base.preparationReports, candidate.preparationReports, current.preparationReports),

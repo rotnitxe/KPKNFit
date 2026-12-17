@@ -52,7 +52,6 @@ fun WorkoutVideoPlayer(
         if (poseOverlayEnabled) poseTrack else null,
         file.absolutePath, poseSidecarPath, poseOverlayEnabled, poseTrack,
     ) {
-        value = if (poseOverlayEnabled) poseTrack else null
         value = if (!poseOverlayEnabled) null else poseTrack ?: withContext(Dispatchers.IO) {
             runCatching {
                 poseSidecarPath?.let { PoseTrajectoryAnalysis.readSidecar(File(it)) }
@@ -83,6 +82,9 @@ fun WorkoutVideoPlayer(
             },
             update = { view ->
                 if (view.player !== player) view.player = player
+            },
+            onRelease = { view ->
+                view.player = null
             },
         )
         val track = loadedTrack

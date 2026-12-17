@@ -85,7 +85,7 @@ class WorkoutPacingController(
     private fun computeRemainingSeconds(state: WorkoutUiState = getState()): Int? {
         val targetMin = resolveTargetMinutes(state) ?: return null
         if (targetMin <= 0) return null
-        val elapsed = ((nowMs() - state.startTimeMs) / 1000L).toInt()
+        val elapsed = ((nowMs() - state.startTimeMs) / 1000L).coerceAtLeast(0L).toInt()
         return targetMin * 60 - elapsed
     }
 

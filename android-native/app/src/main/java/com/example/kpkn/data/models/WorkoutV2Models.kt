@@ -233,6 +233,8 @@ data class RecordedSetPayload(
      * («120 × 4 · ROM 80 %»); no excluye la serie de récords ni de la progresión. Los registros anteriores no lo traen (nulo).
      */
     val romPercent: Int? = null,
+    /** Planned RPE-equivalent intensity preserved for post-edit homologation replay (P1-05). */
+    val plannedIntensity: Double? = null,
 )
 
 @Serializable

@@ -92,7 +92,7 @@ object SupersetRules {
         anchorExerciseId: String? = exerciseIds.firstOrNull(),
     ): Session {
         val targetIds = exerciseIds.distinct().take(MaxSupersetMembers)
-        if (targetIds.size < 2) return session
+        if (groupId.isBlank() || targetIds.size < 2) return session
         val allIds = session.allExercises().map { it.id }.toSet()
         if (!targetIds.all { it in allIds }) return session
 

@@ -96,6 +96,26 @@ class Cal6AprePrescriptionTest {
     }
 
     @Test
+    fun custom_increment_5_kg_keeps_every_block_and_next_load_on_exact_multiples() {
+        val block = Apre.block(140.0, ApreVariant.APRE_6, incrementKg = 5.0)
+        assertEquals(4, block.size)
+        block.forEach { set ->
+            assertEquals("Carga ${set.loadKg} debe ser múltiplo de 5 kg", 0.0, set.loadKg % 5.0, 1e-9)
+        }
+        val raiseSmall = Apre.nextLoadKg(100.0, 8, ApreVariant.APRE_6, incrementKg = 5.0)
+        assertEquals(105.0, raiseSmall, 1e-9)
+        val dropSmall = Apre.nextLoadKg(100.0, 4, ApreVariant.APRE_6, incrementKg = 5.0)
+        assertEquals(95.0, dropSmall, 1e-9)
+        val micro = Apre.nextLoadKg(40.0, 8, ApreVariant.APRE_6, incrementKg = 0.25)
+        assertEquals(41.0, micro, 1e-9)
+        assertEquals(
+            5.0,
+            Apre.resolveBlockIncrementKg(blockIncrementKg = 5.0, exerciseIncrementKg = 1.25, defaultIncrementKg = 2.5),
+            1e-9,
+        )
+    }
+
+    @Test
     fun the_reps_with_bad_technique_do_not_count() {
         // Mann: 13 repeticiones con 2 de mala técnica son 11 válidas.
         assertEquals(11, Apre.validReps(13, 2))

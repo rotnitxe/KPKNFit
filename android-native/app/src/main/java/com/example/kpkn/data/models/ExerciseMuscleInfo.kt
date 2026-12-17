@@ -106,6 +106,8 @@ data class ExerciseMuscleInfo(
     val descriptionOrigin: String? = null,
     /** Portada elegida para un ejercicio propio (foto, imagen de referencia o ilustración del patrón); null = la del patrón por nombre. */
     val cover: ExerciseCover? = null,
+    /** Etiqueta de implemento personalizado creada por el usuario sobre una definición del catálogo. */
+    val customImplementLabel: String? = null,
 )
 
 @Serializable

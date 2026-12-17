@@ -470,6 +470,12 @@ class WorkoutContinuousVoiceEngine internal constructor(
         val shortBuffer = ShortArray(PCM_FRAME_SHORTS)
         val leaseGuard = WorkoutVoiceMicLeaseGuard()
 
+        fun resetUtterancePartialState() {
+            sawSpeechInCurrentUtterance = false
+            lastPartialText = ""
+            lastPartialEmitAtMs = 0L
+        }
+
         fun closeRecognizer() {
             runCatching { recognizer?.close() }
             recognizer = null
@@ -505,6 +511,7 @@ class WorkoutContinuousVoiceEngine internal constructor(
             val grammarHash = grammar.hashCode()
             if (!force && recognizer != null && currentGrammarHash == grammarHash) {
                 runCatching { recognizer?.reset() }
+                resetUtterancePartialState()
                 return true
             }
             if (!force) {
@@ -513,6 +520,7 @@ class WorkoutContinuousVoiceEngine internal constructor(
                     recognizer = cached
                     recognizerCache.remove(grammarHash)
                     runCatching { cached.reset() }
+                    resetUtterancePartialState()
                     currentGrammarHash = grammarHash
                     return true
                 }
@@ -531,12 +539,14 @@ class WorkoutContinuousVoiceEngine internal constructor(
                 setPartialWords(false)
             }
             recognizer = created
+            resetUtterancePartialState()
             currentGrammarHash = grammarHash
             WorkoutVoiceDiagnosticLogger.event("voice_phase", mapOf("phase" to "RECOGNIZER_CREATE", "state" to "READY", "grammarHash" to grammarHash))
             return true
         }
 
         fun releaseRecord() {
+            resetUtterancePartialState()
             val previous = record
             record = null
             activeSessionId = null
@@ -836,6 +846,7 @@ class WorkoutContinuousVoiceEngine internal constructor(
         suspend fun handleCommand(command: EngineCommand) {
             when (command) {
                 is EngineCommand.Start -> {
+                    resetUtterancePartialState()
                     actorGeneration = command.generation
                     running = true
                     captureDesired = true
@@ -897,6 +908,7 @@ class WorkoutContinuousVoiceEngine internal constructor(
                 }
 
                 is EngineCommand.Stop -> {
+                    resetUtterancePartialState()
                     actorGeneration = command.generation
                     running = false
                     captureDesired = false
@@ -916,6 +928,7 @@ class WorkoutContinuousVoiceEngine internal constructor(
 
                 is EngineCommand.Pause -> {
                     if (command.generation != actorGeneration || !running) return
+                    resetUtterancePartialState()
                     discardPcmOnly = true
                     if (command.releaseMic) {
                         captureDesired = false
@@ -927,6 +940,7 @@ class WorkoutContinuousVoiceEngine internal constructor(
 
                 is EngineCommand.Resume -> {
                     if (command.generation != actorGeneration || !running) return
+                    resetUtterancePartialState()
                     holdMicRouteAcrossPause = command.holdMicRouteAcrossPause
                     // Guarda anti-eco: descartar PCM un instante tras reanudar para no
                     // decodificar la cola del TTS que acaba de terminar. Con una
@@ -1093,6 +1107,7 @@ class WorkoutContinuousVoiceEngine internal constructor(
                         }
                     }
                     cancelFallback()
+                    resetUtterancePartialState()
                     discardPcmOnly = true
                     postTtsGuardUntilMs = clockMs() + POST_TTS_GUARD_MS
                     captureDesired = true
@@ -1380,10 +1395,10 @@ class WorkoutContinuousVoiceEngine internal constructor(
             modelPrepareJob = null
             routeRevokedJob?.cancel()
             routeRevokedJob = null
-            releaseRecord()
-            unregisterRecordingCallback()
-            micRouter.release()
-            closeAllRecognizers()
+            runCatching { releaseRecord() }
+            runCatching { unregisterRecordingCallback() }
+            runCatching { micRouter.release() }
+            runCatching { closeAllRecognizers() }
             publishStoppedState()
         }
     }

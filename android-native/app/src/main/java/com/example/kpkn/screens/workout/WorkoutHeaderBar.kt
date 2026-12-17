@@ -301,6 +301,13 @@ internal fun WorkoutChronometer(
     // Pulido v1 · punto 16 (`lx-t-coexiste`): con un cronómetro o un temporizador libre en marcha la píldora pasa a DOS líneas
     // (`.lx-pill.lx-two`: 46 dp, radio 20): el tiempo de la sesión arriba y el reloj libre debajo. El descanso no se toca.
     val (freeClock, freeClockActions) = com.example.kpkn.screens.workout.components.rememberFreeClockBinding()
+    LaunchedEffect(freeClock.timer.phase, freeClock.timer.endAtMs) {
+        if (freeClock.timer.phase == com.example.kpkn.domain.workout.FreeTimerPhase.RUNNING) {
+            val waitMs = (freeClock.timer.endAtMs - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            if (waitMs > 0L) kotlinx.coroutines.delay(waitMs)
+            freeClockActions.onFinishIfDue()
+        }
+    }
     val pillClock = freeClock.pillClock()
     val twoLines = pillClock != null
     val pillShape = RoundedCornerShape(if (twoLines) 20.dp else 19.dp)

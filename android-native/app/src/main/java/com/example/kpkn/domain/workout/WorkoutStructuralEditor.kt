@@ -81,12 +81,14 @@ object WorkoutStructuralEditor {
         orderedExerciseIds: List<String>,
     ): Session {
         fun reorderList(exercises: List<Exercise>): List<Exercise> {
-            if (exercises.size < 2 || orderedExerciseIds.isEmpty()) return exercises
+            val distinctIds = orderedExerciseIds.distinct()
+            if (exercises.size < 2 || distinctIds.isEmpty()) return exercises
             val lookup = exercises.associateBy { it.id }
-            val ordered = orderedExerciseIds.mapNotNull(lookup::get).toMutableList()
+            val ordered = distinctIds.mapNotNull(lookup::get).toMutableList()
             if (ordered.size != exercises.size) {
+                val seenIds = distinctIds.toSet()
                 exercises.forEach { exercise ->
-                    if (exercise.id !in orderedExerciseIds) {
+                    if (exercise.id !in seenIds) {
                         ordered.add(exercise)
                     }
                 }

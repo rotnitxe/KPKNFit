@@ -244,6 +244,18 @@ class WorkoutMediaRepository internal constructor(
             work.invokeOnCompletion { markCameraCaptureCompleted(entry.media.id) }
         }
 
+    /** Runs a camera post-finalize pipeline on the process-owned scope and always releases activeCameraCaptures. */
+    fun <T> submitProcessOwnedCaptureWork(
+        mediaId: String,
+        work: suspend () -> T,
+    ): Deferred<T> = MediaPersistenceOwner.scope.async(Dispatchers.IO) {
+        try {
+            work()
+        } finally {
+            markCameraCaptureCompleted(mediaId)
+        }
+    }
+
     /** Applies CameraX's retention policy on the process-owned IO dispatcher. */
     fun submitFinalizedVideoCapture(
         entry: WorkoutMediaCaptureJournalEntry,

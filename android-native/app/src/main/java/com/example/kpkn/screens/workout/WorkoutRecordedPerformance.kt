@@ -30,6 +30,7 @@ internal fun rebuildRecordedPerformance(
             completedReps = original.reps.takeIf { payload.unitMode == UnitModeV2.REPS },
             loggedLoad = if (payload.loadInputMode == LoadModeV2.ASSISTED) payload.assistedLoad else payload.externalLoad,
             bodyWeight = payload.bodyWeightSnapshot, plannedTarget = old.plannedTarget,
+            plannedIntensity = payload.plannedIntensity,
             actualIntensity = original.actualIntensityValue, debt = debt,
             failedSet = original.isFailedSet, reachedFailure = original.isFailure,
             amrapOverride = original.amrapPerformed, techniques = payload.techniques,

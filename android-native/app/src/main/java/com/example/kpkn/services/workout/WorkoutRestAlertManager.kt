@@ -26,12 +26,14 @@ import com.example.kpkn.R
 import com.example.kpkn.data.models.HapticIntensity
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.navigation.KpknDeepLinks
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.sin
@@ -257,7 +259,7 @@ class WorkoutRestAlertManager(private val context: Context) {
         }
     }
 
-    internal fun onAlarmFromReceiver(
+    internal suspend fun onAlarmFromReceiver(
         timerId: String?,
         sessionName: String?,
         exerciseName: String?,
@@ -277,12 +279,67 @@ class WorkoutRestAlertManager(private val context: Context) {
         when (event) {
             EVENT_PREALERT -> {
                 if (endAtMs > System.currentTimeMillis()) {
-                    deliverPrealertCue()
+                    withTimeoutOrNull(2_500L) { deliverPrealertCue().await() }
                 }
             }
 
-            else -> deliverCompletionAlert(safeSession, safeExercise, activeId, revision)
+            else -> {
+                withTimeoutOrNull(4_500L) {
+                    deliverCompletionAlert(safeSession, safeExercise, activeId, revision).await()
+                }
+            }
         }
+    }
+
+    /**
+     * Handles notification timer actions (Saltar / -15 s / +15 s) when the active UI ViewModel is not bound
+     * (e.g., after "Pausar y salir" or process death). Returns `0L` if cancelled/skipped, new `endAtMs` if
+     * adjusted, or `null` if [expectedTimerId] is no longer active.
+     */
+    internal fun handleBackgroundTimerAction(action: TimerAction, expectedTimerId: String): Long? {
+        val updatedEndAt = synchronized(timerPreferencesLock) {
+            if (activeTimerId != expectedTimerId || completionClaimedTimerId == expectedTimerId) {
+                return null
+            }
+            val now = System.currentTimeMillis()
+            val currentEndAt = prefs.getLong(KEY_END_AT, 0L)
+            val remainingSeconds = ((currentEndAt - now) / 1000L).toInt()
+            val deltaMs = when (action) {
+                is TimerAction.SkipTimer -> {
+                    return@synchronized 0L
+                }
+                is TimerAction.AddTime -> 15_000L
+                is TimerAction.SubtractTime -> {
+                    if (remainingSeconds <= 15) return@synchronized 0L else -15_000L
+                }
+            }
+            val newEndAt = maxOf(now + 1_000L, currentEndAt + deltaMs)
+            val sessionName = prefs.getString(KEY_SESSION_NAME, "Entrenamiento") ?: "Entrenamiento"
+            val exerciseName = prefs.getString(KEY_EXERCISE_NAME, "Siguiente serie") ?: "Siguiente serie"
+            timerPreferencesRevision += 1L
+            prefs.edit().putLong(KEY_END_AT, newEndAt).apply()
+            cancelAlarm(REQUEST_CODE_ALARM)
+            cancelAlarm(REQUEST_CODE_PREALERT)
+            scheduleAlarm(
+                requestCode = REQUEST_CODE_ALARM,
+                timerId = expectedTimerId,
+                sessionName = sessionName,
+                exerciseName = exerciseName,
+                event = EVENT_FINISH,
+                triggerAtMs = SystemClock.elapsedRealtime() + (newEndAt - now),
+                endAtMs = newEndAt,
+            )
+            runCatching {
+                WorkoutRestForegroundService.updateEndTime(appContext, newEndAt)
+            }.onFailure {
+                postOngoingNotification(sessionName, exerciseName, newEndAt)
+            }
+            newEndAt
+        }
+        if (updatedEndAt == 0L) {
+            cancelRestAlerts(cancelFinished = true)
+        }
+        return updatedEndAt
     }
 
     private fun scheduleAlarm(
@@ -370,7 +427,8 @@ class WorkoutRestAlertManager(private val context: Context) {
         }
     }
 
-    private fun deliverPrealertCue(stillCurrent: () -> Boolean = { true }) {
+    private fun deliverPrealertCue(stillCurrent: () -> Boolean = { true }): CompletableDeferred<Unit> {
+        val completed = CompletableDeferred<Unit>()
         val settings = runCatching { ProgramRepository.getInstance().takeIf { it.isReady.value }?.settings?.value }.getOrNull()
         val soundsEnabled = settings?.soundsEnabled ?: prefs.getBoolean(KEY_SOUND_ENABLED, false)
         val hapticEnabled = settings?.hapticFeedbackEnabled ?: prefs.getBoolean(KEY_HAPTICS_ENABLED, false)
@@ -382,8 +440,12 @@ class WorkoutRestAlertManager(private val context: Context) {
             playToneSequenceAsync(
                 steps = workoutPrealertTonePlan(),
                 stillCurrent = stillCurrent,
+                onComplete = { completed.complete(Unit) },
             )
+        } else {
+            completed.complete(Unit)
         }
+        return completed
     }
 
     private fun deliverCompletionAlert(
@@ -391,17 +453,19 @@ class WorkoutRestAlertManager(private val context: Context) {
         exerciseName: String,
         expectedTimerId: String,
         expectedRevision: Long,
-    ) {
+    ): CompletableDeferred<Unit> {
+        val completed = CompletableDeferred<Unit>()
         fun isCurrent(): Boolean = synchronized(timerPreferencesLock) {
             activeTimerId == expectedTimerId && timerPreferencesRevision == expectedRevision
         }
         synchronized(timerPreferencesLock) {
-            if (!isCurrent() || completionClaimedTimerId == expectedTimerId) return
+            if (!isCurrent() || completionClaimedTimerId == expectedTimerId) {
+                completed.complete(Unit)
+                return completed
+            }
             completionClaimedTimerId = expectedTimerId
-            WorkoutRestForegroundService.stop(appContext)
             cancelAlarm(REQUEST_CODE_ALARM)
             cancelAlarm(REQUEST_CODE_PREALERT)
-            notificationManager.cancel(NOTIF_ID_ONGOING)
         }
         val settings = runCatching { ProgramRepository.getInstance().takeIf { it.isReady.value }?.settings?.value }.getOrNull()
         val soundsEnabled = settings?.soundsEnabled ?: prefs.getBoolean(KEY_SOUND_ENABLED, false)
@@ -420,23 +484,28 @@ class WorkoutRestAlertManager(private val context: Context) {
         val shouldAttemptManualSound = soundsEnabled && SystemAudioHelper.isNormalRinger(appContext)
 
         val onFinishAlert: (Boolean) -> Unit = { played ->
-            synchronized(timerPreferencesLock) {
-                if (activeTimerId != expectedTimerId || timerPreferencesRevision != expectedRevision) {
-                    return@synchronized
+            try {
+                synchronized(timerPreferencesLock) {
+                    if (activeTimerId != expectedTimerId || timerPreferencesRevision != expectedRevision) {
+                        return@synchronized
+                    }
+                    activeTimerId = null
+                    timerPreferencesRevision += 1L
+                    val clearRevision = timerPreferencesRevision
+                    val preferAudibleNotification = !played && soundsEnabled && SystemAudioHelper.isNormalRinger(appContext) &&
+                        (hapticEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                            !notificationManager.getNotificationChannel(CHANNEL_REST_FINISHED).let { it?.shouldVibrate() == true })
+                    postFinishedNotification(
+                        sessionName = sessionName,
+                        exerciseName = exerciseName,
+                        preferAudibleFallback = preferAudibleNotification,
+                    )
+                    WorkoutRestForegroundService.stop(appContext)
+                    notificationManager.cancel(NOTIF_ID_ONGOING)
+                    enqueueTimerPreferenceClear(clearRevision, expectedTimerId)
                 }
-                activeTimerId = null
-                timerPreferencesRevision += 1L
-                val clearRevision = timerPreferencesRevision
-                val preferAudibleNotification = !played && soundsEnabled && SystemAudioHelper.isNormalRinger(appContext) &&
-                    (hapticEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-                        !notificationManager.getNotificationChannel(CHANNEL_REST_FINISHED).let { it?.shouldVibrate() == true })
-                postFinishedNotification(
-                    sessionName = sessionName,
-                    exerciseName = exerciseName,
-                    preferAudibleFallback = preferAudibleNotification,
-                )
-
-                enqueueTimerPreferenceClear(clearRevision, expectedTimerId)
+            } finally {
+                completed.complete(Unit)
             }
         }
 
@@ -449,6 +518,7 @@ class WorkoutRestAlertManager(private val context: Context) {
         } else {
             onFinishAlert(false)
         }
+        return completed
     }
 
     private fun postOngoingNotification(sessionName: String, exerciseName: String, endAt: Long) {

@@ -127,6 +127,9 @@ data class SetPrescriptionSnapshot(
     val manualLoadRequiredSides: Set<String>,
     val restAfterSeconds: Int?,
     val plannedIntensityTechniques: List<PlannedTechnique>,
+    val subTagIds: List<String> = emptyList(),
+    val plannedRom: PlannedRomTarget? = null,
+    val isIneffective: Boolean = false,
 ) {
     companion object {
         fun from(set: ExerciseSet) = SetPrescriptionSnapshot(
@@ -160,6 +163,9 @@ data class SetPrescriptionSnapshot(
             manualLoadRequiredSides = set.manualLoadRequiredSides,
             restAfterSeconds = set.restAfterSeconds,
             plannedIntensityTechniques = set.plannedIntensityTechniques,
+            subTagIds = set.subTagIds,
+            plannedRom = set.plannedRom,
+            isIneffective = set.isIneffective,
         )
     }
 }
@@ -182,6 +188,13 @@ data class ExerciseLevelPrescriptionSnapshot(
     val smartLoadBasis: SmartLoadBasis? = null,
     val reference1RM: Double? = null,
     val referenceTrainingMax: Double? = null,
+    val prFor1RM: PrReference? = null,
+    val customUnit: String? = null,
+    val goal1RM: Double? = null,
+    val goalPr: PrReference? = null,
+    val loadQuantityConvention: LoadQuantityConvention = LoadQuantityConvention.UNSPECIFIED,
+    val loadReference: com.example.kpkn.data.protocols.PlanLoadReference? = null,
+    val apreBlock: ApreBlockReference? = null,
     val warmupSets: List<WarmupSetDefinition> = emptyList(),
     val mobilitySeries: List<MobilitySeries> = emptyList(),
     val mobilityConfig: MobilityConfig? = null,
@@ -207,6 +220,13 @@ data class ExerciseLevelPrescriptionSnapshot(
             smartLoadBasis = exercise.smartLoadBasis,
             reference1RM = exercise.reference1RM,
             referenceTrainingMax = exercise.referenceTrainingMax,
+            prFor1RM = exercise.prFor1RM,
+            customUnit = exercise.customUnit,
+            goal1RM = exercise.goal1RM,
+            goalPr = exercise.goalPr,
+            loadQuantityConvention = exercise.loadQuantityConvention,
+            loadReference = exercise.loadReference,
+            apreBlock = exercise.apreBlock,
             warmupSets = exercise.warmupSets,
             mobilitySeries = exercise.mobilitySeries,
             mobilityConfig = exercise.mobilityConfig,
@@ -371,6 +391,7 @@ sealed class PendingStructuralChange {
         val exerciseBefore: ExerciseLevelPrescriptionSnapshot? = null,
         val exerciseAfter: ExerciseLevelPrescriptionSnapshot? = null,
         val setOrderIds: List<String> = emptyList(),
+        val setOrderSlotIds: List<String> = emptyList(),
         override val operationId: String = UUID.randomUUID().toString(),
     ) : PendingStructuralChange()
 }
@@ -631,6 +652,7 @@ data class GodModeUndoSnapshot(
     val setDrafts: Map<String, WorkoutSetDraft> = emptyMap(),
     val manualLoadOverrides: Map<String, Double> = emptyMap(),
     val activeMode: WeekVariant? = null,
+    val pendingStructuralChangesCount: Int? = null,
 )
 
 fun godModeUndoStackAfterRevert(

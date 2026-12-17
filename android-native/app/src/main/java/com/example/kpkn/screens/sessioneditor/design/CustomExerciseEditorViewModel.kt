@@ -65,7 +65,9 @@ internal class CustomExerciseEditorViewModel(
     val draftId = initial?.id ?: "custom:${UUID.randomUUID()}"
     private val _state = MutableStateFlow(CustomExerciseEditorState(
         name = initial?.name ?: initialName,
-        implement = initial?.equipment?.let(SmartExerciseCreator::implementoIdFromLabel),
+        implement = initial?.equipment?.let { label ->
+            SmartExerciseCreator.implementoIdFromLabel(label) ?: label.trim().takeIf(String::isNotBlank)
+        },
         station = initial?.catalogVariantChips?.firstNotNullOfOrNull(SmartExerciseCreator::estacionIdFromLabel),
         laterality = initial?.catalogVariantChips?.firstNotNullOfOrNull(SmartExerciseCreator::lateralidadIdFromLabel),
         description = initial?.description?.takeUnless { initial.descriptionOrigin == "GENERATED" },

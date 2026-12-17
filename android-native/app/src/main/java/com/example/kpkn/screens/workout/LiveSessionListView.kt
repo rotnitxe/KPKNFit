@@ -1000,6 +1000,12 @@ private fun ListRowWithEditor(
                 set = displayedRow.planned,
             )
             val activeTagId = activeTagIds.firstOrNull()
+            val canInheritAuthored = viewModel.canInheritAuthoredLoadForActiveTag(
+                displayedRow.exercise,
+                uiState.exerciseTags[displayedRow.exercise.id],
+            )
+            val suggestedWeightKg = uiState.loadSuggestions[displayedRow.key]?.suggestedWeight?.takeIf { it > 0.0 }
+                ?: resolvedDisplayedLoadKg?.takeIf { it > 0.0 }
             val rowHistory = remember(
                 displayedRow.exercise.id,
                 displayedRow.setIndex,
@@ -1017,12 +1023,16 @@ private fun ListRowWithEditor(
                     activeTagId = activeTagId,
                 )
             }
-            val sessionPriorWeight = uiState.loadSuggestions[row.key]?.suggestedWeight?.takeIf { it > 0.0 }
+            val sessionPriorWeight = suggestedWeightKg
                 ?: uiState.completedSets.entries.mapNotNull { (k, completed) ->
                     val parsed = parseCompletedSetKey(k) ?: return@mapNotNull null
                     if (parsed.exerciseId != displayedRow.exercise.id || parsed.setIdx >= displayedRow.setIndex) return@mapNotNull null
                     if (displayedRow.side != null && parsed.side != null && parsed.side != displayedRow.side) return@mapNotNull null
                     if (completed.isWarmup || completed.skipped || completed.weight <= 0.0) return@mapNotNull null
+                    val matchesTag = if (activeTagId != null) {
+                        completed.tagId == activeTagId || (completed.tagId.isNullOrBlank() && canInheritAuthored)
+                    } else true
+                    if (!matchesTag) return@mapNotNull null
                     parsed.setIdx to (completed.originalLoad ?: completed.weight)
                 }.maxByOrNull { it.first }?.second
             val histPrevWeight = rowHistory?.let {
@@ -1031,7 +1041,7 @@ private fun ListRowWithEditor(
             val histPrevQty = rowHistory?.let {
                 completedLiveQuantity(it, unit)?.toLiveNumberString()
             }?.takeIf { it.isNotBlank() }
-            val resolvedInitialWeight = initialWeight(displayedRow).ifBlank {
+            val resolvedInitialWeight = initialWeight(displayedRow, suggestedWeightKg, canInheritAuthored).ifBlank {
                 sessionPriorWeight?.let {
                     listNumber(com.example.kpkn.domain.calculations.LoadRounding.roundToStep(it, exerciseLoadStep))
                 }.orEmpty()
@@ -1972,24 +1982,35 @@ private fun InlineSetEditor(
             mode = preferredEffortMode
         }
     }
-    val inlineFallbackWeight = remember(row.key, uiState.completedSets, uiState.loadSuggestions) {
-        uiState.loadSuggestions[row.key]?.suggestedWeight?.takeIf { it > 0.0 }?.let(::listNumber)
+    val activeTagId = uiState.activeTagsByExercise[row.exercise.id]?.firstOrNull()
+    val canInheritAuthored = viewModel.canInheritAuthoredLoadForActiveTag(
+        row.exercise,
+        uiState.exerciseTags[row.exercise.id],
+    )
+    val suggestedWeightKg = uiState.loadSuggestions[row.key]?.suggestedWeight?.takeIf { it > 0.0 }
+        ?: viewModel.resolveDisplayedSetLoad(row.exercise, row.setIndex, row.side).weightKg?.takeIf { it > 0.0 }
+    val inlineFallbackWeight = remember(row.key, uiState.completedSets, uiState.loadSuggestions, activeTagId, canInheritAuthored, suggestedWeightKg) {
+        suggestedWeightKg?.let(::listNumber)
             ?: uiState.completedSets.entries.mapNotNull { (k, completed) ->
                 val parsed = parseCompletedSetKey(k) ?: return@mapNotNull null
                 if (parsed.exerciseId != row.exercise.id || parsed.setIdx >= row.setIndex) return@mapNotNull null
                 if (row.side != null && parsed.side != null && parsed.side != row.side) return@mapNotNull null
                 if (completed.isWarmup || completed.skipped || completed.weight <= 0.0) return@mapNotNull null
+                val matchesTag = if (activeTagId != null) {
+                    completed.tagId == activeTagId || (completed.tagId.isNullOrBlank() && canInheritAuthored)
+                } else true
+                if (!matchesTag) return@mapNotNull null
                 parsed.setIdx to (completed.originalLoad ?: completed.weight)
             }.maxByOrNull { it.first }?.second?.let(::listNumber)
             .orEmpty()
     }
-    var weightText by rememberSaveable(row.key, row.planned.weight) {
+    var weightText by rememberSaveable(row.key, activeTagId, suggestedWeightKg, row.planned.weight) {
         mutableStateOf(
             savedDraft?.takeIf { it.weightManuallyFixed == true }?.weightText
-                ?: initialWeight(row).ifBlank { inlineFallbackWeight },
+                ?: initialWeight(row, suggestedWeightKg, canInheritAuthored).ifBlank { inlineFallbackWeight },
         )
     }
-    var valueText by rememberSaveable(row.key) { mutableStateOf(savedDraft?.valueText ?: initialValue(row)) }
+    var valueText by rememberSaveable(row.key, activeTagId) { mutableStateOf(savedDraft?.valueText ?: initialValue(row)) }
     LaunchedEffect(savedDraft?.weightText, savedDraft?.valueText) {
         if (row.completed != null) return@LaunchedEffect
         val nextW = savedDraft?.weightText
@@ -2002,7 +2023,7 @@ private fun InlineSetEditor(
         }
     }
     var seenPlannedValue by remember(row.key) { mutableStateOf(initialValue(row)) }
-    LaunchedEffect(row.planned) {
+    LaunchedEffect(row.planned, activeTagId, suggestedWeightKg) {
         if (row.completed != null) return@LaunchedEffect
         val nextValue = initialValue(row)
         if (nextValue != seenPlannedValue && (valueText == seenPlannedValue || valueText.isBlank())) {
@@ -2010,8 +2031,8 @@ private fun InlineSetEditor(
         }
         seenPlannedValue = nextValue
         if (savedDraft?.weightManuallyFixed != true) {
-            val nextWeight = initialWeight(row).ifBlank { inlineFallbackWeight }
-            if (nextWeight.isNotBlank()) weightText = nextWeight
+            val nextWeight = initialWeight(row, suggestedWeightKg, canInheritAuthored).ifBlank { inlineFallbackWeight }
+            if (nextWeight != weightText) weightText = nextWeight
         }
     }
     var effort by rememberSaveable(row.key) {
@@ -2027,7 +2048,7 @@ private fun InlineSetEditor(
     var recordedRomTarget by remember(row.key) {
         mutableStateOf(savedDraft?.recordedRomTarget ?: row.completed?.recordedRomTarget ?: (if (row.exercise.trackRom) defaultRomTarget else null))
     }
-    var note by rememberSaveable(row.key) { mutableStateOf(savedDraft?.notes ?: row.completed?.notes.orEmpty()) }
+    var note by rememberSaveable(row.key, activeTagId) { mutableStateOf(savedDraft?.notes ?: row.completed?.notes.orEmpty()) }
     // El ROM sigue a `Exercise.trackRom` (la única verdad): si el editor, la tarjeta o la hoja de otra serie lo cambian, esta fila también.
     var seenTracksRom by remember(row.key) { mutableStateOf(row.exercise.trackRom) }
     LaunchedEffect(row.exercise.trackRom) {
@@ -2075,6 +2096,15 @@ private fun InlineSetEditor(
 
     fun persist(weightModified: Boolean = false) {
         if (!hasCurrentTags()) return
+        val nextLoadMode = if (weightModified) {
+            loadModeAfterEnteredWeight(activeLoadMode, weightText)
+        } else {
+            activeLoadMode
+        }
+        if (nextLoadMode != activeLoadMode) {
+            activeLoadMode = nextLoadMode
+            viewModel.persistLoadModeForSet(row.exercise.id, row.setIndex, nextLoadMode)
+        }
         val base = viewModel.getSetDraft(row.exercise.id, row.setIndex, row.side) ?: WorkoutSetDraft()
         viewModel.updateSetDraftFromExercise(
             row.exercise, row.setIndex, row.side,
@@ -2083,6 +2113,7 @@ private fun InlineSetEditor(
                 valueText = valueText,
                 intensityText = effort?.let(::formatDecimal),
                 effortMode = sanitizeEffortMode(mode, preferredEffortMode),
+                loadMode = nextLoadMode,
                 inlineDropSets = drops,
                 inlineRestPauses = pauses,
                 inlineTechniqueEditor = techniqueEditor,
@@ -2247,7 +2278,6 @@ private fun InlineSetEditor(
         }
         if (openPanel != null) onPanelConsumed()
     }
-    val activeTagId = uiState.activeTagsByExercise[row.exercise.id]?.firstOrNull()
     val history = remember(
         row.key,
         row.side,
@@ -3002,10 +3032,15 @@ internal fun initialEffortValue(row: ListSetRow, mode: IntensityMode): Double? {
     return if (mode == IntensityMode.RPE) completed.rpe ?: completed.actualIntensityValue else completed.rir?.toDouble() ?: completed.actualIntensityValue
 }
 
-private fun initialWeight(row: ListSetRow): String =
+private fun initialWeight(
+    row: ListSetRow,
+    suggestedWeightKg: Double? = null,
+    canInheritAuthored: Boolean = true,
+): String =
     row.completed?.originalLoad?.takeIf { it > 0.0 }?.let(::listNumber)
         ?: row.completed?.weight?.takeIf { it > 0.0 }?.let(::listNumber)
-        ?: row.planned.weight?.takeIf { it > 0.0 }?.let(::listNumber)
+        ?: suggestedWeightKg?.takeIf { it > 0.0 }?.let(::listNumber)
+        ?: row.planned.weight?.takeIf { it > 0.0 && canInheritAuthored }?.let(::listNumber)
         ?: ""
 
 private fun initialValue(row: ListSetRow): String {

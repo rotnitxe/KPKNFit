@@ -25,6 +25,8 @@ object WorkoutVoiceIntentMatcher {
         isCardioTimerActive: Boolean = false,
         voiceFeedbackPromptActive: Boolean = false,
         captureActive: Boolean = false,
+        isMobilityPhase: Boolean = true,
+        isWarmupPhase: Boolean = true,
     ): VoiceSessionCommand {
         if (showFinishSheet) {
             return WorkoutVoiceCommandParser.parseFinalFeedbackCommand(transcript)
@@ -54,6 +56,8 @@ object WorkoutVoiceIntentMatcher {
             tagNames = tagNames,
             isCardioTimerActive = isCardioTimerActive,
             captureActive = captureActive,
+            isMobilityPhase = isMobilityPhase,
+            isWarmupPhase = isWarmupPhase,
         )
 
         return when (stage) {

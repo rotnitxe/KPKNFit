@@ -3,6 +3,7 @@ package com.example.kpkn.screens.sessioneditor.design
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -27,11 +29,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.kpkn.data.models.ExerciseMuscleInfo
 import com.example.kpkn.domain.exercises.catalogv2.ExerciseCatalogAxisPolicy
 import com.example.kpkn.screens.onboarding.design.WizardColors
 import com.example.kpkn.screens.onboarding.design.entreno.SymbolPalette
 import com.example.kpkn.screens.sessioneditor.components.exerciseCatalogAxisLabel
 import com.example.kpkn.screens.sessioneditor.components.exerciseCatalogVariantTagLabel
+import com.example.kpkn.ui.components.icons.KpknLineIcons
 import com.example.kpkn.ui.design.KpknChip
 import com.example.kpkn.ui.design.KpknSurface
 import com.example.kpkn.ui.design.KpknTextAction
@@ -53,8 +57,14 @@ internal fun CatalogInlineVariants(
     onOpenFicha: () -> Unit,
     modifier: Modifier = Modifier,
     missingAxesPrompt: String? = null,
+    customVariants: List<ExerciseMuscleInfo> = emptyList(),
+    selectedCustomVariantId: String? = null,
+    onSelectCustomVariant: ((ExerciseMuscleInfo) -> Unit)? = null,
+    onRequestAddCustomImplement: (() -> Unit)? = null,
+    onDeleteCustomVariant: ((ExerciseMuscleInfo) -> Unit)? = null,
 ) {
     val totalSteps = axes.size
+    val hasImplementAxis = axes.any { it.id == "implement" }
     Column(
         modifier = modifier
             .padding(start = 60.dp, end = 12.dp, bottom = 10.dp)
@@ -117,21 +127,91 @@ internal fun CatalogInlineVariants(
                             PulleyHeightOption(
                                 value = value,
                                 label = label,
-                                selected = value == axis.selectedValue,
+                                selected = selectedCustomVariantId == null && value == axis.selectedValue,
                                 onClick = { onSelect(axis.id, value) },
                             )
                         } else {
                             KpknChip(
                                 text = label,
-                                selected = value == axis.selectedValue,
+                                selected = selectedCustomVariantId == null && value == axis.selectedValue,
                                 onClick = { onSelect(axis.id, value) },
                             )
                         }
                     }
+                    if (axis.id == "implement") {
+                        CustomImplementChipsRow(
+                            customVariants = customVariants,
+                            selectedCustomVariantId = selectedCustomVariantId,
+                            onSelectCustomVariant = onSelectCustomVariant,
+                            onRequestAddCustomImplement = onRequestAddCustomImplement,
+                            onDeleteCustomVariant = onDeleteCustomVariant,
+                        )
+                    }
+                }
+            }
+        }
+        if (!hasImplementAxis && (customVariants.isNotEmpty() || onRequestAddCustomImplement != null)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Implemento personalizado",
+                    style = KpknType.caption,
+                    color = WizardColors.textMuted,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CustomImplementChipsRow(
+                        customVariants = customVariants,
+                        selectedCustomVariantId = selectedCustomVariantId,
+                        onSelectCustomVariant = onSelectCustomVariant,
+                        onRequestAddCustomImplement = onRequestAddCustomImplement,
+                        onDeleteCustomVariant = onDeleteCustomVariant,
+                    )
                 }
             }
         }
         KpknTextAction(text = "Ver ficha", onClick = onOpenFicha)
+    }
+}
+
+@Composable
+private fun CustomImplementChipsRow(
+    customVariants: List<ExerciseMuscleInfo>,
+    selectedCustomVariantId: String?,
+    onSelectCustomVariant: ((ExerciseMuscleInfo) -> Unit)?,
+    onRequestAddCustomImplement: (() -> Unit)?,
+    onDeleteCustomVariant: ((ExerciseMuscleInfo) -> Unit)?,
+) {
+    customVariants.forEach { variant ->
+        val chipLabel = variant.customImplementLabel ?: variant.equipment ?: variant.name
+        val isChosen = variant.id == selectedCustomVariantId
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            KpknChip(
+                text = chipLabel,
+                selected = isChosen,
+                onClick = { onSelectCustomVariant?.invoke(variant) },
+            )
+            if (onDeleteCustomVariant != null) {
+                Icon(
+                    imageVector = KpknLineIcons.Close,
+                    contentDescription = "Eliminar variante $chipLabel",
+                    tint = WizardColors.textMuted,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button) { onDeleteCustomVariant(variant) }
+                        .padding(3.dp),
+                )
+            }
+        }
+    }
+    if (onRequestAddCustomImplement != null) {
+        KpknChip(
+            text = "+ Personalizado",
+            selected = false,
+            onClick = onRequestAddCustomImplement,
+        )
     }
 }
 

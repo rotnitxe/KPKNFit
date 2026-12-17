@@ -144,17 +144,28 @@ internal class AndroidFreeClockPlatform(private val context: Context) : FreeCloc
         val restEnd = RestEndSignal.endsAtMs
         val now = SystemClock.elapsedRealtime()
         val delayMs = if (restEnd > 0L && kotlin.math.abs(restEnd - now) <= CUE_CLASH_WINDOW_MS) CUE_STAGGER_MS else 0L
-        val fire = { deliver(sound, vibrate) }
+        val completionLatch = java.util.concurrent.CountDownLatch(1).also {
+            activeEndCueLatch.getAndSet(it)?.countDown()
+        }
+        val fire = { deliver(sound, vibrate, completionLatch) }
         if (delayMs == 0L) fire() else Handler(Looper.getMainLooper()).postDelayed(fire, delayMs)
     }
 
-    private fun deliver(sound: Boolean, vibrate: Boolean) {
+    private fun deliver(sound: Boolean, vibrate: Boolean, completionLatch: java.util.concurrent.CountDownLatch) {
         // «El aviso sonoro y la vibración se repiten tres veces» (notas de `lx-t-coexiste`): tres tonos, uno cada 1,2 s.
-        if (sound) runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-            val handler = Handler(Looper.getMainLooper())
-            repeat(3) { i -> handler.postDelayed({ runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 700) } }, i * 1_200L) }
-            handler.postDelayed({ tone.release() }, 3 * 1_200L + 800L)
+        var asyncTonePending = false
+        if (sound) {
+            val started = runCatching {
+                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+                val handler = Handler(Looper.getMainLooper())
+                repeat(3) { i -> handler.postDelayed({ runCatching { tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 700) } }, i * 1_200L) }
+                handler.postDelayed({
+                    runCatching { tone.release() }
+                    completionLatch.countDown()
+                }, 3 * 1_200L + 800L)
+                true
+            }.getOrDefault(false)
+            asyncTonePending = started
         }
         if (vibrate) runCatching {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -162,9 +173,18 @@ internal class AndroidFreeClockPlatform(private val context: Context) : FreeCloc
             } else {
                 @Suppress("DEPRECATION") context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
-            vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 260, 140, 260, 140, 420), -1))
+            val pattern = longArrayOf(0, 260, 140, 260, 140, 420)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, -1)
+            }
         }
         postNotification()
+        if (!asyncTonePending) {
+            completionLatch.countDown()
+        }
     }
 
     private fun postNotification() {
@@ -194,6 +214,11 @@ internal class AndroidFreeClockPlatform(private val context: Context) : FreeCloc
         const val CHANNEL = "free_clock_timer"
         const val CUE_CLASH_WINDOW_MS = 1_500L
         const val CUE_STAGGER_MS = 1_500L
+        val activeEndCueLatch = java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch?>(null)
+    }
+
+    internal fun awaitPendingEndCue(timeoutMs: Long = 7_500L) {
+        activeEndCueLatch.get()?.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 }
 
@@ -203,10 +228,31 @@ class FreeClockTimerReceiver : BroadcastReceiver() {
         val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
             ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kpkn:freeClockTimer")
         runCatching { wakeLock?.acquire(10_000L) }
+        val pendingResult = goAsync()
         try {
             FreeClockHub.controller(context, restoreForAlarm = true).onAlarm()
-        } finally {
+        } catch (t: Throwable) {
             if (wakeLock?.isHeld == true) wakeLock.release()
+            pendingResult?.finish()
+            throw t
+        }
+        if (pendingResult == null) {
+            if (wakeLock?.isHeld == true) wakeLock.release()
+            return
+        }
+        cueWaitExecutor.execute {
+            try {
+                AndroidFreeClockPlatform(context.applicationContext).awaitPendingEndCue(timeoutMs = 7_500L)
+            } finally {
+                if (wakeLock?.isHeld == true) wakeLock.release()
+                pendingResult.finish()
+            }
+        }
+    }
+
+    private companion object {
+        val cueWaitExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "kpkn-free-clock-cue-wait").apply { isDaemon = true }
         }
     }
 }

@@ -4,11 +4,14 @@ import com.example.kpkn.data.models.Exercise
 import com.example.kpkn.data.models.ExerciseMuscleInfo
 import com.example.kpkn.data.models.ExerciseSet
 import com.example.kpkn.data.models.LoadModeV2
+import com.example.kpkn.data.models.SetPurpose
 import com.example.kpkn.data.models.TrainingMode
 import com.example.kpkn.data.models.UnitModeV2
 import com.example.kpkn.domain.exercises.replacedWithCatalogExercise
+import com.example.kpkn.domain.training.resolveLiveApreBlock
 import com.example.kpkn.screens.sessioneditor.hardUnitSpaces
 import com.example.kpkn.screens.sessioneditor.sessionExerciseDose
+import com.example.kpkn.screens.sessioneditor.withTrainingMode
 import java.util.UUID
 
 /**
@@ -34,10 +37,11 @@ internal fun replacementExerciseFor(
     variantGroupId: String? = null,
     variantGroupName: String? = null,
 ): Exercise {
+    val wasApre = old.apreBlock != null || resolveLiveApreBlock(old) != null
     val slot = Exercise(
         id = old.id,
         name = old.name,
-        sets = old.sets.map { it.slotPlan() },
+        sets = old.sets.map { it.slotPlan(stripApre = wasApre) },
         restTime = old.restTime,
         occurrenceId = old.occurrenceId,
         supersetId = old.supersetId,
@@ -67,7 +71,23 @@ internal fun replacementExerciseFor(
             ),
         )
     }
-    return replaced.copy(trainingMode = TrainingMode.REPS, sets = preservedSets)
+    val hasTimeSets = preservedSets.all { it.targetDuration != null && it.targetReps == null && !it.purpose.isAmrap }
+    val allAmrapSets = !wasApre && preservedSets.isNotEmpty() && preservedSets.all { it.purpose.isAmrap }
+    val targetMode = when {
+        hasTimeSets -> TrainingMode.TIME
+        allAmrapSets -> TrainingMode.AMRAP
+        else -> TrainingMode.REPS
+    }
+    val base = replaced.copy(
+        trainingMode = targetMode,
+        apreBlock = null,
+        sets = preservedSets,
+    )
+    return if (wasApre && targetMode == TrainingMode.REPS && preservedSets.any { it.purpose.isAmrap }) {
+        base.withTrainingMode(TrainingMode.REPS)
+    } else {
+        base
+    }
 }
 
 /**
@@ -82,22 +102,26 @@ internal fun replacementPlanSummary(exercise: Exercise): String? =
         ?.replace(" × ", "\u00A0×\u00A0")
 
 /** La serie tal como la define el hueco: sin cargas, modo de carga, técnicas ni referencias; solo lo que el producto deja pasar. */
-internal fun ExerciseSet.slotPlan(): ExerciseSet = ExerciseSet(
-    id = id,
-    plannedSlotId = plannedSlotId,
-    isEmptySlot = isEmptySlot,
-    targetReps = targetReps,
-    targetRepsRange = targetRepsRange,
-    targetDuration = targetDuration,
-    targetRPE = targetRPE,
-    targetRIR = targetRIR,
-    purpose = purpose,
-    amrapMinimumReps = amrapMinimumReps,
-    calibrationScope = calibrationScope,
-    isFailure = isFailure,
-    isTopSet = isTopSet,
-    restAfterSeconds = restAfterSeconds,
-)
+internal fun ExerciseSet.slotPlan(stripApre: Boolean = false): ExerciseSet {
+    val normalizedPurpose = if (stripApre) SetPurpose.NONE else purpose
+    val normalizedReps = if (stripApre && purpose.isAmrap) (targetReps ?: amrapMinimumReps) else targetReps
+    return ExerciseSet(
+        id = id,
+        plannedSlotId = plannedSlotId,
+        isEmptySlot = isEmptySlot,
+        targetReps = normalizedReps,
+        targetRepsRange = targetRepsRange,
+        targetDuration = targetDuration,
+        targetRPE = targetRPE,
+        targetRIR = targetRIR,
+        purpose = normalizedPurpose,
+        amrapMinimumReps = if (stripApre) null else amrapMinimumReps,
+        calibrationScope = if (stripApre) null else calibrationScope,
+        isFailure = isFailure,
+        isTopSet = isTopSet,
+        restAfterSeconds = restAfterSeconds,
+    )
+}
 
 /** True si [key] es una clave de estado en vivo de ese ejercicio: `id`, `id_serie[_L|_R]` o `id|etiqueta[|serie]`. */
 internal fun isRuntimeKeyOfExercise(key: String, exerciseId: String): Boolean =

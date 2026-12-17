@@ -110,6 +110,17 @@ object LiveInputDockEngine {
         if (raw.equals("KEYPAD", ignoreCase = true)) LiveInputDockMode.KEYPAD else LiveInputDockMode.LENS
 
     /**
+     * Límite superior razonable por tipo de campo para evitar topes arbitrarios de 500
+     * en tiempo (s / mm:ss), distancia (m), repeticiones o cargas pesadas.
+     */
+    fun defaultMaxValue(kind: LiveInputFieldKind): Double = when (kind) {
+        LiveInputFieldKind.TIME_MM_SS -> 86_400.0
+        LiveInputFieldKind.WEIGHT -> 2_000.0
+        LiveInputFieldKind.REPS -> 999.0
+        LiveInputFieldKind.QUANTITY -> 100_000.0
+    }
+
+    /**
      * Limita y normaliza el incremento de carga (0.1 a 25.0 kg, max 2 decimales).
      */
     fun clampStepKg(stepKg: Double): Double {

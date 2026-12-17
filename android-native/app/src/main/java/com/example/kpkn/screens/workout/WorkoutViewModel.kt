@@ -693,7 +693,16 @@ class WorkoutViewModel(
                 this@WorkoutViewModel.refreshLoadSuggestions(onlyExerciseId = onlyExerciseId)
             override fun clearDraftsForExercise(exerciseId: String) {
                 updateUiState { state ->
-                    state.copy(setDrafts = state.setDrafts.filterKeys { key -> !key.startsWith("${exerciseId}_") })
+                    val activeTagId = state.activeTagsByExercise[exerciseId]?.firstOrNull()
+                    val activeTagSuffix = activeTagId?.let { "#tag#$it" }
+                    state.copy(
+                        setDrafts = state.setDrafts.filterKeys { key ->
+                            if (!key.startsWith("${exerciseId}_")) return@filterKeys true
+                            val isActiveUnscoped = "#tag#" !in key
+                            val isActiveScoped = activeTagSuffix != null && key.endsWith(activeTagSuffix)
+                            !(isActiveUnscoped || isActiveScoped)
+                        },
+                    )
                 }
             }
             override fun switchDraftTagContext(exerciseId: String, fromTagId: String?, toTagId: String?) {
@@ -736,7 +745,16 @@ class WorkoutViewModel(
                 tagId: String?,
                 loadMode: LoadModeV2,
                 unitMode: UnitModeV2,
-            ) = this@WorkoutViewModel.lastComparableSetForLoad(exercise, setIdx, side, tagId, loadMode, unitMode)
+                skipInSessionFallback: Boolean,
+            ) = this@WorkoutViewModel.lastComparableSetForLoad(
+                exercise = exercise,
+                setIdx = setIdx,
+                side = side,
+                tagId = tagId,
+                loadMode = loadMode,
+                unitMode = unitMode,
+                skipInSessionFallback = skipInSessionFallback,
+            )
 
             override fun loadIncrementKg(exercise: Exercise, setIdx: Int): Double? {
                 val currentSettings = repository.settings.value
@@ -779,8 +797,13 @@ class WorkoutViewModel(
         refreshLoadSuggestions = { state, exerciseId -> refreshLoadSuggestions(state, onlyExerciseId = exerciseId) },
         refreshCalibrations = { previous, next ->
             prepareRecordedPerformance(if (!needsCorrectedCalibrationRefresh(previous) && !needsCorrectedCalibrationRefresh(next)) next else withContext(Dispatchers.IO) {
-                refreshCorrectedCalibrations(previous, next, repository.history.value,
-                    inventory = repository.settings.value.resolvedEquipmentInventory()) { sourceId ->
+                refreshCorrectedCalibrations(
+                    previous,
+                    next,
+                    repository.history.value,
+                    inventory = repository.settings.value.resolvedEquipmentInventory(),
+                    settings = repository.settings.value,
+                ) { sourceId ->
                     repository.calibrationDecisions.accepted(System.currentTimeMillis(), sourceId)
                 }
             })
@@ -1250,6 +1273,12 @@ class WorkoutViewModel(
                 isUnilateralSidePending = sidePending,
                 completedSidesCount = completedSidesCount,
                 pendingUnilateralSide = pendingSide,
+                isWarmupPhase = currentStep?.type == WorkoutStepType.WARMUP,
+                isMobilityPhase = currentStep?.type in setOf(
+                    WorkoutStepType.MOBILITY,
+                    WorkoutStepType.MOBILITY_GROUP,
+                    WorkoutStepType.MOBILITY_TOTAL,
+                ),
             )
         }
         voiceController.cardioTimerActiveProvider = {
@@ -1337,11 +1366,9 @@ class WorkoutViewModel(
                     kotlinx.coroutines.delay(SESSION_LOAD_FAILURE_GRACE_MS)
                     updateUiState { if (it.session == null) it.copy(sessionLoadFailed = true) else it }
                 }
-                repository.programs.collectLatest { programs ->
-                    if (_uiState.value.session == null && programs.any { it.id == programId }) {
-                        loadSession()
-                        applyStoredPacingAlertModeIfNeeded()
-                    }
+                repository.programs.first { programs -> programs.any { it.id == programId } }
+                if (_uiState.value.session == null) {
+                    if (loadSession()) applyStoredPacingAlertModeIfNeeded()
                 }
             } else {
                 applyStoredPacingAlertModeIfNeeded()
@@ -1522,6 +1549,21 @@ class WorkoutViewModel(
             cardioHealthProvider.start(updated.exerciseId)
             launchCardioInfoTicker(updated.exerciseId)
             launchCardioTimerJob(updated.exerciseId)
+            val stateAfter = _uiState.value
+            val matchingExercise = visibleExercises(stateAfter).firstOrNull { it.id == updated.exerciseId }
+            if (matchingExercise?.cardioDetails?.requiresGps == true &&
+                CardioGpsTracker.hasLocationPermission(appContext) &&
+                CardioGpsTracker.state.value.status == CardioGpsStatus.INACTIVE
+            ) {
+                val startedAt = updated.executionStartedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                runCatching {
+                    CardioGpsForegroundService.start(
+                        appContext,
+                        cardioGpsSessionKey(updated.exerciseId, stateAfter.currentSetIdx),
+                        startedAt,
+                    )
+                }
+            }
         }
     }
 
@@ -1686,8 +1728,8 @@ class WorkoutViewModel(
     fun resetTagHistory(exerciseId: String, tagId: String) =
         tagsContextController.resetTagHistory(exerciseId, tagId)
 
-    fun upsertTagSetup(exerciseId: String, tagId: String, setup: TagSetupInput) =
-        tagsContextController.upsertTagSetup(exerciseId, tagId, setup)
+    fun upsertTagSetup(exerciseId: String, tagId: String, setup: TagSetupInput, makeActive: Boolean = true) =
+        tagsContextController.upsertTagSetup(exerciseId, tagId, setup, makeActive = makeActive)
 
     fun profileForTag(exerciseId: String, tagId: String): WorkoutContextProfile? =
         tagsContextController.profileForTag(exerciseId, tagId)
@@ -1753,6 +1795,8 @@ class WorkoutViewModel(
     }
 
     fun historyForTag(exercise: Exercise, tag: WorkoutTag, limit: Int = 8): List<ExerciseHistoryEntry> {
+        val safeLimit = limit.coerceAtLeast(0)
+        if (safeLimit == 0) return emptyList()
         val keys = identityKeysForExercise(exercise)
         val configId = sharedLoadConfigurationId(exercise)
         val allTags = tagsForExercise(exercise.id).ifEmpty { listOf(tag) }
@@ -1808,7 +1852,7 @@ class WorkoutViewModel(
                         s.reps > 0
                 }
                 .maxOfOrNull { s -> StrengthModel.estimate1RM(s) }
-                ?.takeIf { it > 0.0 }
+                ?.takeIf { it.isFinite() && it > 0.0 }
             ExerciseHistoryEntry(
                 date = log.date,
                 sets = taggedSets,
@@ -1816,7 +1860,7 @@ class WorkoutViewModel(
                 catalogConfigurationId = ex.catalogConfigurationId,
                 tag = tag.name,
             )
-        }.take(limit)
+        }.take(safeLimit)
         return today + historical
     }
 
@@ -2113,8 +2157,22 @@ class WorkoutViewModel(
         val exercise = visibleExercises(state).getOrNull(exerciseIdx) ?: return
         val restoredStepKey = WorkoutStepRules.workingStepKey(exerciseId, setIdx, side)
         val current = state
+        val nowMs = System.currentTimeMillis()
+        val updatedCalibrations = current.calibrationDecisions.map { decision ->
+            if (decision.sourceSetId == recorded.id &&
+                decision.status != com.example.kpkn.data.models.CalibrationStatus.SUPERSEDED
+            ) {
+                decision.copy(
+                    status = com.example.kpkn.data.models.CalibrationStatus.SUPERSEDED,
+                    resolvedAt = nowMs,
+                )
+            } else {
+                decision
+            }
+        }
         val candidate = current.copy(
                 completedSets = current.completedSets - key,
+                calibrationDecisions = updatedCalibrations,
                 setAdvancedFeedback = current.setAdvancedFeedback - key,
                 planDeviations = current.planDeviations.filterNot {
                     it.exerciseId == exerciseId && it.setIdx == setIdx
@@ -3335,6 +3393,9 @@ class WorkoutViewModel(
                 programId = programId,
                 session = session.normalizedIdentityFields(),
                 startTime = state.startTimeMs,
+                activeExerciseIndex = state.currentExerciseIdx,
+                activeSetIndex = state.currentSetIdx,
+                activeStepKey = state.activeStepKey,
                 weekId = state.weekId,
                 macroIndex = state.macroIndex,
                 mesoIndex = state.mesoIndex,
@@ -3342,6 +3403,18 @@ class WorkoutViewModel(
                 completedSets = state.completedSets,
                 skippedExerciseIds = state.skippedExerciseIds,
                 omittedSetKeys = state.omittedSetKeys,
+                archivedCompletedExercises = state.archivedCompletedExercises,
+                warmupCompletedExerciseIds = state.warmupCompletedExerciseIds,
+                mobilityCompletedExerciseIds = state.mobilityCompletedExerciseIds,
+                mobilityTotalCompletedStepKeys = state.mobilityTotalCompletedStepKeys,
+                setDrafts = state.setDrafts,
+                exerciseNotes = state.exerciseNotes,
+                postExerciseFeedbackByExerciseId = state.postExerciseFeedbackByExerciseId,
+                activeTags = state.activeTagsByExercise,
+                userCreatedTags = state.userCreatedTags,
+                contextProfilesV3 = state.contextProfilesV3,
+                activeContextProfileByExerciseId = state.activeContextProfileByExerciseId,
+                plannedSessionBaseline = state.plannedSessionBaseline,
             ),
             replaceExisting = replaceExisting,
             expectedReplacement = state.pendingOngoingConflict,
@@ -3350,7 +3423,7 @@ class WorkoutViewModel(
         finally { updateUiState { it.copy(isStartingWorkout = false) } }
         if (_uiState.value.wasCancelled) return@launch
         if (result == StartWorkoutResult.Started) {
-            if (replaceExisting) restAlertManager.cancelRestAlerts()
+            if (replaceExisting) restAlertManager.cancelRestAlerts(cancelFinished = true)
             updateUiState { it.copy(pendingOngoingConflict = null, pendingOngoingCorrupt = false, startPersistenceError = null) }
             if (!loadSession()) {
                 updateUiState { it.copy(startPersistenceError = "No se pudo reabrir el entreno. Reintenta.") }
@@ -3798,7 +3871,7 @@ class WorkoutViewModel(
         val currentId = visibleExercises(state).getOrNull(state.currentExerciseIdx)?.id
         val preferredId = currentId?.takeIf { it in targetIds }
             ?: targetIds.firstOrNull { id ->
-                val member = updatedSession.allExercises().firstOrNull { it.id == id } ?: return@firstOrNull false
+                val member = activeUpdated.allExercises().firstOrNull { it.id == id } ?: return@firstOrNull false
                 member.sets.indices.any { idx -> !member.isSetDone(state.completedSets, idx) }
             }
             ?: targetIds.firstOrNull()
@@ -3883,32 +3956,36 @@ class WorkoutViewModel(
         val updatedGroup = activeUpdated.allSupersetGroups().firstOrNull { it.id == groupId } ?: return
         val memberIds = updatedGroup.exerciseOrder
         val memberExercises = activeUpdated.allExercises().filter { it.id in memberIds }
-        applySessionMutation(updatedSession, preferredExerciseId = newExerciseId, persistToProgram = false)
-        updateUiState { current ->
-            val change = PendingStructuralChange.AddSuperset(
-                groupId = groupId,
-                afterExerciseId = memberIds.firstOrNull(),
-                newExerciseIds = memberIds,
-                newExerciseNames = memberExercises.map { it.name },
-                supersetConfig = CatalogSupersetConfig(
-                    rounds = updatedGroup.rounds ?: 1,
-                    restBetweenExercisesSeconds = updatedGroup.restBetweenExercises,
-                    restAfterSupersetSeconds = updatedGroup.restAfterSuperset,
-                ),
-                group = updatedGroup,
-                activeMode = state.activeMode,
-                exerciseTargets = memberExercises
-                    .filter { it.id != newExerciseId }
-                    .associate { it.id to LiveExerciseSlotIdentity.from(it, activeUpdated) },
-                afterExerciseTarget = memberIds.firstOrNull()?.let { exerciseTarget(base, state.activeMode, it) },
-                addedExercises = listOfNotNull(memberExercises.firstOrNull { it.id == newExerciseId }),
-            )
-            enqueuePendingStructuralChange(
-                current.copy(godModeUndoStack = current.godModeUndoStack + undoSnapshot),
-                change,
-                showPrompt = true,
-            )
-        }
+        structuralPersistence.applySessionMutation(
+            updatedSession,
+            preferredExerciseId = newExerciseId,
+            persistToProgram = false,
+            candidateTransform = { current ->
+                val change = PendingStructuralChange.AddSuperset(
+                    groupId = groupId,
+                    afterExerciseId = memberIds.firstOrNull(),
+                    newExerciseIds = memberIds,
+                    newExerciseNames = memberExercises.map { it.name },
+                    supersetConfig = CatalogSupersetConfig(
+                        rounds = updatedGroup.rounds ?: 1,
+                        restBetweenExercisesSeconds = updatedGroup.restBetweenExercises,
+                        restAfterSupersetSeconds = updatedGroup.restAfterSuperset,
+                    ),
+                    group = updatedGroup,
+                    activeMode = state.activeMode,
+                    exerciseTargets = memberExercises
+                        .filter { it.id != newExerciseId }
+                        .associate { it.id to LiveExerciseSlotIdentity.from(it, activeUpdated) },
+                    afterExerciseTarget = memberIds.firstOrNull()?.let { exerciseTarget(base, state.activeMode, it) },
+                    addedExercises = listOfNotNull(memberExercises.firstOrNull { it.id == newExerciseId }),
+                )
+                enqueuePendingStructuralChange(
+                    current.copy(godModeUndoStack = current.godModeUndoStack + undoSnapshot),
+                    change,
+                    showPrompt = true,
+                )
+            },
+        )
     }
 
     fun addExercisesAsLiveSuperset(
@@ -3988,26 +4065,32 @@ class WorkoutViewModel(
         }
 
         if (updatedSession == base) return
-        val createdGroup = updatedSession.allSupersetGroups().firstOrNull { it.id == groupId } ?: return
-        applySessionMutation(
+        val activeUpdated = sessionForActiveMode(updatedSession, state.activeMode)
+        val createdGroup = activeUpdated.allSupersetGroups().firstOrNull { it.id == groupId } ?: return
+        val undoSnapshot = captureGodModeUndoSnapshot("Crear superserie")
+        structuralPersistence.applySessionMutation(
             updatedSession,
             preferredExerciseId = newExerciseIds.firstOrNull(),
             persistToProgram = false,
+            candidateTransform = {
+                val change = PendingStructuralChange.AddSuperset(
+                    groupId = groupId,
+                    afterExerciseId = targetExerciseId,
+                    newExerciseIds = newExerciseIds,
+                    newExerciseNames = newExerciseNames,
+                    supersetConfig = effectiveConfig,
+                    group = createdGroup,
+                    activeMode = state.activeMode,
+                    afterExerciseTarget = targetExerciseId?.let { id -> exerciseTarget(base, state.activeMode, id) },
+                    addedExercises = createdExercises,
+                )
+                enqueuePendingStructuralChange(
+                    it.copy(godModeUndoStack = it.godModeUndoStack + undoSnapshot),
+                    change,
+                    showPrompt = true,
+                )
+            },
         )
-        updateUiState {
-            val change = PendingStructuralChange.AddSuperset(
-                groupId = groupId,
-                afterExerciseId = targetExerciseId,
-                newExerciseIds = newExerciseIds,
-                newExerciseNames = newExerciseNames,
-                supersetConfig = effectiveConfig,
-                group = createdGroup,
-                activeMode = state.activeMode,
-                afterExerciseTarget = targetExerciseId?.let { exerciseTarget(base, state.activeMode, it) },
-                addedExercises = createdExercises,
-            )
-            enqueuePendingStructuralChange(it, change, showPrompt = true)
-        }
     }
 
     private fun insertExerciseAfterSupersetMembers(
@@ -4028,27 +4111,27 @@ class WorkoutViewModel(
             SupersetRules.dissolve(modeSession, groupId)
         }
         if (updatedSession == base) return
-        applySessionMutation(
+        structuralPersistence.applySessionMutation(
             updatedSession,
             preferredExerciseId = preferredExerciseId,
             persistToProgram = false,
+            candidateTransform = {
+                val change = PendingStructuralChange.DissolveSuperset(
+                    groupId = groupId,
+                    exerciseNames = memberNames,
+                    targetExercises = sessionForActiveMode(base, state.activeMode).let { modeSession ->
+                        modeSession.allExercises()
+                            .filter { ex -> ex.supersetGroupRefOrLegacyId() == groupId }
+                            .map { ex -> LiveExerciseSlotIdentity.from(ex, modeSession) }
+                    },
+                )
+                enqueuePendingStructuralChange(
+                    it.copy(godModeUndoStack = it.godModeUndoStack + snapshot),
+                    change,
+                    showPrompt = true,
+                )
+            },
         )
-        updateUiState {
-            val change = PendingStructuralChange.DissolveSuperset(
-                groupId = groupId,
-                exerciseNames = memberNames,
-                targetExercises = sessionForActiveMode(base, state.activeMode).let { modeSession ->
-                    modeSession.allExercises()
-                        .filter { it.supersetGroupRefOrLegacyId() == groupId }
-                        .map { LiveExerciseSlotIdentity.from(it, modeSession) }
-                },
-            )
-            enqueuePendingStructuralChange(
-                it.copy(godModeUndoStack = it.godModeUndoStack + snapshot),
-                change,
-                showPrompt = true,
-            )
-        }
     }
 
     fun removeExerciseFromLiveSuperset(exerciseId: String) {
@@ -4092,14 +4175,17 @@ class WorkoutViewModel(
                 },
             )
         }
-        applySessionMutation(updatedSession, preferredExerciseId = exerciseId)
-        updateUiState {
-            enqueuePendingStructuralChange(
-                it.copy(godModeUndoStack = it.godModeUndoStack + snapshot),
-                queuedChange,
-                showPrompt = false,
-            )
-        }
+        structuralPersistence.applySessionMutation(
+            updatedSession,
+            preferredExerciseId = exerciseId,
+            candidateTransform = {
+                enqueuePendingStructuralChange(
+                    it.copy(godModeUndoStack = it.godModeUndoStack + snapshot),
+                    queuedChange,
+                    showPrompt = false,
+                )
+            },
+        )
     }
 
     fun joinExerciseToLiveSuperset(exerciseId: String, groupId: String) {
@@ -4153,14 +4239,18 @@ class WorkoutViewModel(
         }
         if (updatedSession == base) return
         val reorderChange = buildReorderPendingChange(base, updatedSession, state.activeMode, isGlobal = true)
-        applySessionMutation(updatedSession, preferredExerciseId = exerciseId, persistToProgram = false)
-        updateUiState {
-            enqueuePendingStructuralChange(
-                it.copy(godModeUndoStack = it.godModeUndoStack + snapshot),
-                reorderChange,
-                showPrompt = false,
-            )
-        }
+        structuralPersistence.applySessionMutation(
+            updatedSession,
+            preferredExerciseId = exerciseId,
+            persistToProgram = false,
+            candidateTransform = {
+                enqueuePendingStructuralChange(
+                    it.copy(godModeUndoStack = it.godModeUndoStack + snapshot),
+                    reorderChange,
+                    showPrompt = false,
+                )
+            },
+        )
     }
 
     fun updateLiveSupersetRest(groupId: String, restBetween: Int?, restAfter: Int?, rounds: Int?) {
@@ -4432,9 +4522,9 @@ class WorkoutViewModel(
                 previous.prFor1RM != next.prFor1RM)) {
             saveSharedLoadReferencesForLiveExercise(next)
         }
-        if (persistReferences && repository.getProgramById(programId) != null && next != null &&
+        if (persistToProgram && persistReferences && repository.getProgramById(programId) != null && next != null &&
             (previous.referenceTrainingMax != next.referenceTrainingMax || previous.reference1RM != next.reference1RM)) {
-            // This boundary is invoked after the sheet's Confirmar cambios, never from its cancellable draft.
+            // Only write directly to the program when caller explicitly requested immediate program persistence.
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 try {
                     val saved = repository.mutateProgramNow(programId) { program ->
@@ -4519,6 +4609,7 @@ class WorkoutViewModel(
                     exerciseBefore = exerciseBefore,
                     exerciseAfter = exerciseAfter,
                     setOrderIds = setOrderIds,
+                    setOrderSlotIds = if (setOrderIds.isNotEmpty()) pendingOnly.sets.map { it.plannedSlotId.orEmpty() } else emptyList(),
                 )
             }
         }
@@ -4592,7 +4683,7 @@ class WorkoutViewModel(
         val state = _uiState.value
         val updated = pendingTechniqueMutation(state, exerciseIds.toSet(), technique, selected) ?: return
         if (updated == state.session) return
-        pushGodModeUndo(when (technique) {
+        val undoSnapshot = captureGodModeUndoSnapshot(when (technique) {
             SeriesTechnique.DROPSET -> "Convertir a dropset"
             SeriesTechnique.REST_PAUSE -> "Convertir a rest-pause"
             SeriesTechnique.NORMAL -> "Quitar técnica de serie"
@@ -4655,18 +4746,17 @@ class WorkoutViewModel(
                 )
             }
         } else emptyList()
-        applySessionMutation(
+        structuralPersistence.applySessionMutation(
             updated,
             preferredExerciseId = current?.id,
             preferredSetId = currentSetId,
-        )
-        if (techChanges.isNotEmpty()) {
-            updateUiState { cur ->
-                techChanges.fold(cur) { acc, change ->
+            candidateTransform = { cur ->
+                val withUndo = cur.copy(godModeUndoStack = cur.godModeUndoStack + undoSnapshot)
+                techChanges.fold(withUndo) { acc, change ->
                     enqueuePendingStructuralChange(acc, change, showPrompt = false)
                 }
-            }
-        }
+            },
+        )
         val updatedState = state.copy(session = updated)
         val updatedVisible = visibleExercises(updatedState)
         val activeEx = current?.id?.let { id -> updatedVisible.firstOrNull { it.id == id } }
@@ -4723,22 +4813,31 @@ class WorkoutViewModel(
         }
         if (updatedSession == base) return
         // El «Deshacer» solo se guarda si de verdad cambia algo (LV4, 10.2): antes se guardaba al entrar, aunque no hubiera nada que quitar.
-        pushGodModeUndo("Eliminar serie")
-        applySessionMutation(updatedSession, preferredExerciseId = exerciseId, persistToProgram = false)
-        persistOngoingState()
-        updateUiState {
-            val change = PendingStructuralChange.RemoveSet(
-                exerciseId = exerciseId,
-                exerciseName = displayWorkoutExerciseName(exercise),
-                setIndex = setIndex,
-                targetSetId = exercise.sets.getOrNull(setIndex)?.id,
-                plannedSlotId = exercise.sets.getOrNull(setIndex)?.plannedSlotId,
-                exerciseSlot = visibleExercises(_uiState.value).indexOfFirst { ex -> ex.id == exerciseId }.takeIf { idx -> idx >= 0 },
-                exerciseCanonicalKey = exercise.resolvedCanonicalExerciseId(),
-                targetExercise = exerciseTarget(base, state.activeMode, exerciseId),
-            )
-            enqueuePendingStructuralChange(it, change, showPrompt = true)
-        }
+        val undoSnapshot = captureGodModeUndoSnapshot("Eliminar serie")
+        val targetExercise = exerciseTarget(base, state.activeMode, exerciseId)
+        val exerciseSlot = visibleExercises(state).indexOfFirst { ex -> ex.id == exerciseId }.takeIf { idx -> idx >= 0 }
+        structuralPersistence.applySessionMutation(
+            updatedSession,
+            preferredExerciseId = exerciseId,
+            persistToProgram = false,
+            candidateTransform = {
+                val change = PendingStructuralChange.RemoveSet(
+                    exerciseId = exerciseId,
+                    exerciseName = displayWorkoutExerciseName(exercise),
+                    setIndex = setIndex,
+                    targetSetId = exercise.sets.getOrNull(setIndex)?.id,
+                    plannedSlotId = exercise.sets.getOrNull(setIndex)?.plannedSlotId,
+                    exerciseSlot = exerciseSlot,
+                    exerciseCanonicalKey = exercise.resolvedCanonicalExerciseId(),
+                    targetExercise = targetExercise,
+                )
+                enqueuePendingStructuralChange(
+                    it.copy(godModeUndoStack = it.godModeUndoStack + undoSnapshot),
+                    change,
+                    showPrompt = true,
+                )
+            },
+        )
     }
 
     fun removeExerciseFromSession(exerciseId: String) {
@@ -4758,19 +4857,27 @@ class WorkoutViewModel(
         if (updatedSession == base) return
         // El «Deshacer» solo se guarda si de verdad se elimina algo (LV4, 10.2): con un solo ejercicio a la vista no se puede eliminar y
         // antes se guardaba igual una entrada que no deshacía nada.
-        pushGodModeUndo("Eliminar ejercicio")
-        applySessionMutation(updatedSession, preferredExerciseId = preferredId, persistToProgram = false)
-        persistOngoingState()
-        updateUiState {
-            val change = PendingStructuralChange.RemoveExercise(
-                exerciseId = exerciseId,
-                exerciseName = displayWorkoutExerciseName(exercise),
-                exerciseSlot = idx.takeIf { it >= 0 },
-                exerciseCanonicalKey = exercise.resolvedCanonicalExerciseId(),
-                targetExercise = exerciseTarget(base, state.activeMode, exerciseId),
-            )
-            enqueuePendingStructuralChange(it, change, showPrompt = true)
-        }
+        val undoSnapshot = captureGodModeUndoSnapshot("Eliminar ejercicio")
+        val targetExercise = exerciseTarget(base, state.activeMode, exerciseId)
+        structuralPersistence.applySessionMutation(
+            updatedSession,
+            preferredExerciseId = preferredId,
+            persistToProgram = false,
+            candidateTransform = {
+                val change = PendingStructuralChange.RemoveExercise(
+                    exerciseId = exerciseId,
+                    exerciseName = displayWorkoutExerciseName(exercise),
+                    exerciseSlot = idx.takeIf { slot -> slot >= 0 },
+                    exerciseCanonicalKey = exercise.resolvedCanonicalExerciseId(),
+                    targetExercise = targetExercise,
+                )
+                enqueuePendingStructuralChange(
+                    it.copy(godModeUndoStack = it.godModeUndoStack + undoSnapshot),
+                    change,
+                    showPrompt = true,
+                )
+            },
+        )
     }
 
     fun removeExercisesFromSession(exerciseIds: List<String>) {
@@ -4787,17 +4894,25 @@ class WorkoutViewModel(
             WorkoutStructuralEditor.removeExercisesByIds(modeSession, ids)
         }
         if (updatedSession == base) return
-        pushGodModeUndo("Eliminar ejercicios")
-        applySessionMutation(updatedSession, preferredExerciseId = neighborId, persistToProgram = false)
-        persistOngoingState()
-        updateUiState {
-            val change = PendingStructuralChange.RemoveExercises(
-                exerciseIds = ids,
-                exerciseNames = names,
-                targetExercises = ids.mapNotNull { id -> exerciseTarget(base, state.activeMode, id) },
-            )
-            enqueuePendingStructuralChange(it, change, showPrompt = true)
-        }
+        val undoSnapshot = captureGodModeUndoSnapshot("Eliminar ejercicios")
+        val targetExercises = ids.mapNotNull { id -> exerciseTarget(base, state.activeMode, id) }
+        structuralPersistence.applySessionMutation(
+            updatedSession,
+            preferredExerciseId = neighborId,
+            persistToProgram = false,
+            candidateTransform = {
+                val change = PendingStructuralChange.RemoveExercises(
+                    exerciseIds = ids,
+                    exerciseNames = names,
+                    targetExercises = targetExercises,
+                )
+                enqueuePendingStructuralChange(
+                    it.copy(godModeUndoStack = it.godModeUndoStack + undoSnapshot),
+                    change,
+                    showPrompt = true,
+                )
+            },
+        )
     }
 
     fun setExerciseNickname(nicknameKey: String, nickname: String?) {
@@ -4837,6 +4952,7 @@ class WorkoutViewModel(
 
     fun showSeriesTypeSheet(exerciseId: String, fromIdx: Int = 0, toIdx: Int? = null) {
         val ex = visibleExercises(_uiState.value).firstOrNull { it.id == exerciseId } ?: return
+        if (ex.sets.isEmpty()) return
         val start = fromIdx.coerceIn(0, (ex.sets.size - 1).coerceAtLeast(0))
         val end = (toIdx ?: ex.sets.lastIndex).coerceIn(start, ex.sets.lastIndex)
         updateUiState { it.copy(seriesTypeTarget = SeriesTypeTarget(exerciseId, start, end)) }
@@ -4985,9 +5101,17 @@ class WorkoutViewModel(
             exercise, state.completedSets, fromIndex, technique,
         )
         if (updated == exercise) return
-        pushGodModeUndo("Técnica del registro rápido")
-        updateExerciseDefinition(exerciseId) { updated }
-        refreshLoadSuggestions(_uiState.value)
+        val undoSnapshot = captureGodModeUndoSnapshot("Técnica del registro rápido")
+        val baseSession = state.session ?: return
+        val updatedSession = withModeSession(baseSession, state.activeMode) { ms ->
+            ms.replaceExerciseById(exerciseId) { updated }
+        }
+        structuralPersistence.applySessionMutation(
+            updatedSession,
+            preferredExerciseId = exerciseId,
+            preferredSetId = updated.sets.getOrNull(fromIndex)?.id,
+            candidateTransform = { it.copy(godModeUndoStack = it.godModeUndoStack + undoSnapshot) },
+        )
     }
 
     fun updateExerciseSetPlan(exerciseId: String, setId: String, transform: (ExerciseSet) -> ExerciseSet) {
@@ -5007,6 +5131,7 @@ class WorkoutViewModel(
      * estructura.
      */
     fun addSetToCurrentExercise(exerciseId: String? = null) {
+        if (!canMutateLivePlan()) return
         val visible = visibleExercises(_uiState.value)
         val target = exerciseId?.let { id -> visible.firstOrNull { it.id == id } }
             ?: visible.getOrNull(_uiState.value.currentExerciseIdx)
@@ -5022,7 +5147,7 @@ class WorkoutViewModel(
         val undo = captureGodModeUndoSnapshot("Añadir serie")
         val updatedSession = withModeSession(session, state.activeMode) { mode ->
             mode.replaceExerciseById(currentExerciseId) { exercise ->
-                val effectiveMode = effectiveLoadModeForExercise(exercise, exercise.sets.lastIndex)
+                val effectiveMode = effectiveLoadModeForExercise(exercise, exercise.sets.lastIndex.takeIf { it >= 0 })
                 exercise.copy(sets = exercise.sets + plannedSetAfterLast(
                     exercise,
                     loadMode = effectiveMode,
@@ -5052,11 +5177,12 @@ class WorkoutViewModel(
     }
 
     fun addExerciseAfter(exerciseId: String, info: ExerciseMuscleInfo) {
+        if (!canMutateLivePlan()) return
         val state = _uiState.value
         val base = state.session ?: return
         val newId = UUID.randomUUID().toString()
         val newExerciseName = info.name
-        val activeBase = withModeSession(base, state.activeMode) { active -> active }
+        val activeBase = sessionForActiveMode(base, state.activeMode)
         val afterExerciseSlot = activeBase.allExercises()
             .indexOfFirst { it.id == exerciseId }.takeIf { it >= 0 }
         val afterExerciseCanonicalKey = activeBase.allExercises().firstOrNull { it.id == exerciseId }?.resolvedCanonicalExerciseId()
@@ -5070,6 +5196,13 @@ class WorkoutViewModel(
                 occurrenceId = null,
                 recipeDayId = null,
                 recipeSlotId = null,
+                supersetId = null,
+                supersetGroupRef = null,
+                supersetRestBetween = null,
+                supersetRestAfter = null,
+                mobilitySeries = emptyList(),
+                mobilityConfig = null,
+                slotRole = null,
                 sets = listOf(ExerciseSet(id = UUID.randomUUID().toString())),
             )
             newExerciseTemplate = newExercise
@@ -5077,6 +5210,7 @@ class WorkoutViewModel(
         }
         if (updatedSession == base) return
         val undo = captureGodModeUndoSnapshot("Agregar ejercicio")
+        val afterExerciseTarget = exerciseTarget(base, state.activeMode, exerciseId)
         structuralPersistence.applySessionMutation(updatedSession, preferredExerciseId = newId) { candidate ->
             val change = PendingStructuralChange.AddExercise(
                 afterExerciseId = exerciseId,
@@ -5084,7 +5218,7 @@ class WorkoutViewModel(
                 newExerciseName = newExerciseName,
                 afterExerciseSlot = afterExerciseSlot,
                 afterExerciseCanonicalKey = afterExerciseCanonicalKey,
-                afterExerciseTarget = exerciseTarget(base, state.activeMode, exerciseId),
+                afterExerciseTarget = afterExerciseTarget,
                 newExerciseTemplate = newExerciseTemplate,
             )
             enqueuePendingStructuralChange(
@@ -5129,6 +5263,13 @@ class WorkoutViewModel(
                     occurrenceId = null,
                     recipeDayId = null,
                     recipeSlotId = null,
+                    supersetId = null,
+                    supersetGroupRef = null,
+                    supersetRestBetween = null,
+                    supersetRestAfter = null,
+                    mobilitySeries = emptyList(),
+                    mobilityConfig = null,
+                    slotRole = null,
                     sets = listOf(ExerciseSet(id = UUID.randomUUID().toString())),
                 )
                 inserted = newExercise
@@ -5138,22 +5279,30 @@ class WorkoutViewModel(
             lastInsertedId = newId
         }
         if (updated == base) return
-        pushGodModeUndo("Agregar ejercicios")
-        applySessionMutation(updated, preferredExerciseId = firstNewId, persistToProgram = false)
-        updateUiState {
-            val change = PendingStructuralChange.AddExercises(
-                afterExerciseId = exerciseId,
-                newExerciseIds = allNewIds,
-                newExerciseNames = allNewNames,
-                newExerciseTemplates = allNewTemplates,
-                afterExerciseTarget = exerciseTarget(base, state.activeMode, exerciseId),
-            )
-            enqueuePendingStructuralChange(
-                it.copy(pendingEditSheetExerciseId = firstNewId),
-                change,
-                showPrompt = true,
-            )
-        }
+        val undoSnapshot = captureGodModeUndoSnapshot("Agregar ejercicios")
+        val afterExerciseTarget = exerciseTarget(base, state.activeMode, exerciseId)
+        structuralPersistence.applySessionMutation(
+            updated,
+            preferredExerciseId = firstNewId,
+            persistToProgram = false,
+            candidateTransform = {
+                val change = PendingStructuralChange.AddExercises(
+                    afterExerciseId = exerciseId,
+                    newExerciseIds = allNewIds,
+                    newExerciseNames = allNewNames,
+                    newExerciseTemplates = allNewTemplates,
+                    afterExerciseTarget = afterExerciseTarget,
+                )
+                enqueuePendingStructuralChange(
+                    it.copy(
+                        godModeUndoStack = it.godModeUndoStack + undoSnapshot,
+                        pendingEditSheetExerciseId = firstNewId,
+                    ),
+                    change,
+                    showPrompt = true,
+                )
+            },
+        )
     }
 
     fun addExerciseAtEnd(info: ExerciseMuscleInfo) = addExercisesAtEnd(listOf(info))
@@ -5167,12 +5316,22 @@ class WorkoutViewModel(
         val templates = infos.map { info ->
             val id = UUID.randomUUID().toString()
             structuralPersistence.buildReplacementExercise(Exercise(id, info.name, exerciseDbId = info.id), info)
-                .copy(id = id, sets = listOf(ExerciseSet(UUID.randomUUID().toString())))
+                .copy(
+                    id = id,
+                    supersetId = null,
+                    supersetGroupRef = null,
+                    supersetRestBetween = null,
+                    supersetRestAfter = null,
+                    mobilitySeries = emptyList(),
+                    mobilityConfig = null,
+                    slotRole = null,
+                    sets = listOf(ExerciseSet(UUID.randomUUID().toString())),
+                )
         }
         val updated = withModeSession(base, state.activeMode) { mode ->
             templates.fold(mode) { session, exercise -> structuralPersistence.insertExerciseAtEnd(session, exercise) }
         }
-        pushGodModeUndo(if (infos.size == 1) "Agregar ejercicio" else "Agregar ejercicios")
+        val undoSnapshot = captureGodModeUndoSnapshot(if (infos.size == 1) "Agregar ejercicio" else "Agregar ejercicios")
         structuralPersistence.applySessionMutation(updated, preferredExerciseId = templates.first().id, candidateTransform = {
             val change = PendingStructuralChange.AddExercises(
                 null,
@@ -5181,7 +5340,10 @@ class WorkoutViewModel(
                 templates,
             )
             enqueuePendingStructuralChange(
-                it.copy(pendingEditSheetExerciseId = templates.first().id),
+                it.copy(
+                    godModeUndoStack = it.godModeUndoStack + undoSnapshot,
+                    pendingEditSheetExerciseId = templates.first().id,
+                ),
                 change,
                 showPrompt = true,
             )
@@ -5245,7 +5407,15 @@ class WorkoutViewModel(
     }
 
     fun clearPendingStructuralPersistence() {
-        updateUiState { it.copy(pendingStructuralPersistence = null) }
+        updateUiState { current ->
+            val dismissedId = current.pendingStructuralPersistence?.operationId
+            current.copy(
+                pendingStructuralPersistence = null,
+                pendingStructuralChanges = if (dismissedId != null) {
+                    current.pendingStructuralChanges.filterNot { it.operationId == dismissedId }
+                } else current.pendingStructuralChanges,
+            )
+        }
     }
 
     fun commitStructuralPersistence(scope: ReplacementPersistenceScopeV2) {
@@ -5954,6 +6124,7 @@ class WorkoutViewModel(
             setDrafts = state.setDrafts,
             manualLoadOverrides = state.manualLoadOverrides,
             activeMode = state.activeMode,
+            pendingStructuralChangesCount = state.pendingStructuralChanges.size,
         )
     }
 
@@ -5991,9 +6162,54 @@ class WorkoutViewModel(
         pendingPlan.rejection?.let { showWorkoutToast(it); return }
         val restoredSession = pendingPlan.session
         val preserved = preserveWorkoutRecords(state, restoredSession)
-        commitLiveMutation(state, state.copy(session = restoredSession, completedSets = preserved.completed,
-            archivedCompletedExercises = preserved.archived, skippedExerciseIds = reverted.skippedExerciseIds,
-            omittedSetKeys = reverted.omittedSetKeys, pendingStructuralPersistence = null)) {
+        val restoredMode = sessionForActiveMode(restoredSession, state.activeMode)
+        val nextVisible = restoredMode.liveRoadmapExercises().filterNot { it.id in reverted.skippedExerciseIds }
+        val clampedExIdx = state.currentExerciseIdx.coerceIn(0, nextVisible.lastIndex.coerceAtLeast(0))
+        val targetEx = nextVisible.getOrNull(clampedExIdx)
+        val clampedSetIdx = state.currentSetIdx.coerceIn(0, (targetEx?.sets?.lastIndex ?: 0).coerceAtLeast(0))
+        val nextSteps = WorkoutStepRules.buildSteps(
+            session = restoredMode,
+            visibleExercises = nextVisible,
+            omittedSetKeys = reverted.omittedSetKeys,
+        )
+        val resolvedStepKey = state.activeStepKey?.takeIf { key -> nextSteps.any { it.stepKey == key } }
+            ?: targetEx?.let { ex ->
+                nextSteps.firstOrNull { it.exerciseId == ex.id && it.setIndex == clampedSetIdx }?.stepKey
+                    ?: nextSteps.firstOrNull { it.exerciseId == ex.id }?.stepKey
+            }
+            ?: nextSteps.firstOrNull()?.stepKey
+        val candidate = state.copy(
+            session = restoredSession,
+            completedSets = preserved.completed,
+            archivedCompletedExercises = preserved.archived,
+            currentExerciseIdx = clampedExIdx,
+            currentSetIdx = clampedSetIdx,
+            activeStepKey = resolvedStepKey,
+            editingState = null,
+            setDrafts = remapIndexKeyedMap(current, restoredMode, state.setDrafts),
+            manualLoadOverrides = remapIndexKeyedMap(current, restoredMode, state.manualLoadOverrides),
+            persistedLoadModeBySet = remapIndexKeyedMap(current, restoredMode, state.persistedLoadModeBySet),
+            setAdvancedFeedback = remapIndexKeyedMap(current, restoredMode, state.setAdvancedFeedback),
+            activeSubTagsBySetKey = remapIndexKeyedMap(current, restoredMode, state.activeSubTagsBySetKey),
+            skippedExerciseIds = reverted.skippedExerciseIds,
+            omittedSetKeys = reverted.omittedSetKeys,
+            pendingStructuralPersistence = null,
+            pendingStructuralChanges = state.pendingStructuralChanges.filterNot { change ->
+                when (change) {
+                    is PendingStructuralChange.AddExercise -> aspect.exerciseId == change.newExerciseId
+                    is PendingStructuralChange.RemoveExercise -> aspect.exerciseId == change.exerciseId
+                    is PendingStructuralChange.AddSet -> aspect.exerciseId == change.exerciseId
+                    is PendingStructuralChange.RemoveSet -> aspect.exerciseId == change.exerciseId
+                    is PendingStructuralChange.UpdateExercisePrescription -> aspect.exerciseId == change.exerciseId
+                    is PendingStructuralChange.SetExerciseRom -> aspect.exerciseId == change.exerciseId
+                    is PendingStructuralChange.ReorderExercises -> aspect.kind == SessionPlanAspectKind.REORDERED
+                    is PendingStructuralChange.AddSuperset -> aspect.kind == SessionPlanAspectKind.SUPERSET_CREATED
+                    is PendingStructuralChange.DissolveSuperset -> aspect.kind == SessionPlanAspectKind.SUPERSET_DISSOLVED
+                    else -> false
+                }
+            },
+        )
+        commitLiveMutation(state, candidate) {
             refreshLoadSuggestions(_uiState.value)
         }
     }
@@ -6999,7 +7215,14 @@ class WorkoutViewModel(
             state.cardioTimerState?.status == CardioExecutionStatus.AWAITING_CONFIRMATION) return
         val exercise = currentExercise
         val details = exercise.cardioDetails
-        val previousTimer = state.cardioTimerState?.takeIf { isTimerForCardioSet(it, exerciseId, setIndex, setId) }
+        val currentTimer = liveCardioTimer() ?: state.cardioTimerState
+        val previousTimer = currentTimer?.takeIf { isTimerForCardioSet(it, exerciseId, setIndex, setId) }
+        if (previousTimer?.status == CardioExecutionStatus.RUNNING) {
+            cardioHealthProvider.start(exerciseId)
+            launchCardioInfoTicker(exerciseId)
+            launchCardioTimerJob(exerciseId)
+            return
+        }
         val isFreshStart = previousTimer == null || previousTimer.status == CardioExecutionStatus.READY
         val isLibre = details != null && !details.hasIntervals() && details.targetDurationSeconds == null
         val safeTotal = if (isLibre) {
@@ -7009,7 +7232,7 @@ class WorkoutViewModel(
                 .coerceAtLeast(1)
         }
         val now = System.currentTimeMillis()
-        val base = cardioTimerForStart(exerciseId, setId, state.cardioTimerState, safeTotal, isLibre, now)
+        val base = cardioTimerForStart(exerciseId, setId, currentTimer, safeTotal, isLibre, now)
         val running = CardioTimerEngine.start(base, now)
         updateUiState {
             it.copy(
@@ -7368,7 +7591,7 @@ class WorkoutViewModel(
         val setId = exercise.sets.getOrNull(setIndex)?.id
         if (!isCurrentCardioPageAction(exercise.id, setIndex)) return false
         val details = exercise.cardioDetails ?: return false
-        val timer = state.cardioTimerState?.takeIf { isTimerForCardioSet(it, exercise.id, setIndex, setId) }
+        val timer = (liveCardioTimer() ?: state.cardioTimerState)?.takeIf { isTimerForCardioSet(it, exercise.id, setIndex, setId) }
         val gpsKey = cardioGpsSessionKey(exercise.id, setIndex)
         val gps = CardioGpsTracker.state.value.takeIf { it.sessionKey == gpsKey }
         val duration = timer?.elapsedSeconds?.takeIf { it > 0 }
@@ -8085,7 +8308,8 @@ class WorkoutViewModel(
         cardioHealthProvider.stop()
         stopCardioGpsIfRunning()
         pacingController.cancelSessionTimer()
-        restTimer.abortHard()
+        restTimer.abortHard(cancelFinished = true)
+        mediaCapture.stopIfRecording()
         updateUiState { current ->
             current.copy(
                 restTimerTotal = 0,
@@ -8229,18 +8453,41 @@ class WorkoutViewModel(
 
     private fun syncActiveProfileTag(exerciseId: String, tag: String?) {
         val currentState = _uiState.value
-        val profileId = currentState.activeContextProfileByExerciseId[exerciseId]
         val exercise = visibleExercises(currentState).firstOrNull { it.id == exerciseId } ?: return
+        val exerciseKey = canonicalExerciseKey(exercise)
+        val existingId = currentState.activeContextProfileByExerciseId[exerciseId]
+        val existingProfile = existingId?.let(currentState.contextProfilesV3::get)
+        if (tag == null) {
+            val untaggedProfile = currentState.contextProfilesV3.values
+                .filter { it.exerciseKey == exerciseKey && it.tagId == null }
+                .maxByOrNull { it.usageCount }
+            updateUiState {
+                it.copy(
+                    activeContextProfileByExerciseId = if (untaggedProfile != null) {
+                        it.activeContextProfileByExerciseId + (exerciseId to untaggedProfile.id)
+                    } else {
+                        it.activeContextProfileByExerciseId - exerciseId
+                    },
+                )
+            }
+            return
+        }
         val now = java.time.Instant.now().toString()
-        val updatedProfile = if (profileId != null && currentState.contextProfilesV3[profileId] != null) {
-            currentState.contextProfilesV3.getValue(profileId).copy(
+        val reusableForSameTag = existingProfile?.takeIf {
+            it.tagId == tag || (it.tagId == null && !it.id.contains("|"))
+        }
+        val matchingForTag = reusableForSameTag ?: currentState.contextProfilesV3.values
+            .filter { it.exerciseKey == exerciseKey && it.tagId == tag }
+            .maxByOrNull { it.usageCount }
+        val updatedProfile = if (matchingForTag != null) {
+            matchingForTag.copy(
                 tagId = tag,
                 lastUsedAtIso = now,
-                usageCount = currentState.contextProfilesV3.getValue(profileId).usageCount + 1,
+                usageCount = matchingForTag.usageCount + 1,
             )
         } else {
             defaultContextProfileForExercise(exercise).copy(
-                id = "${canonicalExerciseKey(exercise)}|${UUID.randomUUID()}",
+                id = "$exerciseKey|${UUID.randomUUID()}",
                 tagId = tag,
                 createdAtIso = now,
                 lastUsedAtIso = now,
@@ -8313,7 +8560,7 @@ class WorkoutViewModel(
         if (bestProfile != null) {
             setActiveContextProfile(exerciseId, bestProfile.id)
         } else {
-            syncActiveProfileTag(exerciseId, selectedTagName)
+            syncActiveProfileTag(exerciseId, selectedTagId ?: selectedTagName)
         }
         val nextTagId = activeLoadTagId(_uiState.value, exerciseId)
         if (previousTagId != nextTagId) switchSetDraftTagContext(exerciseId, previousTagId, nextTagId)
@@ -8491,6 +8738,9 @@ class WorkoutViewModel(
         onFailure: (Exception) -> Unit = {},
     ) {
         flushExerciseNotes()
+        mobilityTotalTimerJob?.cancel()
+        mobilityTotalTimerJob = null
+        abortRestTimerHard()
         cardioStartCountdownJob?.cancel()
         cardioStartCountdownJob = null
         _cardioStartCountdown.value = null
@@ -8541,13 +8791,21 @@ class WorkoutViewModel(
             additionalDiscomfortNote = additionalNote,
             stillPresentDiscomfortIds = state.voiceFinalDiscomforts,
         )
+        val voiceEnabled = voiceController.isEnabled()
         finishWorkout(
             notes = state.voiceFinalNotes.orEmpty().trim(),
             fatigueLevel = 0,
             closingFeedback = closingFeedback,
+            deferCompletionForStory = voiceEnabled,
             onComplete = {
                 // TTS post-write: suena recién cuando finalizeWorkout ya persistió el log.
                 voiceController.speakSessionSaved()
+                if (voiceEnabled) {
+                    viewModelScope.launch {
+                        kotlinx.coroutines.delay(1_800L)
+                        completePostSaveFinish()
+                    }
+                }
             },
             onFailure = {
                 voiceController.speakFeedbackUpdated(
@@ -8864,6 +9122,7 @@ class WorkoutViewModel(
         tagId: String?,
         loadMode: LoadModeV2,
         unitMode: UnitModeV2,
+        skipInSessionFallback: Boolean = false,
     ): CompletedSet? {
         val exerciseKey = canonicalExerciseKey(exercise)
         val tags = _uiState.value.userCreatedTags[exerciseKey].orEmpty()
@@ -8871,7 +9130,7 @@ class WorkoutViewModel(
         val effectiveTagId = tagId ?: tags.firstOrNull { it.ownsUntaggedHistory || it.isDefault }?.id
         val tag = effectiveTagId?.let { id -> tags.firstOrNull { it.id == id } }
         val tagBrand = tag?.let { profileForTag(exercise.id, it.id)?.machineBrand }
-        if (setIdx > 0) {
+        if (!skipInSessionFallback && setIdx > 0) {
             val inSessionPrevious = ((setIdx - 1) downTo 0)
                 .asSequence()
                 .mapNotNull { prevIdx -> _uiState.value.completedSets[workoutSetKey(exercise.id, prevIdx, side)] }
@@ -9405,6 +9664,11 @@ class WorkoutViewModel(
     private fun inputLoadForSuggestion(set: CompletedSet, loadMode: LoadModeV2): Double =
         LoadSuggestionEngine.inputLoad(set, loadMode)
 
+    fun canInheritAuthoredLoadForActiveTag(
+        exercise: Exercise,
+        activeTag: String? = _uiState.value.exerciseTags[exercise.id],
+    ): Boolean = loadSuggestionController.canInheritAuthoredLoadForActiveTag(_uiState.value, exercise, activeTag)
+
     fun getWeightSuggestionWithAutoRegulation(
         exercise: Exercise,
         setIdx: Int,
@@ -9610,6 +9874,7 @@ class WorkoutViewModel(
         mobilityTotalTimerJob?.cancel()
         cardioInfoTickerJob?.cancel()
         cardioHealthProvider.stop()
+        mediaCapture.stopIfRecording()
         persistence.enqueueFinalSnapshot()
         super.onCleared()
         ActiveWorkoutHolder.clear(this@WorkoutViewModel)
@@ -9623,7 +9888,6 @@ class WorkoutViewModel(
         runCatching { cardioCuePlayer.shutdown() }
         // The durable session may outlive this screen; explicit finish/discard aborts its alerts.
         restTimer.detachScreen()
-        mediaCapture.stopIfRecording()
     }
 
     companion object {

@@ -49,7 +49,7 @@ object WorkoutPerformanceHomologationEngine {
         val priorGlobal = previousGlobal ?: GlobalPerformanceStateV3(globalKey = globalKey)
 
         val metric = computeMetric(entry, actualIntensityMode)
-        val difficultySignal = computeDifficultySignal(entry)
+        val difficultySignal = computeDifficultySignal(entry, actualIntensityMode)
 
         val contextStats = updateStats(
             metric = metric,
@@ -384,7 +384,10 @@ object WorkoutPerformanceHomologationEngine {
         return ((lower.toDouble() / recent.size.toDouble()) * 100.0).coerceIn(0.0, 100.0)
     }
 
-    private fun computeDifficultySignal(entry: SetEntryV2): DifficultySignalV2 {
+    private fun computeDifficultySignal(
+        entry: SetEntryV2,
+        actualIntensityMode: IntensityMode? = null,
+    ): DifficultySignalV2 {
         if (entry.reachedFailure) {
             if (isPrematureFailure(entry)) {
                 return DifficultySignalV2.HARDER
@@ -392,10 +395,14 @@ object WorkoutPerformanceHomologationEngine {
             return DifficultySignalV2.MATCHED
         }
         val expected = entry.plannedIntensity ?: return DifficultySignalV2.MATCHED
-        val actual = entry.actualIntensity ?: return DifficultySignalV2.MATCHED
+        val rawActual = entry.actualIntensity ?: return DifficultySignalV2.MATCHED
+        val actualRpe = when (actualIntensityMode) {
+            IntensityMode.RIR, IntensityMode.AMRAP -> (10.0 - rawActual).coerceIn(0.0, 10.0)
+            else -> rawActual
+        }
         return when {
-            actual <= expected - 0.5 -> DifficultySignalV2.EASIER
-            actual >= expected + 0.5 -> DifficultySignalV2.HARDER
+            actualRpe <= expected - 0.5 -> DifficultySignalV2.EASIER
+            actualRpe >= expected + 0.5 -> DifficultySignalV2.HARDER
             else -> DifficultySignalV2.MATCHED
         }
     }

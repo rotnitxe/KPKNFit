@@ -1,6 +1,7 @@
 package com.example.kpkn.data.profile
 
 import android.graphics.Bitmap
+import android.media.ExifInterface
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
@@ -13,6 +14,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -51,5 +53,37 @@ class ProfilePhotoStoreTest {
         val invalid = runCatching { ProfilePhotoStore.saveBase64(context, "not-an-image") }
         assertTrue(invalid.isFailure)
         assertNull(ProfilePhotoStore.loadBitmap(context, "content://gallery/avatar.jpg"))
+    }
+
+    @Test
+    fun `exif rotated jpeg is saved upright and increments version`() {
+        val temp = File.createTempFile("avatar-exif-", ".jpg", context.cacheDir)
+        try {
+            val source = Bitmap.createBitmap(400, 200, Bitmap.Config.ARGB_8888)
+            temp.outputStream().use { out ->
+                source.compress(Bitmap.CompressFormat.JPEG, 95, out)
+            }
+            source.recycle()
+
+            ExifInterface(temp.absolutePath).apply {
+                setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+                saveAttributes()
+            }
+
+            val versionBefore = ProfilePhotoStore.version.value
+            val token = ProfilePhotoStore.saveBase64(
+                context,
+                Base64.encodeToString(temp.readBytes(), Base64.NO_WRAP),
+            )
+            val restored = ProfilePhotoStore.loadBitmap(context, token)
+
+            assertTrue(ProfilePhotoStore.version.value > versionBefore)
+            assertNotNull(restored)
+            assertEquals(200, restored!!.width)
+            assertEquals(400, restored.height)
+            restored.recycle()
+        } finally {
+            temp.delete()
+        }
     }
 }

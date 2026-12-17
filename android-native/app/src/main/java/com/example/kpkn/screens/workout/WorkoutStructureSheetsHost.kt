@@ -234,6 +234,23 @@ internal class WorkoutStructureSheetsState {
             editSheetInitialSetIndex = null
             closed = true
         }
+        val replaceId = replaceTargetExerciseId
+        if ((replaceId != null || showReplaceExercisePicker) && replaceId !in sessionIds) {
+            replaceTargetExerciseId = null
+            showReplaceExercisePicker = false
+            closed = true
+        }
+        val replaceCardioId = replaceCardioTargetExerciseId
+        if ((replaceCardioId != null || showReplaceCardioPicker) && replaceCardioId !in sessionIds) {
+            replaceCardioTargetExerciseId = null
+            showReplaceCardioPicker = false
+            closed = true
+        }
+        val supersetAnchorId = createSupersetFromCatalogAnchorId
+        if (supersetAnchorId != null && supersetAnchorId !in sessionIds) {
+            createSupersetFromCatalogAnchorId = null
+            closed = true
+        }
         if (rmExerciseId != null && rmExerciseId !in visibleIds) {
             rmExerciseId = null
             closed = true
@@ -318,6 +335,11 @@ internal fun WorkoutStructureSheetsHost(
         state.tagSheetExerciseId,
         state.setupSheetExerciseId,
         state.editSheetExerciseId,
+        state.replaceTargetExerciseId,
+        state.showReplaceExercisePicker,
+        state.replaceCardioTargetExerciseId,
+        state.showReplaceCardioPicker,
+        state.createSupersetFromCatalogAnchorId,
     ) {
         state.closeDrawersWithoutExercise(
             visibleIds = visibleExercises.map { it.id }.toSet(),
@@ -386,8 +408,8 @@ internal fun WorkoutStructureSheetsHost(
             }
             state.createSupersetFromCatalogAnchorId != null -> {
                 val req = CatalogLaunchRequest(
-                    origin = CatalogLaunchOrigin.LIVE_SESSION,
-                    selectionMode = CatalogSelectionMode.MULTIPLE,
+                    origin = CatalogLaunchOrigin.SUPERSET,
+                    selectionMode = CatalogSelectionMode.SUPERSET,
                     targetExerciseId = state.createSupersetFromCatalogAnchorId,
                     selectedExerciseIds = emptyList(),
                     initialQuery = "",
@@ -786,6 +808,9 @@ internal fun WorkoutStructureSheetsHost(
             viewModel.saveExerciseDefinitionFromEditSheet(exerciseId, draft, result)
         },
         defaultEffortMetric = hostSettings.intensityMetric,
+        sourceProtocolId = uiState.livePlanContext?.sourceProtocolId,
+        hasApreProgression = uiState.livePlanContext?.progression is com.example.kpkn.data.protocols.ProgressionRule.ApreXrm,
+        resolveDefaultApreIncrementKg = { ex -> resolveExerciseLoadIncrementKg(ex, hostSettings) },
         completedSetCountForExercise = { ex ->
             ex.sets.indices.count { idx ->
                 workoutSetKey(ex.id, idx) in uiState.completedSets ||
@@ -1536,6 +1561,9 @@ internal fun WorkoutEditSeriesSheet(
     onSaveDefinition: (exerciseId: String, draft: Exercise) -> Unit,
     onSaveDefinitionWithResult: ((String, Exercise, (Boolean) -> Unit) -> Unit)? = null,
     defaultEffortMetric: com.example.kpkn.data.models.IntensityMetric = com.example.kpkn.data.models.IntensityMetric.RIR,
+    sourceProtocolId: String? = null,
+    hasApreProgression: Boolean = false,
+    resolveDefaultApreIncrementKg: (Exercise) -> Double = { com.example.kpkn.domain.training.Apre.DEFAULT_INCREMENT_KG },
     completedSetCountForExercise: (Exercise) -> Int = { 0 },
 ) {
     if (state.editSheetExerciseId != null) {
@@ -1650,6 +1678,9 @@ internal fun WorkoutEditSeriesSheet(
                             onOpenSmartLoad = { showSmartLoadDialog = true },
                             completedSetCount = completedSetCountForExercise(draftExercise),
                             defaultEffortMetric = defaultEffortMetric,
+                            sourceProtocolId = sourceProtocolId,
+                            hasApreProgression = hasApreProgression,
+                            defaultApreIncrementKg = resolveDefaultApreIncrementKg(draftExercise),
                         )
                     }
                     if (showSmartLoadDialog && cardioDetails == null) {

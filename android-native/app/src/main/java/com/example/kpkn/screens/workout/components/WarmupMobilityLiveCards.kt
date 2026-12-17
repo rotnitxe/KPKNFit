@@ -188,9 +188,9 @@ internal fun MobilityPhaseLiveCard(
     val current = items.firstOrNull { it.stepKey == selectedKey }
         ?: items.firstOrNull { it.stepKey !in completedStepKeys }
         ?: items.lastOrNull()
-    val currentIndex = current?.let { items.indexOf(it) } ?: 0
+    val currentIndex = (current?.let { items.indexOf(it) } ?: 0).coerceAtLeast(0)
     val currentKey = current?.stepKey.orEmpty()
-    val doseSeconds = current?.let { mobilityDoseSeconds(it.mobility) } ?: 0
+    val doseSeconds = (current?.let { mobilityDoseSeconds(it.mobility) } ?: 0).coerceAtLeast(0)
 
     // Reloj propio del movimiento en pantalla: independiente del reloj global y solo de la tarjeta.
     var moveRemaining by rememberSaveable(currentKey) { mutableStateOf(doseSeconds) }

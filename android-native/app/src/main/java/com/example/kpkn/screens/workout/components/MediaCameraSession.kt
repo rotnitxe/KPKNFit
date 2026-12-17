@@ -174,7 +174,7 @@ internal fun rememberMediaCameraSession(
                         CameraXProcessUseCaseOwner.bind(
                             provider = provider,
                             owner = session,
-                            useCases = listOf(preview, imageCapture, videoCapture),
+                            useCases = listOf(preview, imageCapture),
                             onSuspended = session::onUnbound,
                         ) {
                             provider.bindToLifecycle(
@@ -182,7 +182,6 @@ internal fun rememberMediaCameraSession(
                                 if (selected == WorkoutCameraLens.FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA,
                                 preview,
                                 imageCapture,
-                                videoCapture,
                             )
                             session.onBound()
                         }

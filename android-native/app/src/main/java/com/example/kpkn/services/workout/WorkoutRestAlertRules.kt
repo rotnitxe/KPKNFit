@@ -20,7 +20,7 @@ internal fun shouldDeliverInAppRestCompletion(
 internal fun shouldScheduleWorkoutRestPrealert(
     durationSeconds: Int,
     leadSeconds: Int = WORKOUT_REST_PREALERT_LEAD_SECONDS,
-): Boolean = durationSeconds > leadSeconds
+): Boolean = durationSeconds > 0 && leadSeconds >= 0 && durationSeconds > leadSeconds
 
 internal fun workoutRestPrealertTriggerAt(
     endAtMs: Long,
@@ -61,7 +61,7 @@ internal fun workoutCompletionVibrationPattern(intensity: HapticIntensity): Long
 }
 
 internal fun workoutCompletionVibrationAmplitudes(intensity: HapticIntensity): IntArray = when (intensity) {
-    HapticIntensity.LIGHT -> intArrayOf(0, 180, 0, 180)
-    HapticIntensity.MEDIUM -> intArrayOf(0, 220, 0, 220)
-    HapticIntensity.STRONG -> intArrayOf(0, 255, 0, 255)
+    HapticIntensity.LIGHT -> intArrayOf(0, 180, 0, 180, 0, 180)
+    HapticIntensity.MEDIUM -> intArrayOf(0, 220, 0, 220, 0, 220)
+    HapticIntensity.STRONG -> intArrayOf(0, 255, 0, 255, 0, 255)
 }

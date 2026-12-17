@@ -141,8 +141,12 @@ class WorkoutMediaViewerViewModel(
 
     fun saveToGallery() {
         viewModelScope.launch {
-            val item = _media.value ?: repository.getById(mediaId) ?: return@launch
-            val ok = WorkoutMediaGallerySaver.save(getApplication(), item)
+            val item = _media.value ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                repository.getById(mediaId)
+            } ?: return@launch
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                WorkoutMediaGallerySaver.save(getApplication(), item)
+            }
             _message.value = if (ok) "Guardado en la galería" else "No se pudo guardar en la galería"
         }
     }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.kpkn.data.models.ApreBlockReference
 import com.example.kpkn.data.models.Exercise
@@ -46,6 +48,7 @@ import com.example.kpkn.ui.design.KpknModule
 import com.example.kpkn.ui.design.KpknPrimaryPill
 import com.example.kpkn.ui.design.KpknSurface
 import com.example.kpkn.ui.design.KpknTextAction
+import com.example.kpkn.ui.design.KpknTextField
 import com.example.kpkn.ui.design.KpknType
 import java.util.UUID
 
@@ -79,16 +82,24 @@ private fun Exercise.resolveApreOneRmKg(): Double? {
     return reference1RM?.takeIf { it.isFinite() && it > 0.0 }
 }
 
+private val APRE_INCREMENT_PRESETS_KG = listOf(0.5, 1.0, 1.25, 2.0, 2.5, 5.0, 10.0)
+
 /**
  * #14.1 · Si el ejercicio tiene un bloque APRE planificado (sin observación S4),
  * recalcula las cargas de S1–S4 automáticamente al editar 1RM/PR/TM en Carga Inteligente.
  */
-internal fun Exercise.recomputePlannedApreLoadsIfLinked(): Exercise {
+internal fun Exercise.recomputePlannedApreLoadsIfLinked(
+    defaultIncrementKg: Double = Apre.DEFAULT_INCREMENT_KG,
+): Exercise {
     if (apreBlock == null) return this
     if (com.example.kpkn.domain.training.observedApreXrmBlock(this) != null) return this
     val live = resolveLiveApreBlock(this) ?: return this
     val oneRm = resolveApreOneRmKg() ?: return this
-    val generated = Apre.block(oneRm, live.variant)
+    val stepKg = Apre.resolveBlockIncrementKg(
+        blockIncrementKg = apreBlock.incrementKg,
+        defaultIncrementKg = defaultIncrementKg,
+    )
+    val generated = Apre.block(oneRm, live.variant, stepKg)
     if (generated.size != 4) return this
     val updatedSets = sets.toMutableList()
     live.indices.forEachIndexed { pos, setIdx ->
@@ -109,10 +120,12 @@ internal fun Exercise.withApreBlock(
     effortPreset: ApreEffortPreset = ApreEffortPreset.FAILURE,
     defaultEffortMode: IntensityMode = IntensityMode.RIR,
     preservedSetIds: List<String> = emptyList(),
+    incrementKg: Double? = null,
     newId: () -> String = { UUID.randomUUID().toString() },
 ): Exercise {
     val oneRm = resolveApreOneRmKg() ?: return this
-    val block = Apre.block(oneRm, variant)
+    val resolvedStep = Apre.resolveBlockIncrementKg(blockIncrementKg = incrementKg)
+    val block = Apre.block(oneRm, variant, resolvedStep)
     if (block.isEmpty()) return this
     val blockScale = when (effortPreset.intensityMode) {
         IntensityMode.RIR -> IntensityMode.RIR
@@ -154,7 +167,11 @@ internal fun Exercise.withApreBlock(
     return copy(
         trainingMode = TrainingMode.REPS,
         sets = prescribed,
-        apreBlock = ApreBlockReference(variant.xrmReps, prescribed.map { it.id }),
+        apreBlock = ApreBlockReference(
+            xrmReps = variant.xrmReps,
+            setIds = prescribed.map { it.id },
+            incrementKg = incrementKg?.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(0.1, 25.0),
+        ),
     )
 }
 
@@ -167,6 +184,7 @@ internal fun ApreBlockSheet(
     onOpenSmartLoad: (() -> Unit)? = null,
     defaultEffortMetric: IntensityMetric = IntensityMetric.RIR,
     preservedSetIds: List<String> = emptyList(),
+    defaultIncrementKg: Double = Apre.DEFAULT_INCREMENT_KG,
 ) {
     var variant by remember(exercise.id, exercise.apreBlock) {
         mutableStateOf(
@@ -188,17 +206,37 @@ internal fun ApreBlockSheet(
             },
         )
     }
+    val initialIncrementKg = remember(exercise.id, exercise.apreBlock, defaultIncrementKg) {
+        Apre.resolveBlockIncrementKg(
+            blockIncrementKg = exercise.apreBlock?.incrementKg,
+            defaultIncrementKg = defaultIncrementKg,
+        )
+    }
+    var selectedIncrementKg by remember(exercise.id, exercise.apreBlock, defaultIncrementKg) {
+        mutableStateOf(initialIncrementKg)
+    }
+    var useCustomIncrement by remember(exercise.id, exercise.apreBlock, defaultIncrementKg) {
+        mutableStateOf(APRE_INCREMENT_PRESETS_KG.none { kotlin.math.abs(it - initialIncrementKg) < 1e-4 })
+    }
+    var customIncrementText by remember(exercise.id, exercise.apreBlock, defaultIncrementKg) {
+        mutableStateOf(formatEditableNumber(initialIncrementKg).replace('.', ','))
+    }
     val markerNeedsRepair = exercise.apreBlock != null && resolveLiveApreBlock(exercise) == null
     val oneRm = exercise.resolveApreOneRmKg()
-    val block = oneRm?.let { Apre.block(it, variant) }.orEmpty()
+    val block = oneRm?.let { Apre.block(it, variant, selectedIncrementKg) }.orEmpty()
     KpknSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
             Text("Bloque APRE", style = KpknType.dialogTitle, color = WizardColors.text)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ApreVariant.entries.forEach { option ->
@@ -263,6 +301,51 @@ internal fun ApreBlockSheet(
                         }
                     }
                 }
+                Text("Salto de peso (kg)", style = KpknType.bodyStrong, color = WizardColors.text)
+                Text(
+                    "Redondea todas las series y ajustes a múltiplos de este salto (ej.: 5 kg si tu barra usa discos mínimos de 2,5 kg por lado).",
+                    style = KpknType.caption,
+                    color = WizardColors.textMuted,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    APRE_INCREMENT_PRESETS_KG.forEach { stepOption ->
+                        val isPresetSelected = !useCustomIncrement && kotlin.math.abs(selectedIncrementKg - stepOption) < 1e-4
+                        val label = "${formatEditableNumber(stepOption).replace('.', ',')} kg"
+                        KpknChip(
+                            text = label,
+                            selected = isPresetSelected,
+                            onClick = {
+                                useCustomIncrement = false
+                                selectedIncrementKg = stepOption
+                                customIncrementText = formatEditableNumber(stepOption).replace('.', ',')
+                            },
+                        )
+                    }
+                    KpknChip(
+                        text = "Otro",
+                        selected = useCustomIncrement,
+                        onClick = { useCustomIncrement = true },
+                    )
+                }
+                if (useCustomIncrement) {
+                    KpknTextField(
+                        value = customIncrementText,
+                        onValueChange = { raw ->
+                            customIncrementText = raw
+                            val parsed = raw.replace(',', '.').trim().toDoubleOrNull()
+                            if (parsed != null && parsed.isFinite() && parsed in 0.1..25.0) {
+                                selectedIncrementKg = parsed
+                            }
+                        },
+                        label = "Salto personalizado (0,1 – 25 kg)",
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Text("Esfuerzo en S3 y S4 (AMRAP)", style = KpknType.bodyStrong, color = WizardColors.text)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -277,12 +360,24 @@ internal fun ApreBlockSheet(
                     }
                 }
             }
+            }
             val defaultScale = resolvePreferredEffortMode(null, null, defaultEffortMetric)
             KpknPrimaryPill(
                 text = "Aplicar ${variant.label}",
                 enabled = block.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
-                onClick = { onApply { it.withApreBlock(variant, effortPreset, defaultEffortMode = defaultScale, preservedSetIds = preservedSetIds) }; onDismiss() },
+                onClick = {
+                    onApply {
+                        it.withApreBlock(
+                            variant = variant,
+                            effortPreset = effortPreset,
+                            defaultEffortMode = defaultScale,
+                            preservedSetIds = preservedSetIds,
+                            incrementKg = selectedIncrementKg,
+                        )
+                    }
+                    onDismiss()
+                },
             )
             KpknTextAction(text = "Cancelar", onClick = onDismiss)
         }

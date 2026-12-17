@@ -141,19 +141,29 @@ internal fun ExerciseTagManagerSheet(
                             onClick = {
                                 val trimmed = newTagName.trim()
                                 if (trimmed.isNotEmpty()) {
-                                    val nowIso = Instant.now().toString()
-                                    val created = WorkoutTagResolver.withNormalized(
-                                        WorkoutTag(
-                                            id = UUID.randomUUID().toString(),
-                                            name = trimmed,
-                                            exerciseKey = exercise.resolvedCanonicalExerciseId(),
-                                            createdAtIso = nowIso,
-                                            lastUsedAtIso = nowIso,
-                                        ),
-                                    )
-                                    onSaveTag(created)
-                                    onSelectTag(created.id)
-                                    newTagName = ""
+                                    val existing = availableTags.firstOrNull {
+                                        WorkoutTagResolver.identityMatches(it.name, null, trimmed, null)
+                                    }
+                                    if (existing != null) {
+                                        onSelectTag(existing.id)
+                                        newTagName = ""
+                                    } else {
+                                        val nowIso = Instant.now().toString()
+                                        val created = WorkoutTagResolver.withNormalized(
+                                            WorkoutTag(
+                                                id = UUID.randomUUID().toString(),
+                                                name = trimmed,
+                                                exerciseKey = exercise.resolvedCanonicalExerciseId(),
+                                                createdAtIso = nowIso,
+                                                lastUsedAtIso = nowIso,
+                                                isDefault = WorkoutTagResolver.isDefaultName(trimmed),
+                                                ownsUntaggedHistory = WorkoutTagResolver.isDefaultName(trimmed),
+                                            ),
+                                        )
+                                        onSaveTag(created)
+                                        onSelectTag(created.id)
+                                        newTagName = ""
+                                    }
                                 }
                             },
                         )
@@ -276,8 +286,18 @@ internal fun ExerciseTagManagerSheet(
                                 enabled = renameTagName.isNotBlank() && renameTagName.trim() != selectedTag.name,
                                 onClick = {
                                     val trimmed = renameTagName.trim()
-                                    if (trimmed.isNotEmpty()) {
-                                        onSaveTag(WorkoutTagResolver.withNormalized(selectedTag.copy(name = trimmed)))
+                                    val duplicate = availableTags.any {
+                                        it.id != selectedTag.id && WorkoutTagResolver.identityMatches(it.name, null, trimmed, null)
+                                    }
+                                    if (trimmed.isNotEmpty() && !duplicate) {
+                                        onSaveTag(
+                                            WorkoutTagResolver.withNormalized(
+                                                selectedTag.copy(
+                                                    name = trimmed,
+                                                    isDefault = selectedTag.isDefault || WorkoutTagResolver.isDefaultName(trimmed),
+                                                ),
+                                            ),
+                                        )
                                     }
                                 },
                             )

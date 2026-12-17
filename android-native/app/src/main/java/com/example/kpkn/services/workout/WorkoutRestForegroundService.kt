@@ -165,7 +165,6 @@ class WorkoutRestForegroundService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(createOpenPendingIntent())
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .addAction(createCompleteSetAction())
             .addAction(createSkipTimerAction())
             .addAction(createSubtractTimeAction())
             .addAction(createAddTimeAction())
@@ -195,7 +194,6 @@ class WorkoutRestForegroundService : Service() {
             .setCategory(NotificationCompat.CATEGORY_WORKOUT)
             .setLocalOnly(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .addAction(createCompleteSetAction())
             .addAction(createSkipTimerAction())
             .addAction(createSubtractTimeAction())
             .addAction(createAddTimeAction())
@@ -214,24 +212,6 @@ class WorkoutRestForegroundService : Service() {
             // LS3: abre la sesión en curso; sin ella, la pestaña Entreno.
             path = currentWorkoutNotificationPath(),
         )
-    }
-
-    private fun createCompleteSetAction(): NotificationCompat.Action {
-        val intent = Intent(this, TimerNotificationActionReceiver::class.java).apply {
-            action = ACTION_COMPLETE_SET
-            configureTimerAction(this)
-        }
-        val pending = PendingIntent.getBroadcast(
-            this,
-            REQUEST_CODE_COMPLETE_SET,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Action.Builder(
-            R.mipmap.ic_launcher,
-            getString(R.string.notif_rest_action_complete),
-            pending,
-        ).build()
     }
 
     private fun createSkipTimerAction(): NotificationCompat.Action {

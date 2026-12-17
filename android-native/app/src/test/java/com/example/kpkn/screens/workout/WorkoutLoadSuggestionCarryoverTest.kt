@@ -52,6 +52,45 @@ class WorkoutLoadSuggestionCarryoverTest {
     }
 
     @Test
+    fun `serie efectiva con carga de barra desciende por fatiga en serie 2`() = runTest {
+        val exercise = Exercise(
+            id = "bench_press",
+            name = "Press banca",
+            sets = listOf(
+                ExerciseSet("s0", weight = null, targetReps = 8, targetRIR = 2),
+                ExerciseSet("s1", weight = null, targetReps = 8, targetRIR = 2),
+            ),
+        )
+        var state = WorkoutUiState(
+            session = Session("s", "Empuje", exercises = listOf(exercise)),
+            completedSets = mapOf(
+                "bench_press_0" to CompletedSet("bench_press_0", weight = 100.0, reps = 8, rir = 2),
+            ),
+        )
+        val controller = WorkoutLoadSuggestionController(
+            scope = this,
+            getState = { state },
+            updateState = { state = it(state) },
+            ports = object : WorkoutLoadSuggestionController.Ports {
+                override fun visibleExercises(state: WorkoutUiState) = listOf(exercise)
+                override fun isSetDone(completedSets: Map<String, CompletedSet>, exerciseId: String, setIdx: Int, isUnilateral: Boolean) =
+                    completedSets.containsKey("${exerciseId}_$setIdx")
+                override fun effectiveLoadModeForExercise(exercise: Exercise, setIdx: Int?) = LoadModeV2.LOAD
+                override fun canonicalExerciseKey(exercise: Exercise) = exercise.id
+                override fun getWeightSuggestion(exercise: Exercise, setIdx: Int, activeTag: String?) = null
+                override fun getExerciseHistory(exerciseDbId: String, limit: Int, preferredTag: String?) = emptyList<ExerciseHistoryEntry>()
+                override fun activeContextProfile(exerciseId: String): WorkoutContextProfile? = null
+                override fun loadIncrementKg(exercise: Exercise, setIdx: Int) = 2.5
+            },
+        )
+
+        val set2Suggestion = controller.getContextualLoadSuggestion(exercise, 1, null)
+        assertNotNull(set2Suggestion)
+        assertTrue("Serie 2 efectiva debe descender desde 100 kg (${set2Suggestion!!.suggestedWeight})", set2Suggestion.suggestedWeight < 100.0)
+        assertTrue(set2Suggestion.isDownwardAdjustment)
+    }
+
+    @Test
     fun `carga planificada con decimales irreales se redondea a 2_5 kg desde la serie 1`() = runTest {
         val exercise = Exercise(
             id = "incline",

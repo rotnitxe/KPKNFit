@@ -66,7 +66,7 @@ class CardioGpsForegroundService : Service() {
                             if (activeServiceSessionKey == sessionKey) {
                                 activeServiceSessionKey = null
                                 activeExecutionStartedAtMs = 0L
-                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                leaveForeground()
                                 stopSelf(startId)
                             }
                         }
@@ -80,10 +80,14 @@ class CardioGpsForegroundService : Service() {
                     gpsCommands.launch {
                         CardioGpsTracker.pause(sessionKey)
                         withContext(Dispatchers.Main.immediate) {
-                            if (activeServiceSessionKey == null) stopSelf(startId)
+                            if (activeServiceSessionKey == null) {
+                                leaveForeground()
+                                stopSelf(startId)
+                            }
                         }
                     }
                 } else if (activeServiceSessionKey == null) {
+                    leaveForeground()
                     stopSelf(startId)
                 }
                 return if (activeServiceSessionKey != null) START_REDELIVER_INTENT else START_NOT_STICKY
@@ -100,7 +104,7 @@ class CardioGpsForegroundService : Service() {
                             if (activeServiceSessionKey == sessionKey || activeServiceSessionKey == null) {
                                 activeServiceSessionKey = null
                                 activeExecutionStartedAtMs = 0L
-                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                leaveForeground()
                                 stopSelf(startId)
                             }
                         }
@@ -121,13 +125,13 @@ class CardioGpsForegroundService : Service() {
                             if (activeServiceSessionKey == sessionKey || activeServiceSessionKey == null) {
                                 activeServiceSessionKey = null
                                 activeExecutionStartedAtMs = 0L
-                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                leaveForeground()
                                 stopSelf(startId)
                             }
                         }
                     }
                 } else if (activeServiceSessionKey == null) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    leaveForeground()
                     stopSelf(startId)
                 }
                 return if (activeServiceSessionKey != null && activeServiceSessionKey != sessionKey) {
@@ -138,7 +142,7 @@ class CardioGpsForegroundService : Service() {
             }
             else -> {
                 if (activeServiceSessionKey == null) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    leaveForeground()
                     stopSelf(startId)
                 }
                 return START_NOT_STICKY
@@ -172,7 +176,7 @@ class CardioGpsForegroundService : Service() {
      */
     private fun declineCommand(startId: Int, restartWhileServing: Int): Int {
         if (activeServiceSessionKey != null) return restartWhileServing
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        leaveForeground()
         stopSelf(startId)
         return START_NOT_STICKY
     }
@@ -210,6 +214,12 @@ class CardioGpsForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        runningInForeground = true
+    }
+
+    private fun leaveForeground() {
+        runningInForeground = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
     /** Last-resort minimal notification that still satisfies a pending startForegroundService(). */
@@ -267,7 +277,7 @@ class CardioGpsForegroundService : Service() {
         gpsCommands.cancel()
         commandDispatcher.close()
         if (sessionKey != null) CardioGpsTracker.stop(sessionKey)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        leaveForeground()
         super.onDestroy()
     }
 
@@ -283,25 +293,57 @@ class CardioGpsForegroundService : Service() {
         const val EXTRA_SESSION_KEY = "extra_cardio_gps_session_key"
         const val EXTRA_EXECUTION_STARTED_AT_MS = "extra_cardio_gps_execution_started_at_ms"
 
+        @Volatile
+        private var runningInForeground: Boolean = false
+
         fun start(context: Context, sessionKey: String, executionStartedAtMs: Long = 0L) {
             val intent = Intent(context, CardioGpsForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_SESSION_KEY, sessionKey)
                 putExtra(EXTRA_EXECUTION_STARTED_AT_MS, executionStartedAtMs)
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { error ->
+                    if (!CardioGpsTracker.hasLocationPermission(context)) {
+                        CardioGpsTracker.markPermissionDenied(sessionKey)
+                    }
+                    runCatching {
+                        KpknDiagnosticLogger.event(
+                            namespace = "workout",
+                            name = "gps_fgs_start_blocked",
+                            fields = mapOf("action" to ACTION_START, "exceptionType" to error.javaClass.name),
+                        )
+                    }
+                }
         }
 
         fun pause(context: Context, sessionKey: String) {
-            context.startService(command(context, ACTION_PAUSE, sessionKey))
+            runCatching { context.startService(command(context, ACTION_PAUSE, sessionKey)) }
+                .onFailure { CardioGpsTracker.pause(sessionKey) }
         }
 
         fun resume(context: Context, sessionKey: String) {
-            ContextCompat.startForegroundService(context, command(context, ACTION_RESUME, sessionKey))
+            runCatching { ContextCompat.startForegroundService(context, command(context, ACTION_RESUME, sessionKey)) }
+                .onFailure { error ->
+                    if (!CardioGpsTracker.hasLocationPermission(context)) {
+                        CardioGpsTracker.markPermissionDenied(sessionKey)
+                    }
+                    runCatching {
+                        KpknDiagnosticLogger.event(
+                            namespace = "workout",
+                            name = "gps_fgs_start_blocked",
+                            fields = mapOf("action" to ACTION_RESUME, "exceptionType" to error.javaClass.name),
+                        )
+                    }
+                }
         }
 
         fun stop(context: Context, sessionKey: String) {
-            context.startService(command(context, ACTION_STOP, sessionKey))
+            runCatching { context.startService(command(context, ACTION_STOP, sessionKey)) }
+                .onFailure {
+                    CardioGpsTracker.stop(sessionKey)
+                    runCatching { context.stopService(Intent(context, CardioGpsForegroundService::class.java)) }
+                }
         }
 
         private fun command(context: Context, action: String, sessionKey: String) =

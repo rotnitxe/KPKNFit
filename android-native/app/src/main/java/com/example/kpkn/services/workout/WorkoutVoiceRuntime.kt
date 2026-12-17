@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -109,7 +110,9 @@ object WorkoutVoiceRuntime {
         engine?.stopAndAwait() ?: true
 
     internal fun notifyRemoteStop() {
-        notifyStopHandlerOnce()
+        serviceScope.launch {
+            notifyStopHandlerOnce()
+        }
     }
 
     private fun notifyStopHandlerOnce() {

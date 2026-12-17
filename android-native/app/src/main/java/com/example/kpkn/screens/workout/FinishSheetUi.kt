@@ -1,6 +1,8 @@
 package com.example.kpkn.screens.workout
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -1749,10 +1751,20 @@ private fun NotesPanel(state: FinishSheetState, actions: FinishSheetActions) {
     }
     val doneTag = if (state.panelKind == FinishPanelKind.TASKS) "finish-tasks-done" else "finish-notes-done"
 
+    if (!state.panelOpen && x >= 0.99f) return
+    BackHandler(enabled = state.panelOpen) { actions.onClosePanel() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = constraints.maxWidth.toFloat()
+        val tapBlocker = if (state.panelOpen) {
+            Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+        } else Modifier
         Column(
             Modifier.fillMaxSize().graphicsLayer { translationX = x * width }.clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Color(0xFF1B1B1D))
+                .then(tapBlocker)
                 .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 18.dp).testTag(drawerTag),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {

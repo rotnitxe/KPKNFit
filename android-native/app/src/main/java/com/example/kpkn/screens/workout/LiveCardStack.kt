@@ -109,13 +109,14 @@ internal fun liveCardStackLabel(
     exercise: Exercise,
     suggestedWeight: Double? = null,
     loadStepKg: Double? = null,
+    canInheritAuthoredLoad: Boolean = true,
 ): String = when (page.type) {
     LivePageType.NORMAL -> {
         val set = exercise.sets.getOrNull(page.setIndex)
         val side = when (page.side) { "left" -> " · izquierda"; "right" -> " · derecha"; else -> "" }
         val dose = set?.let {
             val resolvedWeight = suggestedWeight?.takeIf { w -> w > 0.0 }
-                ?: it.weight?.takeIf { w -> w > 0.0 }?.let { w ->
+                ?: it.weight?.takeIf { w -> w > 0.0 && canInheritAuthoredLoad }?.let { w ->
                     val safeStep = loadStepKg?.takeIf { s -> s.isFinite() && s > 0.0 }
                     if (safeStep != null) com.example.kpkn.domain.calculations.LoadRounding.roundToStep(w, safeStep) else w
                 }

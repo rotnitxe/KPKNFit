@@ -1,6 +1,8 @@
 package com.example.kpkn.screens.workout
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
 import android.view.Surface
@@ -555,10 +557,15 @@ class WorkoutMediaCaptureController(
                 val fileOutputOptions = FileOutputOptions.Builder(dest)
                     .setDurationLimitMillis(durationMs)
                     .build()
+                val hasLiveAudioPermission = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                val voiceMicOwned = com.example.kpkn.services.workout.TechniqueCaptureVoiceLink.voiceEnabled.value
                 val pendingRecording = session.videoCapture.output
                     .prepareRecording(appContext, fileOutputOptions)
                     .apply {
-                        if (audioGranted) withAudioEnabled()
+                        if (audioGranted && hasLiveAudioPermission && !voiceMicOwned) withAudioEnabled()
                     }
                 val pending = pendingRecording.start(ContextCompat.getMainExecutor(appContext)) { event ->
                     when (event) {
@@ -587,10 +594,9 @@ class WorkoutMediaCaptureController(
                             AnalysisGate.cameraBusy.value = false
 
                             val finalRequest = requestProvider().withExerciseCaptureContext(exercise)
-
-                            scope.launch(Dispatchers.IO) {
+                            val technicalSnapshot = metadataInterval.snapshot(dest)
+                            val durableWork = repository.submitProcessOwnedCaptureWork(id) {
                                 var accessoryWarning: String? = null
-                                val technicalSnapshot = metadataInterval.snapshot(dest)
                                 val result = awaitTechniqueRecordingResult {
                                     // 1. Guardar metadatos de captura (gravedad, focal y fps) en capture.json antes de entregar el vídeo
                                     if (!metadataInterval.save(dest)) {
@@ -656,16 +662,23 @@ class WorkoutMediaCaptureController(
                                     }
                                     saved
                                 }
+                                if (result is TechniqueRecordingResult.Saved && accessoryWarning != null) {
+                                    result.copy(warning = accessoryWarning)
+                                } else result
+                            }
 
-                                withContext(Dispatchers.Main) {
-                                    val deliveredResult = if (result is TechniqueRecordingResult.Saved && accessoryWarning != null) {
-                                        result.copy(warning = accessoryWarning)
-                                    } else result
-                                    _captureError.value = deliveredResult.errorMessage
-                                    _isSavingVideo.value = false
-                                    refreshSessionMedia()
-                                    onFinalized?.invoke(deliveredResult)
+                            scope.launch {
+                                val deliveredResult = try {
+                                    durableWork.await()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    TechniqueRecordingResult.Error("No se pudo guardar el vídeo.")
                                 }
+                                _captureError.value = deliveredResult.errorMessage
+                                _isSavingVideo.value = false
+                                refreshSessionMedia()
+                                onFinalized?.invoke(deliveredResult)
                             }
                         }
                     }

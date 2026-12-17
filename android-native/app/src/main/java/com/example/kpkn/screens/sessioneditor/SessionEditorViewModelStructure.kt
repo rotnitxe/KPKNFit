@@ -403,9 +403,18 @@ fun SessionEditorViewModel.updateExercise(partId: String?, exerciseId: String, t
             changed.withTrainingMode(changed.trainingMode)
         } else changed
         val normalized = withPurpose.normalizeExercise()
+        val tagChanged = normalized.workoutTagId != exercise.workoutTagId
+        if (tagChanged) {
+            val rebased = normalized.copy(
+                reference1RM = if (normalized.reference1RM == exercise.reference1RM) null else normalized.reference1RM,
+                referenceTrainingMax = if (normalized.referenceTrainingMax == exercise.referenceTrainingMax) null else normalized.referenceTrainingMax,
+                prFor1RM = if (normalized.prFor1RM == exercise.prFor1RM) null else normalized.prFor1RM,
+            )
+            return hydrateSharedLoadReferences(rebased)
+        }
         return if (normalized.reference1RM != exercise.reference1RM ||
             normalized.referenceTrainingMax != exercise.referenceTrainingMax ||
-            normalized.prFor1RM != exercise.prFor1RM || normalized.workoutTagId != exercise.workoutTagId ||
+            normalized.prFor1RM != exercise.prFor1RM ||
             normalized.catalogConfigurationId != exercise.catalogConfigurationId ||
             normalized.sets.map { it.loadModeV2 } != exercise.sets.map { it.loadModeV2 } ||
             normalized.loadQuantityConvention != exercise.loadQuantityConvention

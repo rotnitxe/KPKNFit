@@ -72,6 +72,7 @@ import com.example.kpkn.data.models.MuscleRole
 import com.example.kpkn.data.models.MobilityExercise
 import com.example.kpkn.data.models.MobilityExerciseCatalog
 import com.example.kpkn.data.repository.CustomExerciseRepository
+import com.example.kpkn.domain.exercises.CustomImplementVariantFactory
 import com.example.kpkn.domain.exercises.ExerciseMatchLexicon
 import com.example.kpkn.domain.exercises.SmartExerciseCreator
 import com.example.kpkn.domain.exercises.catalogv2.ExerciseBodyRegionV2
@@ -808,17 +809,58 @@ private fun ColumnScope.CatalogReadyContent(
         previousStable = lastStableDefinitions,
         blankQueryDefinitions = catalogProjection?.blankQueryDefinitions.orEmpty(),
     )
+    val customImplementVariantsByDefinition = remember(customExercises) {
+        customExercises
+            .filter { !it.customImplementLabel.isNullOrBlank() && !it.creationReference?.definitionId.isNullOrBlank() }
+            .groupBy { it.creationReference!!.definitionId }
+    }
+    val customImplementVariantsById = remember(customExercises) {
+        customExercises
+            .filter { !it.customImplementLabel.isNullOrBlank() && !it.creationReference?.definitionId.isNullOrBlank() }
+            .associateBy { it.id.lowercase() }
+    }
+    val standaloneCustomExercises = remember(customExercises) {
+        customExercises.filter { it.customImplementLabel.isNullOrBlank() || it.creationReference?.definitionId.isNullOrBlank() }
+    }
     // Al reemplazar, la lista arranca con el ejercicio actual y los de su patrón (LV5). Una búsqueda manda: su orden es el de relevancia.
-    val replacementAnchor = remember(replacement != null, definitionsById, initialCatalogDefinitionId, initialCatalogConfigurationId) {
+    val effectiveInitialDefId = remember(initialCatalogDefinitionId, replacement, customImplementVariantsById) {
+        initialCatalogDefinitionId ?: replacement?.exercise?.let { ex ->
+            listOfNotNull(ex.exerciseDbId, ex.exerciseId, ex.canonicalExerciseId)
+                .firstNotNullOfOrNull { id -> customImplementVariantsById[id.lowercase()]?.creationReference?.definitionId }
+        }
+    }
+    val effectiveInitialConfigId = remember(initialCatalogConfigurationId, replacement, customImplementVariantsById) {
+        initialCatalogConfigurationId ?: replacement?.exercise?.let { ex ->
+            listOfNotNull(ex.exerciseDbId, ex.exerciseId, ex.canonicalExerciseId)
+                .firstNotNullOfOrNull { id -> customImplementVariantsById[id.lowercase()]?.creationReference?.configurationId }
+        }
+    }
+    val replacementAnchor = remember(replacement != null, definitionsById, effectiveInitialDefId, effectiveInitialConfigId) {
         if (replacement == null) {
             null
         } else {
-            catalogReplacementAnchorFor(definitionsById, initialCatalogDefinitionId, initialCatalogConfigurationId)
+            catalogReplacementAnchorFor(definitionsById, effectiveInitialDefId, effectiveInitialConfigId)
         }
     }
     val orderedByReplacement = replacementAnchor != null && query.isBlank()
-    val definitions = remember(visibleDefinitions, replacementAnchor, orderedByReplacement) {
+    val normalizedCustomQuery = remember(query) { ExerciseMatchLexicon.normalize(query) }
+    val baseDefinitions = remember(visibleDefinitions, replacementAnchor, orderedByReplacement) {
         if (orderedByReplacement) orderDefinitionsForReplacement(visibleDefinitions, replacementAnchor) else visibleDefinitions
+    }
+    val definitions = remember(baseDefinitions, normalizedCustomQuery, customImplementVariantsByDefinition, definitionsById) {
+        if (normalizedCustomQuery.isBlank()) {
+            baseDefinitions
+        } else {
+            val extra = customImplementVariantsByDefinition.entries
+                .filter { (_, variants) ->
+                    variants.any { variant ->
+                        val label = variant.customImplementLabel ?: variant.equipment.orEmpty()
+                        ExerciseMatchLexicon.normalize(label).contains(normalizedCustomQuery)
+                    }
+                }
+                .mapNotNull { (defId, _) -> definitionsById[defId] }
+            (baseDefinitions + extra).distinctBy { it.id }
+        }
     }
     LaunchedEffect(catalogProjection, visibleDefinitions, searchSettled, query) {
         if (searchSettled || query.isBlank()) lastStableDefinitions = visibleDefinitions
@@ -939,9 +981,43 @@ private fun ColumnScope.CatalogReadyContent(
     var showSupersetConfigurator by rememberSaveable { mutableStateOf(false) }
     val editingCustomExercise = remember { mutableStateOf<ExerciseMuscleInfo?>(null) }
     val deletingCustomExercise = remember { mutableStateOf<ExerciseMuscleInfo?>(null) }
-    val normalizedCustomQuery = remember(query) { ExerciseMatchLexicon.normalize(query) }
-    val visibleCustomExercises = remember(customExercises, normalizedCustomQuery) {
-        customExercises.filter {
+    var customImplementTargetDef by remember { mutableStateOf<ExerciseDefinitionV2?>(null) }
+    val selectCustomImplementVariant: (ExerciseDefinitionV2, ExerciseMuscleInfo) -> Unit = { definition, variant ->
+        val existingSelections = selectedRows.value.entries.filter {
+            it.value.catalogDefinitionId == definition.id || it.value.creationReference?.definitionId == definition.id
+        }
+        val replaceKey = activeSelectionKeyByDefinition.value[definition.id]
+            ?.takeIf { it in selectedRows.value }
+            ?: existingSelections.lastOrNull()?.key
+        if (addingVariantDefinitionId == definition.id) {
+            val next = replaceOrAddCatalogSelection(selectedRows.value, null, variant)
+            if (next != selectedRows.value) {
+                selectedRows.value = next
+                activeSelectionKeyByDefinition.value = activeSelectionKeyByDefinition.value + (definition.id to variant.id)
+                addingVariantDefinitionId = null
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectionChange(next.values.toList())
+            }
+        } else if (confirmSelection) {
+            selectedRows.value = mapOf(definition.id to variant)
+            replacementSelectionIds = listOf(variant.id)
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSelectionChange(listOf(variant))
+        } else if (editingExisting) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onSelect(variant)
+        } else {
+            val next = replaceOrAddCatalogSelection(selectedRows.value, replaceKey, variant)
+            if (next != selectedRows.value) {
+                selectedRows.value = next
+                activeSelectionKeyByDefinition.value = activeSelectionKeyByDefinition.value + (definition.id to variant.id)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onSelectionChange(next.values.toList())
+            }
+        }
+    }
+    val visibleCustomExercises = remember(standaloneCustomExercises, normalizedCustomQuery) {
+        standaloneCustomExercises.filter {
             normalizedCustomQuery.isBlank() || listOf(it.name, it.id, it.alias.orEmpty()).any { value ->
                 ExerciseMatchLexicon.normalize(value).contains(normalizedCustomQuery)
             }
@@ -1169,10 +1245,17 @@ private fun ColumnScope.CatalogReadyContent(
                         explicitConfigurationId,
                     )
                     val axesComplete = selectedConfigurationId != null
-                    val existingSelections = selectedRows.value.entries.filter { it.value.catalogDefinitionId == definition.id }
+                    val customVariantsForDef = customImplementVariantsByDefinition[definition.id].orEmpty()
+                    val existingSelections = selectedRows.value.entries.filter {
+                        it.value.catalogDefinitionId == definition.id || it.value.creationReference?.definitionId == definition.id
+                    }
                     val existingSelection = existingSelections.lastOrNull()?.value
+                    val selectedCustomVariant = existingSelections
+                        .map { it.value }
+                        .firstOrNull { !it.customImplementLabel.isNullOrBlank() }
                     val hasCommittedChoice = hasExplicitDraft || explicitConfigurationId != null || existingSelection != null
                     val resolvedConfigurationId = when {
+                        selectedCustomVariant != null -> null
                         selectedConfigurationId != null && hasCommittedChoice -> selectedConfigurationId
                         hasExplicitDraft -> null
                         else -> existingSelection?.catalogConfigurationId
@@ -1184,7 +1267,8 @@ private fun ColumnScope.CatalogReadyContent(
                     val effectiveExerciseInfo = remember(catalog, definition.id, resolvedConfigurationId) {
                         exactInfo(catalog, definition, resolvedConfigurationId)
                     }
-                    val isSelected = definition.id in selectedRows.value ||
+                    val isSelected = selectedCustomVariant != null ||
+                        definition.id in selectedRows.value ||
                         selectedConfigurationId?.let { it in selectedRows.value } == true ||
                         effectiveExerciseInfo?.id?.let { it in selectedRows.value } == true ||
                         selectedRows.value.values.any { info ->
@@ -1333,6 +1417,8 @@ private fun ColumnScope.CatalogReadyContent(
                         if (isSelected) {
                             val next = selectedRows.value.filter { (key, info) ->
                                 key != definition.id && key != resolvedConfigurationId &&
+                                    key != selectedCustomVariant?.id &&
+                                    info.creationReference?.definitionId != definition.id &&
                                     !(info.catalogDefinitionId == definition.id && info.catalogConfigurationId == resolvedConfigurationId)
                             }
                             selectedRows.value = next
@@ -1383,9 +1469,10 @@ private fun ColumnScope.CatalogReadyContent(
                     }
                     val shownPattern = if (thumbnailResId == null) pattern else ExercisePattern.GENERIC
                     val muscleLabel = shownMuscles.firstOrNull()?.let(::exerciseCatalogMuscleLabel)
-                    val materialLabel = effectiveConfiguration?.selectedOptions?.get("implement")
-                        ?.takeIf { it.isNotBlank() && it != "default" }
-                        ?.let { exerciseCatalogOptionLabel(it, definition.id) }
+                    val materialLabel = selectedCustomVariant?.customImplementLabel
+                        ?: effectiveConfiguration?.selectedOptions?.get("implement")
+                            ?.takeIf { it.isNotBlank() && it != "default" }
+                            ?.let { exerciseCatalogOptionLabel(it, definition.id) }
                     // La fila y la ficha nombran el implemento que se está mostrando.
                     val fichaMaterialLabel = catalogFichaMaterialLabel(
                         selectedImplementation = selectedImplementation,
@@ -1408,8 +1495,10 @@ private fun ColumnScope.CatalogReadyContent(
                     } else {
                         searchMatchLabel
                     }
-                    val hasVariants = variantValues.isNotEmpty() || (!hasOptions && definition.configurations.size > 1)
-                    val variantsOpen = hasVariants && variantsDefinitionId == definition.id
+                    val hasVariants = variantValues.isNotEmpty() ||
+                        (!hasOptions && definition.configurations.size > 1) ||
+                        customVariantsForDef.isNotEmpty()
+                    val variantsOpen = variantsDefinitionId == definition.id && (hasVariants || definition.configurations.isNotEmpty())
                     Column(modifier = Modifier.fillMaxWidth()) {
                         CatalogExerciseRow(
                             name = definition.canonicalName,
@@ -1419,7 +1508,8 @@ private fun ColumnScope.CatalogReadyContent(
                             pattern = shownPattern,
                             selected = isSelected,
                             selectionOrder = selectedRows.value.values.indexOfFirst {
-                                it.catalogDefinitionId == definition.id && it.catalogConfigurationId == resolvedConfigurationId
+                                it.id == selectedCustomVariant?.id ||
+                                    (it.catalogDefinitionId == definition.id && it.catalogConfigurationId == resolvedConfigurationId)
                             }
                                 .takeIf { it >= 0 }?.plus(1)?.takeUnless { confirmSelection },
                             onOpenFicha = { expandedDefinitionId = definition.id },
@@ -1443,16 +1533,27 @@ private fun ColumnScope.CatalogReadyContent(
                             },
                             onToggleSelection = toggleSelection,
                             expandable = true,
-                            expanded = if (hasVariants) variantsOpen else isExpanded,
+                            expanded = variantsOpen || isExpanded,
                             onLongClick = if (!hasOptions) {
                                 {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    toggleSelection()
+                                    variantsDefinitionId = toggleCatalogDefinitionExpansion(
+                                        currentDefinitionId = variantsDefinitionId,
+                                        tappedDefinitionId = definition.id,
+                                    )
                                 }
                             } else {
                                 null
                             },
                         )
+                        if (isSelected && !hasVariants && !variantsOpen) {
+                            TextButton(
+                                onClick = { customImplementTargetDef = definition },
+                                modifier = Modifier.padding(start = 52.dp),
+                            ) {
+                                Text("+ Implemento personalizado", style = KpknType.caption, color = WizardColors.textMuted)
+                            }
+                        }
                         if (variantsOpen) {
                             if (existingSelections.isNotEmpty() && !confirmSelection && !editingExisting) {
                                 TextButton(onClick = {
@@ -1485,6 +1586,13 @@ private fun ColumnScope.CatalogReadyContent(
                                         )
                                     },
                                     missingAxesPrompt = missingAxesPrompt,
+                                    customVariants = customVariantsForDef,
+                                    selectedCustomVariantId = selectedCustomVariant?.id,
+                                    onSelectCustomVariant = { variant ->
+                                        selectCustomImplementVariant(definition, variant)
+                                    },
+                                    onRequestAddCustomImplement = { customImplementTargetDef = definition },
+                                    onDeleteCustomVariant = { variant -> deletingCustomExercise.value = variant },
                                 )
                             } else if (explicitChoices.isNotEmpty()) {
                                 ExplicitCatalogConfigurationChoices(
@@ -1492,12 +1600,49 @@ private fun ColumnScope.CatalogReadyContent(
                                     selectedConfigurationId = explicitConfigurationId,
                                     onSelect = { selectOption("configuration", it) },
                                 )
-                            } else if (definition.configurations.size > 1) {
+                                CatalogInlineVariants(
+                                    definitionId = definition.id,
+                                    axes = emptyList(),
+                                    onSelect = { _, _ -> },
+                                    onOpenFicha = {
+                                        expandedDefinitionId = toggleCatalogDefinitionExpansion(
+                                            currentDefinitionId = expandedDefinitionId,
+                                            tappedDefinitionId = definition.id,
+                                        )
+                                    },
+                                    customVariants = customVariantsForDef,
+                                    selectedCustomVariantId = selectedCustomVariant?.id,
+                                    onSelectCustomVariant = { variant ->
+                                        selectCustomImplementVariant(definition, variant)
+                                    },
+                                    onRequestAddCustomImplement = { customImplementTargetDef = definition },
+                                    onDeleteCustomVariant = { variant -> deletingCustomExercise.value = variant },
+                                )
+                            } else if (definition.configurations.size > 1 && customVariantsForDef.isEmpty()) {
                                 Text(
                                     "El catálogo no distingue estas configuraciones; no se puede confirmar una variante con seguridad.",
                                     style = KpknType.caption,
                                     color = WizardColors.danger,
                                     modifier = Modifier.padding(start = 60.dp, end = 12.dp, bottom = 8.dp),
+                                )
+                            } else {
+                                CatalogInlineVariants(
+                                    definitionId = definition.id,
+                                    axes = emptyList(),
+                                    onSelect = { _, _ -> },
+                                    onOpenFicha = {
+                                        expandedDefinitionId = toggleCatalogDefinitionExpansion(
+                                            currentDefinitionId = expandedDefinitionId,
+                                            tappedDefinitionId = definition.id,
+                                        )
+                                    },
+                                    customVariants = customVariantsForDef,
+                                    selectedCustomVariantId = selectedCustomVariant?.id,
+                                    onSelectCustomVariant = { variant ->
+                                        selectCustomImplementVariant(definition, variant)
+                                    },
+                                    onRequestAddCustomImplement = { customImplementTargetDef = definition },
+                                    onDeleteCustomVariant = { variant -> deletingCustomExercise.value = variant },
                                 )
                             }
                             if (hasOptions && !axesComplete && missingPromptDefinitionId != definition.id) {
@@ -1828,11 +1973,145 @@ private fun ColumnScope.CatalogReadyContent(
             },
         )
     }
+    customImplementTargetDef?.let { targetDef ->
+        val existingVariants = customImplementVariantsByDefinition[targetDef.id].orEmpty()
+        val standardLabels = remember(targetDef) {
+            targetDef.configurations
+                .mapNotNull { it.selectedOptions["implement"] }
+                .distinct()
+                .map { exerciseCatalogVariantTagLabel(it, targetDef.id) }
+        }
+        val reusableCustomImplements = remember(customExercises) {
+            CustomImplementVariantFactory.collectReusableCustomImplements(customExercises)
+        }
+        var labelInput by remember(targetDef.id) { mutableStateOf("") }
+        var savingVariant by remember(targetDef.id) { mutableStateOf(false) }
+        var errorMessage by remember(targetDef.id) { mutableStateOf<String?>(null) }
+        val isDuplicate = remember(labelInput, existingVariants, standardLabels) {
+            CustomImplementVariantFactory.isDuplicateImplementLabel(
+                existingCustomVariants = existingVariants,
+                standardImplementLabels = standardLabels,
+                candidateLabel = labelInput,
+            )
+        }
+        com.example.kpkn.ui.components.KpknSheet(onDismissRequest = { if (!savingVariant) customImplementTargetDef = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Nuevo implemento", style = KpknType.dialogTitle, color = WizardColors.text)
+                Text(
+                    "Para ${targetDef.canonicalName}. Se guardará con su propio historial de cargas.",
+                    style = KpknType.caption,
+                    color = WizardColors.textMuted,
+                )
+                com.example.kpkn.ui.design.KpknTextField(
+                    value = labelInput,
+                    onValueChange = {
+                        labelInput = it
+                        errorMessage = null
+                    },
+                    label = "Nombre del implemento",
+                    placeholder = "Ej.: Barra Safety, Landmine, Polea doble",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (isDuplicate) {
+                    Text(
+                        "Ya existe ese implemento en este ejercicio.",
+                        style = KpknType.caption,
+                        color = WizardColors.danger,
+                    )
+                }
+                errorMessage?.let { msg ->
+                    Text(msg, style = KpknType.caption, color = WizardColors.danger)
+                }
+                if (reusableCustomImplements.isNotEmpty()) {
+                    Text("Tus implementos personalizados", style = KpknType.caption, color = WizardColors.textMuted)
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        reusableCustomImplements.forEach { suggestion ->
+                            com.example.kpkn.ui.design.KpknChip(
+                                text = suggestion,
+                                selected = CustomImplementVariantFactory.comparableToken(labelInput) ==
+                                    CustomImplementVariantFactory.comparableToken(suggestion),
+                                onClick = {
+                                    labelInput = suggestion
+                                    errorMessage = null
+                                },
+                            )
+                        }
+                    }
+                }
+                com.example.kpkn.ui.design.KpknPrimaryPill(
+                    text = if (savingVariant) "Guardando..." else "Guardar y usar",
+                    enabled = !savingVariant && labelInput.trim().isNotEmpty() && !isDuplicate,
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val baseConfig = targetDef.configurations.firstOrNull {
+                            it.id == draftByDefinition.value[targetDef.id]?.let { draft -> exactCatalogConfigurationId(targetDef, draft) }
+                        } ?: targetDef.configurations.firstOrNull { it.id == targetDef.defaultConfigurationId }
+                            ?: targetDef.configurations.firstOrNull()
+                        val baseInfo = baseConfig?.let { exactInfo(catalog, targetDef, it.id) }
+                        if (baseConfig == null || baseInfo == null) {
+                            errorMessage = "No se encontró configuración base."
+                            return@KpknPrimaryPill
+                        }
+                        val secondaryChips = draftByDefinition.value[targetDef.id]
+                            ?.filterKeys { it != "implement" }
+                            ?.values
+                            ?.map { exerciseCatalogVariantTagLabel(it, targetDef.id) }
+                            .orEmpty()
+                        val built = CustomImplementVariantFactory.buildCustomImplementVariant(
+                            definition = targetDef,
+                            baseConfiguration = baseConfig,
+                            baseLegacyInfo = baseInfo,
+                            implementLabel = labelInput,
+                            secondaryAxisLabels = secondaryChips,
+                            catalogRevision = catalog.catalogRevision,
+                            existingIds = customExercises.map { it.id }.toSet(),
+                        ) ?: run {
+                            errorMessage = "Ingresa un nombre válido."
+                            return@KpknPrimaryPill
+                        }
+                        savingVariant = true
+                        scope.launch {
+                            val result = CustomExerciseRepository.upsertAndAwait(built)
+                            savingVariant = false
+                            result.onSuccess { saved ->
+                                variantsDefinitionId = targetDef.id
+                                selectCustomImplementVariant(targetDef, saved)
+                                customImplementTargetDef = null
+                            }.onFailure { err ->
+                                errorMessage = err.message ?: "No se pudo guardar el implemento."
+                            }
+                        }
+                    },
+                )
+                com.example.kpkn.ui.design.KpknTextAction(
+                    text = "Cancelar",
+                    onClick = { if (!savingVariant) customImplementTargetDef = null },
+                )
+            }
+        }
+    }
     deletingCustomExercise.value?.let { deleting ->
         KpknAlertDialog(
             onDismissRequest = { deletingCustomExercise.value = null },
             title = { Text("Eliminar ejercicio", color = Color.White) },
-            text = { Text("¿Eliminar «${deleting.name}»? Esta acción no se puede deshacer.", color = Color.White.copy(alpha = 0.8f)) },
+            text = {
+                val msg = if (!deleting.customImplementLabel.isNullOrBlank()) {
+                    "¿Eliminar el implemento «${deleting.customImplementLabel}» de «${deleting.name}»? Esta acción no se puede deshacer."
+                } else {
+                    "¿Eliminar «${deleting.name}»? Esta acción no se puede deshacer."
+                }
+                Text(msg, color = Color.White.copy(alpha = 0.8f))
+            },
             confirmButton = {
                 TextButton(onClick = {
                     val wasSelected = selectedRows.value.containsKey(deleting.id)

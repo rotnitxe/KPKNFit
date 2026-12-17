@@ -139,13 +139,21 @@ class WorkoutFeedbackController(
             return
         }
         updateState {
+            val existing = it.postExerciseFeedbackByExerciseId[exercise.id]
+            val mergedDiscomfortIds = ((existing?.discomfortIds.orEmpty()) + discomfortIds).distinct()
             it.copy(
                 postExerciseFeedbackByExerciseId = it.postExerciseFeedbackByExerciseId + (exercise.id to PostExerciseFeedback(
                     exerciseId = exercise.id,
-                    exerciseDbId = ports.canonicalExerciseKey(exercise),
-                    exerciseName = displayWorkoutExerciseName(exercise),
-                    technicalQuality = 5,
-                    discomfortIds = discomfortIds,
+                    exerciseDbId = existing?.exerciseDbId ?: ports.canonicalExerciseKey(exercise),
+                    canonicalExerciseId = existing?.canonicalExerciseId,
+                    exerciseName = existing?.exerciseName ?: displayWorkoutExerciseName(exercise),
+                    technicalQuality = existing?.technicalQuality ?: 5,
+                    discomfortIds = mergedDiscomfortIds,
+                    notes = existing?.notes,
+                    perceivedIntensityRpe = existing?.perceivedIntensityRpe,
+                    perceivedFailure = existing?.perceivedFailure ?: false,
+                    stillPresentDiscomfortIds = existing?.stillPresentDiscomfortIds.orEmpty(),
+                    limitingFactors = existing?.limitingFactors.orEmpty(),
                 )),
                 showExecutionErrorDiscomfortSheet = false,
             )

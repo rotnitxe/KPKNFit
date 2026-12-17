@@ -66,7 +66,9 @@ internal fun preservePreparationReports(state: WorkoutUiState, updated: Session)
     val previous = state.session?.let { activeExecutionSession(it, state.activeMode) } ?: return state.preparationReports
     val next = activeExecutionSession(updated, state.activeMode).allExercises().associateBy { it.id }
     return state.preparationReports.entries.associate { (key, report) ->
-        val owner = previous.allExercises().firstOrNull { key.startsWith("${it.id}_") }
+        val owner = previous.allExercises()
+            .filter { key.startsWith("${it.id}_") }
+            .maxByOrNull { it.id.length }
         val changed = owner != null && (next[owner.id] == null || workoutSetInputIdentity(owner) != workoutSetInputIdentity(next.getValue(owner.id)))
         (if (changed) "archived:${state.activeMode}:${executionConfigurationId(checkNotNull(owner))}:$key" else key) to report
     }
@@ -187,12 +189,52 @@ internal fun restoreWorkoutPlan(state: WorkoutUiState, snapshot: GodModeUndoSnap
     val restored = restoredWorkoutPlan(state, snapshot)
     if (restored.rejection != null) return state
     val preserved = preserveWorkoutRecords(state, restored.session)
-    return state.copy(session = restored.session, completedSets = preserved.completed, archivedCompletedExercises = preserved.archived,
+    val prevMode = state.session?.let { activeExecutionSession(it, state.activeMode) }
+    val nextMode = activeExecutionSession(restored.session, state.activeMode)
+    val nextVisible = nextMode.liveRoadmapExercises().filterNot { it.id in snapshot.skippedExerciseIds }
+    val clampedExIdx = snapshot.currentExerciseIdx.coerceIn(0, nextVisible.lastIndex.coerceAtLeast(0))
+    val targetEx = nextVisible.getOrNull(clampedExIdx)
+    val clampedSetIdx = snapshot.currentSetIdx.coerceIn(0, (targetEx?.sets?.lastIndex ?: 0).coerceAtLeast(0))
+    val nextSteps = WorkoutStepRules.buildSteps(
+        session = nextMode,
+        visibleExercises = nextVisible,
+        omittedSetKeys = snapshot.omittedSetKeys,
+    )
+    val resolvedStepKey = snapshot.activeStepKey?.takeIf { key -> nextSteps.any { it.stepKey == key } }
+        ?: targetEx?.let { ex ->
+            nextSteps.firstOrNull { it.exerciseId == ex.id && it.setIndex == clampedSetIdx }?.stepKey
+                ?: nextSteps.firstOrNull { it.exerciseId == ex.id }?.stepKey
+        }
+        ?: nextSteps.firstOrNull()?.stepKey
+    val remappedDrafts = if (prevMode != null) remapIndexKeyedMap(prevMode, nextMode, state.setDrafts) else state.setDrafts
+    val remappedOverrides = if (prevMode != null) remapIndexKeyedMap(prevMode, nextMode, state.manualLoadOverrides) else state.manualLoadOverrides
+    val remappedLoadModes = if (prevMode != null) remapIndexKeyedMap(prevMode, nextMode, state.persistedLoadModeBySet) else state.persistedLoadModeBySet
+    val remappedAdvanced = if (prevMode != null) remapIndexKeyedMap(prevMode, nextMode, state.setAdvancedFeedback) else state.setAdvancedFeedback
+    val remappedSubTags = if (prevMode != null) remapIndexKeyedMap(prevMode, nextMode, state.activeSubTagsBySetKey) else state.activeSubTagsBySetKey
+    val trimmedPendingChanges = snapshot.pendingStructuralChangesCount?.let { count ->
+        state.pendingStructuralChanges.take(count.coerceIn(0, state.pendingStructuralChanges.size))
+    } ?: state.pendingStructuralChanges
+    return state.copy(
+        session = restored.session,
+        completedSets = preserved.completed,
+        archivedCompletedExercises = preserved.archived,
+        currentExerciseIdx = clampedExIdx,
+        currentSetIdx = clampedSetIdx,
+        activeStepKey = resolvedStepKey,
+        editingState = null,
+        setDrafts = remappedDrafts,
+        manualLoadOverrides = remappedOverrides,
+        persistedLoadModeBySet = remappedLoadModes,
+        setAdvancedFeedback = remappedAdvanced,
+        activeSubTagsBySetKey = remappedSubTags,
         warmupCompletedExerciseIds = preservePreparationCompletionKeys(state, restored.session, state.warmupCompletedExerciseIds),
         mobilityCompletedExerciseIds = preservePreparationCompletionKeys(state, restored.session, state.mobilityCompletedExerciseIds),
         mobilityTotalCompletedStepKeys = preservePreparationCompletionKeys(state, restored.session, state.mobilityTotalCompletedStepKeys),
-        skippedExerciseIds = snapshot.skippedExerciseIds, omittedSetKeys = snapshot.omittedSetKeys,
-        pendingStructuralPersistence = null)
+        skippedExerciseIds = snapshot.skippedExerciseIds,
+        omittedSetKeys = snapshot.omittedSetKeys,
+        pendingStructuralPersistence = null,
+        pendingStructuralChanges = trimmedPendingChanges,
+    )
 }
 
 internal fun switchRecordedWorkoutVariant(state: WorkoutUiState, mode: WeekVariant): WorkoutUiState {

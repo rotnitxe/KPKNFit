@@ -101,6 +101,8 @@ class LiveLoadConsistencyAuditTest {
             val underNewTag = controller.getContextualLoadSuggestion(hipThrust, 0, activeTag = brandNew.name)
             assertNull("Una etiqueta nueva sin historial ni referencia no debe heredar ni sugerir +30 kg desde BodyTone", underNewTag)
             assertTrue(state.loadSuggestions.isEmpty())
+            assertTrue(controller.canInheritAuthoredLoadForActiveTag(state, hipThrust, bodyTone.name).not())
+            assertTrue(controller.canInheritAuthoredLoadForActiveTag(state, hipThrust, brandNew.name).not())
         } finally {
             scope.cancel()
         }

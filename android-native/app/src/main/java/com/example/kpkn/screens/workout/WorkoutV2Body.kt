@@ -548,7 +548,8 @@ internal fun WorkoutV2Body(
                             .orEmpty(),
                         setupNotes = (tagProfile?.notes ?: tagProfile?.setupDetails?.equipmentNotes).orEmpty(),
                         onSaveSetup = { setup ->
-                            viewModel.upsertTagSetup(exercise.id, tag.id, setup)
+                            val isActive = tag.id in uiState.activeTagsByExercise[exercise.id].orEmpty()
+                            viewModel.upsertTagSetup(exercise.id, tag.id, setup, makeActive = isActive)
                         },
                         exerciseName = displayWorkoutExerciseName(exercise),
                         referenceLabel = viewModel.lastLoadLabelForTag(exercise, tag),
@@ -1232,27 +1233,45 @@ internal fun WorkoutV2Body(
                         }
                         var forcePagerScrollEpoch by remember { mutableStateOf(0) }
                         var forcePagerScrollPage by remember { mutableStateOf<Int?>(null) }
+                        var lastHandledForceEpoch by remember { mutableStateOf(0) }
                         // Último destino canónico atendido: la guarda de movilidad solo vale cuando el destino no cambió (el usuario ya
                         // deslizó fuera de la movilidad). Si el destino acaba de pasar a movilidad (‹ o el MOV del roadmap desde una
                         // serie o desde la aproximación) hay que ir: antes la guarda lo bloqueaba y no se podía volver a la movilidad.
                         var lastCanonicalPage by remember { mutableStateOf<Int?>(null) }
-                        LaunchedEffect(activeSwipePageIndex, totalSetPages, uiState.isRestMinimized, workingRestActive, restOverrunOnCard) {
-                            if ((workingRestActive || restOverrunOnCard) && uiState.isRestMinimized) return@LaunchedEffect
-                            val settledType = setPagerPages.getOrNull(pagerState.settledPage)?.type
-                            val targetType = setPagerPages.getOrNull(activeSwipePageIndex)?.type
-                            val canonicalChanged = lastCanonicalPage != null && lastCanonicalPage != activeSwipePageIndex
-                            lastCanonicalPage = activeSwipePageIndex
-                            if (!canonicalChanged && shouldIgnoreCanonicalMobilityScroll(targetType, settledType)) {
-                                return@LaunchedEffect
+                        LaunchedEffect(
+                            activeSwipePageIndex,
+                            totalSetPages,
+                            uiState.isRestMinimized,
+                            workingRestActive,
+                            restOverrunOnCard,
+                            forcePagerScrollEpoch,
+                        ) {
+                            pagerSyncCoordinator.reconcilePageCount(totalSetPages)
+                            val forcedRequested = forcePagerScrollEpoch != lastHandledForceEpoch
+                            lastHandledForceEpoch = forcePagerScrollEpoch
+                            val forcedTarget = if (forcedRequested) forcePagerScrollPage else null
+                            val targetPage = when {
+                                forcedTarget != null -> forcedTarget
+                                (workingRestActive || restOverrunOnCard) && uiState.isRestMinimized -> return@LaunchedEffect
+                                else -> {
+                                    val settledType = setPagerPages.getOrNull(pagerState.settledPage)?.type
+                                    val targetType = setPagerPages.getOrNull(activeSwipePageIndex)?.type
+                                    val canonicalChanged = lastCanonicalPage != null && lastCanonicalPage != activeSwipePageIndex
+                                    lastCanonicalPage = activeSwipePageIndex
+                                    if (!canonicalChanged && shouldIgnoreCanonicalMobilityScroll(targetType, settledType)) {
+                                        return@LaunchedEffect
+                                    }
+                                    activeSwipePageIndex
+                                }
                             }
-                            if (activeSwipePageIndex in 0 until totalSetPages &&
-                                activeSwipePageIndex != pagerState.settledPage
+                            if (targetPage in 0 until totalSetPages &&
+                                targetPage != pagerState.settledPage
                             ) {
-                                pagerSyncCoordinator.beginProgrammaticScroll(activeSwipePageIndex)
+                                val scrollToken = pagerSyncCoordinator.beginProgrammaticScrollToken(targetPage)
                                 try {
-                                    if (activeSwipePageIndex != pagerState.currentPage) {
+                                    if (targetPage != pagerState.currentPage) {
                                         pagerState.animateScrollToPage(
-                                            page = activeSwipePageIndex,
+                                            page = targetPage,
                                             animationSpec = tween(
                                                 durationMillis = 260,
                                                 easing = FastOutSlowInEasing,
@@ -1261,29 +1280,10 @@ internal fun WorkoutV2Body(
                                     }
                                 } catch (error: Throwable) {
                                     // Keep the programmatic origin until the settled-page collector
-                                    // observes its target. Clearing on animation return can race
-                                    // snapshotFlow and make this settle look like a user swipe.
-                                    pagerSyncCoordinator.clearProgrammaticScroll(activeSwipePageIndex)
+                                    // observes its target; clear only if this token still owns it.
+                                    pagerSyncCoordinator.clearProgrammaticScrollToken(targetPage, scrollToken)
                                     throw error
                                 }
-                            }
-                        }
-                        LaunchedEffect(forcePagerScrollEpoch) {
-                            val page = forcePagerScrollPage ?: return@LaunchedEffect
-                            if (page !in 0 until totalSetPages) return@LaunchedEffect
-                            if (pagerState.settledPage == page) return@LaunchedEffect
-                            pagerSyncCoordinator.beginProgrammaticScroll(page)
-                            try {
-                                pagerState.animateScrollToPage(
-                                    page = page,
-                                    animationSpec = tween(
-                                        durationMillis = 260,
-                                        easing = FastOutSlowInEasing,
-                                    ),
-                                )
-                            } catch (error: Throwable) {
-                                pagerSyncCoordinator.clearProgrammaticScroll(page)
-                                throw error
                             }
                         }
                         val requestPagerPage: (Int) -> Unit = requestPagerPage@{ pageIndex ->
@@ -1926,11 +1926,16 @@ internal fun WorkoutV2Body(
                                     uiState.loadSuggestions[workoutSetKey(stackExercise.id, pageSpec.setIndex, pageSpec.side)]?.suggestedWeight
                                         ?: pageSpec.side?.let { uiState.loadSuggestions[workoutSetKey(stackExercise.id, pageSpec.setIndex)]?.suggestedWeight }
                                 } else null
+                                val stackCanInherit = viewModel.canInheritAuthoredLoadForActiveTag(
+                                    stackExercise,
+                                    uiState.exerciseTags[stackExercise.id],
+                                )
                                 val stackLabel = liveCardStackLabel(
                                     page = pageSpec,
                                     exercise = stackExercise,
                                     suggestedWeight = stackSuggestedWeight,
                                     loadStepKg = stackLoadStepKg,
+                                    canInheritAuthoredLoad = stackCanInherit,
                                 )
                                 val stackMeasurer = rememberTextMeasurer()
                                 val stackLabelStyle = KpknType.caption.copy(fontSize = 10.sp, lineHeight = 13.sp, color = WizardColors.textFaint)
@@ -2673,6 +2678,10 @@ internal fun WorkoutV2Body(
                                     thisSessionPreviousSet = thisSessionPrev?.set,
                                     thisSessionPreviousSetLabel = thisSessionPrev?.label,
                                     activeTag = targetActiveTagId ?: uiState.exerciseTags[targetExercise.id],
+                                    canInheritAuthoredLoad = viewModel.canInheritAuthoredLoadForActiveTag(
+                                        targetExercise,
+                                        uiState.exerciseTags[targetExercise.id],
+                                    ),
                                     availableSubTags = run {
                                         val activeTagIds = uiState.activeTagsByExercise[targetExercise.id].orEmpty()
                                         viewModel.tagsForExercise(targetExercise.id)

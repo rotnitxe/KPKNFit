@@ -426,6 +426,7 @@ class WorkoutSetRecorder(
                 superSetWithExerciseId = report.superSetWithExerciseId,
                 intensityAdjusted = report.intensityAdjusted,
                 romPercent = report.rom,
+                plannedIntensity = plannedSet?.let { ports.inferPlannedIntensity(it) },
             )
 
             val resolvedBarWeightKg = if (!resolvedTagId.isNullOrBlank()) {
@@ -585,8 +586,11 @@ class WorkoutSetRecorder(
                 sourceRef = state.completedSets[recordingKey]?.sourceRef ?: executionRef(state, exercise, targetSetIdx, resolvedSide),
                 techniqueStatus = resolvedTechniqueStatus,
                 apreXrm = buildRecordedApreXrm(
-                state, exercise, targetSetIdx, completedBeforeApre, System.currentTimeMillis(),
-                repository.settings.value.resolvedEquipmentInventory())))
+                    state, exercise, targetSetIdx, completedBeforeApre, System.currentTimeMillis(),
+                    repository.settings.value.resolvedEquipmentInventory(),
+                    repository.settings.value,
+                ),
+            ))
             // La variante proviene de las mini-series ejecutadas, no se impone desde un plan que el reverso pudo cambiar.
 
             val key = buildCompletedSetKey(exercise.id, targetSetIdx, resolvedSide)
@@ -756,13 +760,18 @@ class WorkoutSetRecorder(
                 persistedLoadModeBySet = submitted.persistedLoadModeBySet + (fallbackKey to resolvedLoadMode),
                 persistedLoadModeByExercise = submitted.persistedLoadModeByExercise + (exercise.id to resolvedLoadMode),
             )
-            val calibrationRecord = if (isOpenTechnique) null else (buildRecordedApreCalibration(recordedCandidate, exercise, targetSetIdx,
-                completedSet, now, repository.settings.value.resolvedEquipmentInventory())
+            val recorderSettings = repository.settings.value
+            val calibrationRecord = if (isOpenTechnique) null else (buildRecordedApreCalibration(
+                recordedCandidate, exercise, targetSetIdx, completedSet, now,
+                recorderSettings.resolvedEquipmentInventory(), recorderSettings,
+            )
                 ?: if (performedPurpose == SetPurpose.CALIBRATOR && !completedSet.skipped) {
                 withContext(Dispatchers.IO) {
-                    buildRecordedCalibration(recordedCandidate, exercise, targetSetIdx, completedSet,
+                    buildRecordedCalibration(
+                        recordedCandidate, exercise, targetSetIdx, completedSet,
                         repository.history.value, repository.calibrationDecisions.accepted(now, completedSet.id), now,
-                        repository.settings.value.resolvedEquipmentInventory())
+                        recorderSettings.resolvedEquipmentInventory(), recorderSettings,
+                    )
                 }
             } else null)
             val candidate = prepareRecordedState(recordedCandidate.copy(calibrationDecisions = if (isOpenTechnique) submitted.calibrationDecisions else replaceRecordedCalibration(

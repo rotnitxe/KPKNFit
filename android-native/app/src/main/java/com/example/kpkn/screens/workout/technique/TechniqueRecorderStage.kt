@@ -563,9 +563,14 @@ internal fun TechniqueRecorderStage(
                 activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
                 framingController?.isRecording = true
                 session.videoCapture.targetRotation = targetRotation
+                val currentAudioGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                audioPermissionGranted = currentAudioGranted
                 capture.startTechniqueRecording(
                     requestProvider = { captureRequest },
-                    audioGranted = audioPermissionGranted,
+                    audioGranted = currentAudioGranted,
                     session = session,
                     exercise = request.exercise,
                     metadataRecorder = metadataRecorder,
@@ -674,12 +679,16 @@ internal fun TechniqueRecorderStage(
                     ownership.own {
                         val releaseOwned = { CameraXProcessUseCaseOwner.release(cameraProvider, ownership) }
                         val capture = mediaCapture
-                        if (capture?.isRecording?.value == true) {
+                        if (capture.isStartingVideo.value || capture.isRecording.value || capture.isSavingVideo.value) {
                             lifecycleOwner.lifecycleScope.launch {
+                                capture.isStartingVideo.first { !it }
                                 capture.isRecording.first { !it }
+                                capture.isSavingVideo.first { !it }
                                 releaseOwned()
                             }
-                        } else releaseOwned()
+                        } else {
+                            releaseOwned()
+                        }
                     }
                     session.preview.surfaceProvider = view.surfaceProvider
                     session.videoCapture.targetRotation = targetRotation

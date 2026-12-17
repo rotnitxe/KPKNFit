@@ -61,7 +61,8 @@ internal fun buildIntensityCarouselItems(
 }
 
 private fun buildRirCarouselItems(targetRir: Int?): List<IntensityCarouselItem> {
-    val maxRir = maxOf(10, (targetRir ?: 2) + 3)
+    val safeTarget = targetRir?.coerceIn(0, 10)
+    val maxRir = maxOf(10, (safeTarget ?: 2) + 3)
     return (maxRir downTo 0).map { rir ->
         IntensityCarouselItem(
             display = rir.toString(),

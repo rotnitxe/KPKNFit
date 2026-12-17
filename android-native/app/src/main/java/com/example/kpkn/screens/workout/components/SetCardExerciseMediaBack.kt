@@ -54,6 +54,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import com.example.kpkn.screens.workout.technique.stopTechniqueRecorderBeforeExit
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -258,14 +260,18 @@ internal fun SetCardExerciseMediaBack(
         mediaCapture?.ingestUri(uri, captureRequest)
     }
 
-    val movableRecorderStage = remember(captureRequest, exercise, mediaCapture, techniqueVideoSettings) {
+    val latestCaptureRequest by rememberUpdatedState(captureRequest)
+    val latestExercise by rememberUpdatedState(exercise)
+    val latestTechniqueSettings by rememberUpdatedState(techniqueVideoSettings)
+    val latestSetIndex by rememberUpdatedState(setIndex)
+    val movableRecorderStage = remember(exercise.id, setIndex, captureRequest.side, mediaCapture) {
         movableContentOf<Modifier> { stageModifier ->
             TechniqueRecorderStage(
-                request = TechniqueRecorderRequest(captureRequest, exercise, "Serie ${setIndex + 1}"),
+                request = TechniqueRecorderRequest(latestCaptureRequest, latestExercise, "Serie ${latestSetIndex + 1}"),
                 mediaCapture = mediaCapture,
-                prefer60FpsSetting = techniqueVideoSettings.prefer60Fps,
-                maxRecordSeconds = techniqueVideoSettings.maxRecordSeconds,
-                defaultPlateDiameterMm = techniqueVideoSettings.plateDiameterMm,
+                prefer60FpsSetting = latestTechniqueSettings.prefer60Fps,
+                maxRecordSeconds = latestTechniqueSettings.maxRecordSeconds,
+                defaultPlateDiameterMm = latestTechniqueSettings.plateDiameterMm,
                 onFinished = { foldRequested = true },
                 onSwitchToPhoto = { mode = MediaMode.PHOTO; foldRequested = true },
                 onOpenFicha = { showFicha = true },
@@ -500,7 +506,18 @@ internal fun SetCardExerciseMediaBack(
                     subtitle = details,
                     onFolded = { expanded = false; techniqueOpen = false; foldRequested = false },
                     foldRequested = foldRequested,
-                    beforeFold = {},
+                    beforeFold = {
+                        if (techniqueOpen) {
+                            mediaCapture?.let { capture ->
+                                stopTechniqueRecorderBeforeExit(
+                                    stop = capture::stopIfRecording,
+                                    recording = capture.isRecording,
+                                    starting = capture.isStartingVideo,
+                                    saving = capture.isSavingVideo,
+                                )
+                            }
+                        }
+                    },
                     onOpenAlbum = if (mediaCapture != null) ({ showAlbum = true }) else null,
                     footer = if (techniqueOpen) null else ({
                         // `.media-copy` + `.media-result`: la serie a la que se asocia la captura y lo que dice el análisis.

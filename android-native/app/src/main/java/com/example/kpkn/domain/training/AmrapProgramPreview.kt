@@ -627,6 +627,10 @@ object AmrapProgramPreview {
         val rpe = if (hit.reachedFailure) null else hit.meanRpe
         val band = Apre.band(variant, reps, targetRir = rir, targetRpe = rpe)
         val bandText = if (band == Apre.Band.HOLD) "mantener" else "${signed(band.percent)} %"
+        val effectiveIncrementKg = Apre.resolveBlockIncrementKg(
+            blockIncrementKg = hit.apreIncrementKg ?: hit.apreXrmCapture?.incrementKg,
+            recipeIncrementKg = rule.incrementKg,
+        )
         return if (hit.isLastAmrapOfExercise) {
             val capturedXrm = hit.apreXrmCapture?.takeIf { capture ->
                 validApreXrmCapture(capture) &&
@@ -640,7 +644,7 @@ object AmrapProgramPreview {
                 variant = variant,
                 targetRir = rir,
                 targetRpe = rpe,
-                incrementKg = rule.incrementKg,
+                incrementKg = effectiveIncrementKg,
             )
             val gate = gateOf(mode)
 
@@ -670,7 +674,7 @@ object AmrapProgramPreview {
                     variant = variant,
                     targetRir = rir,
                     targetRpe = rpe,
-                    incrementKg = rule.incrementKg,
+                    incrementKg = effectiveIncrementKg,
                 )
             AmrapProgramEffect(
                 kind = AmrapEffectKind.NEXT_SET_LOAD,

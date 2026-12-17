@@ -13,16 +13,34 @@ import org.junit.Test
 
 class WorkoutSetLoadAdaptationFatigueTest {
     @Test
-    fun `series rectas que cumplen objetivo mantienen exactamente el peso levantado`() {
-        val target = ExerciseSet("s", targetReps = 5, targetRIR = 2)
+    fun `series efectivas siguientes descienden por fatiga manteniendo redondeo al material`() {
+        val prev = ExerciseSet("s0", targetReps = 5, targetRIR = 2)
+        val target = ExerciseSet("s1", targetReps = 5, targetRIR = 2)
         val afterSet1 = WorkoutSetLoadAdaptation.suggestNextSetLoad(
             priorSetsInSession = listOf(CompletedSet("s0", weight = 170.0, reps = 5, rir = 1)),
             nextSet = target,
+            previousPlannedSet = prev,
             stepKg = 2.5,
         )
         assertNotNull(afterSet1)
-        assertEquals(170.0, afterSet1!!.weightKg, 0.0)
-        assertFalse(afterSet1.isDownwardAdjustment)
+        assertTrue(afterSet1!!.weightKg < 170.0)
+        assertTrue(afterSet1.isDownwardAdjustment)
+        assertEquals(170.0, afterSet1.referenceLoadKg ?: 0.0, 0.0)
+    }
+
+    @Test
+    fun `serie no efectiva no aplica ni dispara descenso por fatiga`() {
+        val prev = ExerciseSet("s0", targetReps = 5, targetRIR = 2, isIneffective = true)
+        val target = ExerciseSet("s1", targetReps = 5, targetRIR = 2)
+        val afterWarmupOrIneffective = WorkoutSetLoadAdaptation.suggestNextSetLoad(
+            priorSetsInSession = listOf(CompletedSet("s0", weight = 60.0, reps = 5, rir = 2)),
+            nextSet = target,
+            previousPlannedSet = prev,
+            stepKg = 2.5,
+        )
+        assertNotNull(afterWarmupOrIneffective)
+        assertEquals(60.0, afterWarmupOrIneffective!!.weightKg, 0.0)
+        assertFalse(afterWarmupOrIneffective.isDownwardAdjustment)
     }
 
     @Test
@@ -41,14 +59,15 @@ class WorkoutSetLoadAdaptationFatigueTest {
     }
 
     @Test
-    fun `serie moderada sin exceso de esfuerzo mantiene carga redondeada sin decimales raros`() {
+    fun `serie moderada con carga ligera redondea al salto cuando el paso supera 8 por ciento`() {
         val suggestion = WorkoutSetLoadAdaptation.suggestNextSetLoad(
-            priorSetsInSession = listOf(CompletedSet("s0", weight = 72.75, reps = 8, rir = 4)),
-            nextSet = ExerciseSet("s1", targetReps = 8, targetRIR = 3),
+            priorSetsInSession = listOf(CompletedSet("s0", weight = 15.0, reps = 12, rir = 3)),
+            nextSet = ExerciseSet("s1", targetReps = 12, targetRIR = 3),
+            previousPlannedSet = ExerciseSet("s0", targetReps = 12, targetRIR = 3),
             stepKg = 2.5,
         )
         assertNotNull(suggestion)
-        assertEquals(72.5, suggestion!!.weightKg, 0.0)
+        assertEquals(15.0, suggestion!!.weightKg, 0.0)
     }
 
     @Test

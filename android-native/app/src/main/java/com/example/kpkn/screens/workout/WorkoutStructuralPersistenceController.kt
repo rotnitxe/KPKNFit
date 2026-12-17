@@ -20,6 +20,7 @@ import com.example.kpkn.data.models.isEffectivelyUnilateral
 import com.example.kpkn.data.models.supersetGroupRefOrLegacyId
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.data.repository.LiveProgramEditCommit
+import com.example.kpkn.data.repository.withConfirmedExerciseReferences
 import com.example.kpkn.domain.exercises.resolvedCanonicalExerciseId
 import com.example.kpkn.domain.training.PlanMaterializer
 import com.example.kpkn.domain.training.ProgramProgressEngine
@@ -247,7 +248,28 @@ class WorkoutStructuralPersistenceController(
                     if (result.sourceMissing) {
                         return@commitLiveProgramLineageEditNow null
                     }
-                    if (result.program == latestProgram) {
+                    val programWithRefs = if (
+                        change is PendingStructuralChange.UpdateExercisePrescription &&
+                        (change.exerciseBefore?.reference1RM != change.exerciseAfter?.reference1RM ||
+                            change.exerciseBefore?.referenceTrainingMax != change.exerciseAfter?.referenceTrainingMax)
+                    ) {
+                        val updatedSourceEx = findSessionLocation(result.program, sessionId, state)
+                            ?.let { sourceSessionAtLocation(result.program, it) }
+                            ?.let { ports.sessionForActiveMode(it, change.activeMode) }
+                            ?.allExercises()
+                            ?.firstOrNull { it.id == change.exerciseId }
+                        if (updatedSourceEx != null) {
+                            repository.withConfirmedExerciseReferences(
+                                previous = latestProgram,
+                                updated = result.program,
+                                exercises = listOf(updatedSourceEx),
+                                nowMs = nowMs,
+                                sourceId = "live-reference:${change.operationId}",
+                                reason = "Referencia confirmada en entrenamiento",
+                            )
+                        } else result.program
+                    } else result.program
+                    if (programWithRefs == latestProgram) {
                         if (result.sourceMatched && result.skippedFutures == 0) {
                             alreadySynced = true
                         }
@@ -255,7 +277,7 @@ class WorkoutStructuralPersistenceController(
                     }
                     applyManualOverridesForChangedSessions(
                         before = latestProgram,
-                        after = result.program,
+                        after = programWithRefs,
                         reason = "Edición permanente en vivo",
                         nowMs = nowMs,
                         sourceSessionId = sessionId,
@@ -970,6 +992,10 @@ class WorkoutStructuralPersistenceController(
                     val slotBySourceId = buildMap {
                         change.setDeltas.forEach { d -> if (!d.targetPlannedSlotId.isNullOrBlank()) put(d.targetSetId, d.targetPlannedSlotId) }
                         change.setAdditions.forEach { a -> if (!a.plannedSlotId.isNullOrBlank()) put(a.sourceSetId, a.plannedSlotId) }
+                        change.setOrderIds.forEachIndexed { idx, srcId ->
+                            val slotId = change.setOrderSlotIds.getOrNull(idx)
+                            if (!slotId.isNullOrBlank()) put(srcId, slotId)
+                        }
                     }
                     if (isSourceOccurrence) {
                         val byId = sets.associateBy { it.id }
@@ -980,27 +1006,55 @@ class WorkoutStructuralPersistenceController(
                             sets.addAll(reordered + byId.values.filterNot { it.id in seenIds })
                         }
                     } else {
-                        val slotOrder = change.setOrderIds.mapNotNull { slotBySourceId[it] }
+                        val slotOrder = if (change.setOrderSlotIds.size == change.setOrderIds.size &&
+                            change.setOrderSlotIds.all { it.isNotBlank() }
+                        ) {
+                            change.setOrderSlotIds
+                        } else {
+                            change.setOrderIds.mapNotNull { slotBySourceId[it] }
+                        }
                         if (slotOrder.size == change.setOrderIds.size) {
                             val bySlot = sets.groupBy { it.plannedSlotId }
                             if (slotOrder.all { bySlot[it]?.size == 1 }) {
                                 val reordered = slotOrder.mapNotNull { bySlot[it]?.singleOrNull() }
                                 val seenIds = reordered.map { it.id }.toSet()
                                 if (reordered.isNotEmpty()) {
+                                    val remaining = sets.filterNot { it.id in seenIds }
                                     sets.clear()
-                                    sets.addAll(reordered + sets.filterNot { it.id in seenIds })
+                                    sets.addAll(reordered + remaining)
                                 }
                             }
                         }
                     }
                 }
                 modeSession.replaceExerciseById(targetExercise.id) { exercise ->
-                    applyExerciseLevelPrescriptionSnapshot(
+                    val updated = applyExerciseLevelPrescriptionSnapshot(
                         current = exercise.copy(sets = sets),
                         before = change.exerciseBefore,
                         after = change.exerciseAfter,
                         source = isSourceOccurrence,
                     )
+                    val block = updated.apreBlock
+                    if (block != null && (!isSourceOccurrence || block.setIds.any { id -> updated.sets.none { it.id == id } })) {
+                        val slotBySourceId = buildMap {
+                            change.setDeltas.forEach { d -> if (!d.targetPlannedSlotId.isNullOrBlank()) put(d.targetSetId, d.targetPlannedSlotId) }
+                            change.setAdditions.forEach { a -> if (!a.plannedSlotId.isNullOrBlank()) put(a.sourceSetId, a.plannedSlotId) }
+                            change.setOrderIds.forEachIndexed { idx, srcId ->
+                                val slotId = change.setOrderSlotIds.getOrNull(idx)
+                                if (!slotId.isNullOrBlank()) put(srcId, slotId)
+                            }
+                        }
+                        val targetBySlot = updated.sets.mapNotNull { s -> s.plannedSlotId?.let { it to s.id } }.toMap()
+                        val remappedIds = block.setIds.mapIndexedNotNull { pos, sourceSetId ->
+                            val direct = updated.sets.firstOrNull { it.id == sourceSetId }?.id
+                            val viaSlot = slotBySourceId[sourceSetId]?.let { targetBySlot[it] }
+                            val viaOrdinal = updated.sets.getOrNull(pos)?.id
+                            direct ?: viaSlot ?: viaOrdinal
+                        }
+                        if (remappedIds.size == block.setIds.size && remappedIds.distinct().size == remappedIds.size) {
+                            updated.copy(apreBlock = block.copy(setIds = remappedIds))
+                        } else updated
+                    } else updated
                 }
             }
         }
@@ -1674,6 +1728,19 @@ class WorkoutStructuralPersistenceController(
             com.example.kpkn.screens.sessioneditor.CatalogSelectionDraftBridge.consume(replacement.id)
         } else {
             null
+        }
+        val builtTemplate = replacementExerciseFor(
+            old = sourceExercise,
+            replacement = replacement,
+            selectedAspects = cachedReplacementSelection?.selectedAspects,
+            variantName = cachedReplacementSelection?.variantName,
+            variantGroupId = cachedReplacementSelection?.variantGroupId,
+            variantGroupName = cachedReplacementSelection?.variantGroupName,
+        )
+        val pendingSets = pendingReplacementSets(sourceExercise, builtTemplate, state.completedSets, state.omittedSetKeys)
+        if (pendingSets.isEmpty()) {
+            ports.onMutationRejected("Todas las series de este ejercicio ya están completadas.")
+            return
         }
         val updatedSession = withModeSession(base, state.activeMode) { activeSession ->
             activeSession.replaceExerciseById(exerciseId) { old ->

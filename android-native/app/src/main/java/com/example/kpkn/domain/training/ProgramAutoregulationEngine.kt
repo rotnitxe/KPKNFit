@@ -78,6 +78,8 @@ data class AmrapHit(
     val apreSet4LoadKg: Double? = null,
     /** true sólo cuando la decisión S3 fue aplicada y S4 conserva esa carga. */
     val apreSet4Applied: Boolean = false,
+    /** Salto de peso configurado en el bloque APRE (si existe). */
+    val apreIncrementKg: Double? = null,
 ) {
     /** true si la serie es un calibrador de «próximas sesiones»: su canal es la propuesta de TM del programa. */
     val isNextSessionsCalibrator: Boolean
@@ -783,10 +785,12 @@ object ProgramAutoregulationEngine {
                         // no se recaptura con la configuración actual para "convertirlo" en una captura nueva.
                         val captureIdentityConflicts = (storedCapture != null && !storedIdentityMatches) || !recordedContextMatches
                         // Si existe un snapshot real y compatible, su incremento de material manda sobre la regla;
-                        // sólo los registros sin snapshot usan el incremento de receta.
-                        val incrementKg = storedCapture?.takeIf { storedIdentityMatches }?.incrementKg
-                            ?: (recipe?.progression as? ProgressionRule.ApreXrm)?.incrementKg
-                            ?: Apre.DEFAULT_INCREMENT_KG
+                        // luego el salto configurado en el bloque APRE; si no, la receta.
+                        val incrementKg = Apre.resolveBlockIncrementKg(
+                            blockIncrementKg = storedCapture?.takeIf { storedIdentityMatches }?.incrementKg
+                                ?: exercise.apreBlock?.incrementKg,
+                            recipeIncrementKg = (recipe?.progression as? ProgressionRule.ApreXrm)?.incrementKg,
+                        )
                         val apreCapture = if (captureIdentityConflicts || !storedSourceMatches || prescribedIndex < 0 ||
                             pair.performed.setIndex?.let { it != prescribedIndex } == true) null else
                             captureApreXrm(
@@ -820,6 +824,7 @@ object ProgramAutoregulationEngine {
                             apreXrmCapture = apreCapture,
                             sourceExerciseId = exercise.id,
                             isApreBlock = isApreBlock,
+                            apreIncrementKg = incrementKg,
                         )
                     }
             }

@@ -195,6 +195,10 @@ class MainActivity : ComponentActivity() {
             )
             pendingDeepLinkRoute.value = launchRequest?.route
             pendingSharedNutritionText.value = launchRequest?.sharedText
+            if (launchRequest != null) {
+                intent?.data = null
+                intent?.removeExtra(com.example.kpkn.navigation.LaunchIntentResolver.EXTRA_NUTRITION_ACTION)
+            }
         }
 
         // Initialize each repository independently before setContent so one failure does not skip the rest.
@@ -328,6 +332,8 @@ class MainActivity : ComponentActivity() {
         
         if (!deepLinkRoute.isNullOrBlank()) {
             telemetryHelper.logDeepLinkOpen(deepLinkRoute)
+            intent.data = null
+            intent.removeExtra(com.example.kpkn.navigation.LaunchIntentResolver.EXTRA_NUTRITION_ACTION)
         }
         
         val shared = com.example.kpkn.navigation.LaunchIntentResolver.sharedText(intent)
@@ -467,6 +473,7 @@ private fun resolveRouteTemplate(route: String?, arguments: android.os.Bundle?):
 
 private const val PERMISSION_UI_PREFS = "kpkn_permission_ui_prefs"
 private const val KEY_NOTIF_RATIONALE_DISMISSED = "notif_rationale_dismissed"
+private const val WORKOUT_ENTRY_COMPLETED_KEY = "kpkn.workout_entry_completed"
 
 @Composable
 fun KPKNApp(
@@ -626,18 +633,33 @@ fun KPKNApp(
     LaunchedEffect(pendingDeepLinkRoute, settings.onboardingCompleted, currentRoute, resolvedRoute) {
         val route = pendingDeepLinkRoute ?: return@LaunchedEffect
         if (currentRoute == null || !settings.onboardingCompleted || currentRoute.startsWith(KpknRoute.SetupWizard.SETUP_ROUTES_BASE)) return@LaunchedEffect
-        if (route != resolvedRoute && route != currentRoute) {
+        val targetRoute = if (route.startsWith("workout/")) {
+            val repo = ProgramRepository.getInstance()
+            if (!repo.isReady.value) repo.isReady.first { it }
+            val parts = route.removePrefix("workout/").split("/")
+            val targetProgramId = Uri.decode(parts.getOrNull(0).orEmpty())
+            val targetSessionId = Uri.decode(parts.getOrNull(1).orEmpty())
+            val activeOngoing = repo.ongoingWorkout.value
+            val isStillLive = activeOngoing != null &&
+                activeOngoing.programId == targetProgramId &&
+                activeOngoing.session.id == targetSessionId &&
+                activeOngoing.logAlreadyWrittenId.isNullOrBlank()
+            if (isStillLive) route else KpknRoute.Home.route
+        } else {
+            route
+        }
+        if (targetRoute != resolvedRoute && targetRoute != currentRoute) {
             runCatching {
-                navController.navigate(route) {
+                navController.navigate(targetRoute) {
                     launchSingleTop = true
-                    restoreState = true
+                    restoreState = targetRoute != KpknRoute.Home.route
                 }
             }.onFailure { error ->
                 KpknDiagnosticLogger.exception(
                     namespace = "app",
                     name = "deeplink_navigation_failed",
                     error = error,
-                    fields = mapOf("route" to route),
+                    fields = mapOf("route" to targetRoute),
                 )
                 runCatching {
                     navController.navigate(KpknRoute.Home.route) { launchSingleTop = true }
@@ -909,7 +931,7 @@ fun KPKNApp(
                 } else {
                     null
                 },
-                KpknBottomBarItem(KpknRoute.BodyProgress.route, stringResource(R.string.nav_body), KpknLineIcons.Body),
+                KpknBottomBarItem(KpknRoute.BodyProgress.route, stringResource(R.string.nav_body), KpknLineIcons.Person),
             )
             MeasuredKpknBottomDock(
                 hazeState = hazeState,
@@ -1935,6 +1957,22 @@ private fun KPKNNavGraph(
         composable(KpknRoute.Workout.route) { backStack ->
             val programId = backStack.arguments?.getString(KpknRoute.Workout.ARG_PROGRAM_ID) ?: ""
             val sessionId = backStack.arguments?.getString(KpknRoute.Workout.ARG_SESSION_ID) ?: ""
+            val entryAlreadyEnded by backStack.savedStateHandle
+                .getStateFlow(WORKOUT_ENTRY_COMPLETED_KEY, false)
+                .collectAsState()
+            if (entryAlreadyEnded) {
+                LaunchedEffect(Unit) {
+                    navController.navigate(KpknRoute.Home.route) {
+                        popUpTo(navController.graph.id) {
+                            inclusive = true
+                            saveState = false
+                        }
+                        launchSingleTop = true
+                        restoreState = false
+                    }
+                }
+                return@composable
+            }
             val catalogResultJson by backStack.savedStateHandle
                 .getStateFlow<String?>(CatalogSavedStateKeys.RESULT, null)
                 .collectAsState()
@@ -1957,10 +1995,18 @@ private fun KPKNNavGraph(
                 sessionId = sessionId,
                 onBack = { navController.popBackStack() },
                 onComplete = {
+                    backStack.savedStateHandle[WORKOUT_ENTRY_COMPLETED_KEY] = true
                     navController.navigate(KpknRoute.Home.route) {
-                        popUpTo(KpknRoute.Home.route) { inclusive = false }
+                        popUpTo(navController.graph.id) {
+                            inclusive = true
+                            saveState = false
+                        }
                         launchSingleTop = true
+                        restoreState = false
                     }
+                },
+                onSessionEndedDurable = {
+                    backStack.savedStateHandle[WORKOUT_ENTRY_COMPLETED_KEY] = true
                 },
                 onNavigateToWikiLab = {},
                 onOpenCatalog = { request ->

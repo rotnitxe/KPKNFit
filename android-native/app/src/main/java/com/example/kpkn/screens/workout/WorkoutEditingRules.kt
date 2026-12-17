@@ -132,11 +132,13 @@ object WorkoutEditingRules {
             TrainingMode.RM -> set.copy(
                 unitModeV2 = UnitModeV2.REPS,
                 targetReps = set.targetReps ?: set.plannedTargetV2?.roundToInt(),
-                targetRepsRange = null,
+                targetRepsRange = set.targetRepsRange,
                 targetDuration = null,
                 plannedTargetV2 = null,
-                targetPercentageRM = (set.targetPercentageRM ?: 75.0).coerceIn(40.0, 100.0)
-                    .let { kotlin.math.round(it * 100.0) / 100.0 },
+                targetPercentageRM = (set.targetPercentageRM ?: 75.0).let { raw ->
+                    if (set.loadBasis == com.example.kpkn.data.protocols.LoadBasis.PERCENT_TM) raw.coerceAtLeast(1.0)
+                    else raw.coerceIn(40.0, 100.0)
+                }.let { kotlin.math.round(it * 100.0) / 100.0 },
             )
             TrainingMode.SOLO_RPE -> set.copy(
                 unitModeV2 = UnitModeV2.REPS,

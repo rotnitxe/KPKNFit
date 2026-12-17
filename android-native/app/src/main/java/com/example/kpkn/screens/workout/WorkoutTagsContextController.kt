@@ -163,9 +163,11 @@ class WorkoutTagsContextController(
                 } else {
                     it.activeContextProfileByExerciseId
                 },
-                exerciseTags = tagName?.let { name ->
-                    it.exerciseTags + (exercise.id to name)
-                } ?: it.exerciseTags,
+                exerciseTags = if (makeActive && tagName != null) {
+                    it.exerciseTags + (exercise.id to tagName)
+                } else {
+                    it.exerciseTags
+                },
                 activeTagsByExercise = if (tagIds.isNotEmpty()) {
                     it.activeTagsByExercise + (exercise.id to tagIds)
                 } else {
@@ -187,7 +189,9 @@ class WorkoutTagsContextController(
         val exercise = ports.visibleExercises(state).firstOrNull { it.id == exerciseId }
             ?: return CreateTagResult.InvalidName
         val exKey = ports.canonicalExerciseKey(exercise)
-        val normalizedName = name.trim().ifBlank { setup?.machineBrand?.trim().orEmpty() }
+        val normalizedName = name.trim()
+            .ifBlank { setup?.machineBrand?.trim().orEmpty() }
+            .replace(Regex("\\s+"), " ")
         if (normalizedName.isBlank()) return CreateTagResult.InvalidName
         val existingForEx = mergedTagsForExercise(exerciseId, exKey)
         val candidateBrand = setup?.machineBrand
@@ -196,7 +200,7 @@ class WorkoutTagsContextController(
             WorkoutTagResolver.identityMatches(existing.name, existingBrand, normalizedName, candidateBrand)
         }
         if (duplicate != null) return CreateTagResult.Duplicate(duplicate.name)
-        val wasEmpty = existingForEx.isEmpty()
+        val hadOnlyDefaultOrEmpty = existingForEx.isEmpty() || existingForEx.all { it.isDefault }
         val now = Instant.now().toString()
         val tag = WorkoutTagResolver.withNormalized(
             WorkoutTag(
@@ -212,10 +216,11 @@ class WorkoutTagsContextController(
         )
         persistTag(tag)
         replaceTags(exKey) { current -> current + tag }
-        persistOngoingState()
+        if (setup != null && (setup.machineBrand != null || setup.baseLoadKg != null || setup.setupNotes != null)) {
+            upsertTagSetup(exerciseId, tag.id, setup, makeActive = false)
+        }
         selectMainTag(exerciseId, tag.id)
-        upsertTagSetup(exerciseId, tag.id, setup ?: TagSetupInput(), makeActive = true)
-        val untagged = if (wasEmpty && !ownsUntaggedHistory) {
+        val untagged = if (hadOnlyDefaultOrEmpty && !ownsUntaggedHistory) {
             ports.untaggedSessionCount(exercise, listOf(tag))
         } else {
             0
@@ -297,6 +302,7 @@ class WorkoutTagsContextController(
             repository.deleteContextProfile("$exKey|tag|$tagId")
         }
         repository.deleteWorkoutTag(tagId)
+        val deletedTagSuffix = "#tag#$tagId"
         updateState {
             it.copy(
                 userCreatedTags = it.userCreatedTags + (exKey to existingForEx),
@@ -306,10 +312,16 @@ class WorkoutTagsContextController(
                 activeTagsByExercise = it.activeTagsByExercise.mapValues { (exId, tagIds) ->
                     if (exId == exerciseId) tagIds.filter { id -> id != tagId } else tagIds
                 },
-                exerciseTags = if (tagName != null && state.exerciseTags[exerciseId] == tagName) {
+                exerciseTags = if (tagName != null && it.exerciseTags[exerciseId] == tagName) {
                     it.exerciseTags - exerciseId
                 } else {
                     it.exerciseTags
+                },
+                manualLoadOverrides = it.manualLoadOverrides.filterKeys { key ->
+                    !(key.startsWith("${exerciseId}_") && key.endsWith(deletedTagSuffix))
+                },
+                setDrafts = it.setDrafts.filterKeys { key ->
+                    !(key.startsWith("${exerciseId}_") && key.endsWith(deletedTagSuffix))
                 },
             )
         }
@@ -333,7 +345,7 @@ class WorkoutTagsContextController(
         val exercise = ports.visibleExercises(state).firstOrNull { it.id == exerciseId }
             ?: return RenameTagResult.NotFound
         val exKey = ports.canonicalExerciseKey(exercise)
-        val trimmedName = newName.trim()
+        val trimmedName = newName.trim().replace(Regex("\\s+"), " ")
         if (trimmedName.isBlank()) return RenameTagResult.InvalidName
         val oldTag = mergedTagsForExercise(exerciseId, exKey).firstOrNull { it.id == tagId }
             ?: return RenameTagResult.NotFound
@@ -371,7 +383,7 @@ class WorkoutTagsContextController(
             exerciseId = exerciseId,
             tagId = tagId,
             setup = TagSetupInput(
-                machineBrand = existingProfile?.machineBrand,
+                machineBrand = targetBrand,
                 baseLoadKg = existingProfile?.baseLoadKg ?: existingProfile?.setupDetails?.baseLoadKg,
                 setupNotes = existingProfile?.notes ?: existingProfile?.setupDetails?.equipmentNotes,
             ),

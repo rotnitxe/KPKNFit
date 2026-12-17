@@ -52,6 +52,7 @@ internal fun AmrapSetFocus(
     fixedUnilateralSide: String? = null,
     /** Abre la hoja de la carga inteligente (la cifra de carga es su botón). */
     onOpenSmartLoad: (() -> Unit)? = null,
+    canDisableAmrap: Boolean = false,
     onUpdate: ((ExerciseSet) -> ExerciseSet) -> Unit,
 ) {
     val previewExercise = if (fixedUnilateralSide == null) exercise else exercise.copy(sets = exercise.sets.map { current ->
@@ -116,6 +117,25 @@ internal fun AmrapSetFocus(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(if (calibrator) "AMRAP calibrador" else "AMRAP", style = edText(13f, FontWeight.SemiBold, EdColors.ink, 16f), maxLines = 1)
+                }
+            }
+            if (canDisableAmrap) {
+                Row(modifier = Modifier.padding(top = 8.dp)) {
+                    EdNumberPill(
+                        text = "Cambiar esta serie a Reps normales",
+                        on = false,
+                        onClick = {
+                            onUpdate { current ->
+                                current.copy(
+                                    purpose = SetPurpose.NONE,
+                                    targetReps = current.targetReps ?: current.amrapMinimumReps ?: 8,
+                                    amrapMinimumReps = null,
+                                    calibrationScope = null,
+                                    intensityMode = current.intensityMode?.takeUnless { it == IntensityMode.AMRAP },
+                                )
+                            }
+                        },
+                    )
                 }
             }
         }

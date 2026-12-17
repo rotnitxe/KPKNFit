@@ -99,7 +99,11 @@ internal fun applyVoiceEditPatch(current: CompletedSet, patch: VoiceSetEditPatch
         }.roundedLoad()
         set = set.copy(
             weight = normalized,
-            originalLoad = requestedInput.takeIf { current.originalLoad != null },
+            originalLoad = if (loadMode == LoadModeV2.LASTRE || loadMode == LoadModeV2.ASSISTED) {
+                requestedInput
+            } else {
+                requestedInput.takeIf { current.originalLoad != null }
+            },
         )
         nextPayload = nextPayload?.let { recorded ->
             if (loadMode == LoadModeV2.ASSISTED) {
@@ -145,28 +149,34 @@ internal fun applyVoiceEditPatch(current: CompletedSet, patch: VoiceSetEditPatch
     if (intensity != null) {
         when (patch.intensityKind) {
             WorkoutVoiceIntensityKind.RPE -> {
+                val keepFailure = intensity >= 10.0 && current.isFailure
                 set = set.copy(
                     rpe = intensity,
                     rir = null,
+                    isFailure = keepFailure,
                     actualIntensityMode = IntensityMode.RPE,
                     actualIntensityValue = intensity,
                 )
                 nextPayload = nextPayload?.copy(
                     actualIntensityMode = IntensityMode.RPE,
                     actualIntensityValue = intensity,
+                    reachedFailure = keepFailure,
                 )
             }
             WorkoutVoiceIntensityKind.RIR -> {
                 val reserve = intensity.toInt().coerceAtLeast(0)
+                val keepFailure = reserve == 0 && current.isFailure
                 set = set.copy(
                     rpe = null,
                     rir = reserve,
+                    isFailure = keepFailure,
                     actualIntensityMode = IntensityMode.RIR,
                     actualIntensityValue = reserve.toDouble(),
                 )
                 nextPayload = nextPayload?.copy(
                     actualIntensityMode = IntensityMode.RIR,
                     actualIntensityValue = reserve.toDouble(),
+                    reachedFailure = keepFailure,
                 )
             }
             WorkoutVoiceIntensityKind.PERCENT_RM, null -> Unit

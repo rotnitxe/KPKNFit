@@ -24,6 +24,10 @@ internal interface RestTimerAlertSink {
 
     fun cancelRestAlerts()
 
+    fun cancelRestAlerts(cancelFinished: Boolean) {
+        cancelRestAlerts()
+    }
+
     fun onPrealert(expectedTimerId: String?) = Unit
 }
 
@@ -49,7 +53,11 @@ private class WorkoutRestAlertSinkAdapter(
     }
 
     override fun cancelRestAlerts() {
-        manager.cancelRestAlerts()
+        manager.cancelRestAlerts(cancelFinished = false)
+    }
+
+    override fun cancelRestAlerts(cancelFinished: Boolean) {
+        manager.cancelRestAlerts(cancelFinished = cancelFinished)
     }
 
     override fun onPrealert(expectedTimerId: String?) = manager.onPrealertInApp(expectedTimerId)
@@ -156,11 +164,11 @@ class RestTimerController private constructor(
         scheduledEndMs.takeIf { it > 0L }?.let { nowMs + (it - monotonicClock()) }
 
     /** Cancels jobs/alarms without applying pending feedback/finish side-effects. */
-    fun abortHard() {
+    fun abortHard(cancelFinished: Boolean = false) {
         timerJob?.cancel()
         timerJob = null
         timerGeneration += 1
-        alertSink.cancelRestAlerts()
+        alertSink.cancelRestAlerts(cancelFinished = cancelFinished)
         activeRestTimerId = null
         scheduledEndMs = 0L
         com.example.kpkn.services.workout.RestEndSignal.endsAtMs = 0L

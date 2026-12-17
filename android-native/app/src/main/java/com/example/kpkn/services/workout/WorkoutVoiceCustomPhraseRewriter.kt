@@ -17,17 +17,23 @@ object WorkoutVoiceCustomPhraseRewriter {
         normalizedTranscript: String,
         phrases: List<CustomIntensityPhrase>,
     ): String {
+        if (normalizedTranscript.isBlank() || phrases.isEmpty()) return normalizedTranscript
+        val sorted = phrases
+            .mapNotNull { phrase ->
+                val raw = phrase.phrase.trim()
+                if (raw.length < 4) return@mapNotNull null
+                val target = normalize(raw).takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                target to phrase
+            }
+            .sortedByDescending { it.first.length }
         var result = normalizedTranscript
-        for (phrase in phrases) {
-            val raw = phrase.phrase.trim()
-            if (raw.length < 4) continue
-            val target = normalize(raw)
-            if (target.isBlank()) continue
+        for ((target, phrase) in sorted) {
+            val finiteValue = phrase.value?.takeIf { it.isFinite() }
             val replacement = when (phrase.kind.uppercase()) {
                 "FALLO" -> "al fallo"
-                "RPE" -> phrase.value?.let { "rpe ${it.toTrimmedNumberString()}" } ?: continue
-                "RIR" -> phrase.value?.let { "rir ${it.toTrimmedNumberString()}" } ?: continue
-                "PERCENT_RM" -> phrase.value?.let { "porcentaje ${it.toTrimmedNumberString()}" } ?: continue
+                "RPE" -> finiteValue?.let { "rpe ${it.toTrimmedNumberString()}" } ?: continue
+                "RIR" -> finiteValue?.let { "rir ${it.toTrimmedNumberString()}" } ?: continue
+                "PERCENT_RM" -> finiteValue?.let { "porcentaje ${it.toTrimmedNumberString()}" } ?: continue
                 else -> continue
             }
             if (result.contains(target)) {

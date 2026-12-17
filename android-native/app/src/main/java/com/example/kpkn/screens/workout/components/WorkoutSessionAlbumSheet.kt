@@ -161,6 +161,12 @@ internal fun WorkoutMediaPreviewDialog(
                 val videoFile = file
                 if (media.kind == WorkoutMediaKind.VIDEO && videoFile != null) {
                     WorkoutVideoPlayer(file = videoFile, modifier = Modifier.fillMaxSize(), poseOverlayEnabled = poseOverlayEnabled, poseSidecarPath = media.poseTrackPath)
+                } else if (media.kind == WorkoutMediaKind.VIDEO) {
+                    Text(
+                        "No se encontró el archivo de video.",
+                        style = KpknType.caption,
+                        color = WizardColors.textMuted,
+                    )
                 } else {
                     LocalMediaImage(
                         source = rememberLocalMediaImageSource(file ?: previewFile), contentDescription = media.exerciseName,
@@ -168,23 +174,26 @@ internal fun WorkoutMediaPreviewDialog(
                             scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
                         }, contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                     )
-
+                }
+            }
             if (media.kind == WorkoutMediaKind.VIDEO && onOpenAnalysis != null) {
                 val repository = remember { com.example.kpkn.data.repository.VideoAnalysisRepository.getInstance() }
                 val analysis by remember(media.id, repository) { repository.observeByMedia(media.id) }
                     .collectAsStateWithLifecycle(initialValue = null)
-                com.example.kpkn.ui.design.KpknTextAction(
-                    if (analysis == null) "Analizar técnica" else "Ver análisis",
-                    onClick = {
-                        analysisScope.launch {
-                            if (analysis == null) repository.requestAnalysis(media.id)
-                            onDismiss()
-                            onOpenAnalysis(media.id)
-                        }
-                    },
-                )
-            }
-
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    com.example.kpkn.ui.design.KpknTextAction(
+                        if (analysis == null) "Analizar técnica" else "Ver análisis",
+                        onClick = {
+                            analysisScope.launch {
+                                if (analysis == null) repository.requestAnalysis(media.id)
+                                onDismiss()
+                                onOpenAnalysis(media.id)
+                            }
+                        },
+                    )
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

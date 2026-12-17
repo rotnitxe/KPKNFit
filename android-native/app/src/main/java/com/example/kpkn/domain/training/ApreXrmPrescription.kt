@@ -65,8 +65,12 @@ fun consumeApreXrmReferences(exercise: Exercise, references: List<PlanLoadRefere
         val ref = ExerciseLoadReferenceStore.resolve(candidates, identity) ?: return@fold current
         val source = ref.metadata?.sourceSetId ?: return@fold current
         val context = plannedApreContext(current, current.sets[block.fourthIndex], ref.side)
+        val resolvedIncrement = Apre.resolveBlockIncrementKg(
+            blockIncrementKg = current.apreBlock?.incrementKg,
+            recipeIncrementKg = ref.metadata?.loadIncrementKg,
+        )
         applyApreXrmToExercise(current, ApreXrmCapture(current.id, source, context, ref,
-            ref.metadata?.loadIncrementKg?.takeIf { it.isFinite() && it > 0.0 } ?: Apre.DEFAULT_INCREMENT_KG,
+            resolvedIncrement,
             current.recipeDayId, current.recipeSlotId))
     }
 }

@@ -1,5 +1,6 @@
 package com.example.kpkn.screens.home
 
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
@@ -14,6 +15,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,8 +35,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -63,6 +67,7 @@ import com.example.kpkn.data.models.NutritionLog
 import com.example.kpkn.data.models.NutritionStatus
 import com.example.kpkn.data.repository.NutritionRepository
 import com.example.kpkn.data.preferences.monthlySummaryStore
+import com.example.kpkn.data.profile.ProfilePhotoStore
 import com.example.kpkn.data.repository.ProgramRepository
 import com.example.kpkn.screens.nutrition.NutritionViewModel
 import com.example.kpkn.screens.nutrition.components.FoodLoggerDrawer
@@ -205,7 +210,14 @@ fun HomeScreen(
     val programLine = remember(uiState.todaySessions, activeProgram, todayDate) {
         HomeWeekResolver.programLine(activeProgram, uiState.todaySessions, todayDate)
     }
-    val mastheadState = remember(uiState.userName, uiState.greeting, programLine, todayDate) {
+    val context = LocalContext.current
+    val photoVersion by ProfilePhotoStore.version.collectAsState()
+    val avatar: Bitmap? by produceState<Bitmap?>(initialValue = null, settings.profilePicture, photoVersion) {
+        value = withContext(Dispatchers.IO) {
+            ProfilePhotoStore.loadBitmap(context, settings.profilePicture)
+        }
+    }
+    val mastheadState = remember(uiState.userName, uiState.greeting, programLine, todayDate, avatar) {
         HomeMastheadState(
             dateLine = homeDateLine(todayDate),
             // El saludo llega como «¡Buenos días»: sin «¡» ni «!», y el nombre va aparte.
@@ -213,11 +225,11 @@ fun HomeScreen(
             name = uiState.userName,
             initial = uiState.userName.firstOrNull()?.uppercaseChar()?.toString() ?: "?",
             program = programLine,
+            avatar = avatar,
         )
     }
     // Invitación suave y scrollers de Inicio viven dentro de HomeWithProgram (no bloquea el primer cuadro).
     val nutritionLogs by nutritionRepo.nutritionLogs.collectAsState()
-    val context = LocalContext.current
     LaunchedEffect(uiState.activeProgramId) {
         viewModel.loadFeedbacks(context)
         viewModel.loadWellbeing(context)
@@ -307,6 +319,7 @@ fun HomeScreen(
             modifier = Modifier,
             greeting = uiState.greeting,
             userName = uiState.userName,
+            avatar = avatar,
             greetingProgress = greetingProgress,
             sessionProgress = sessionProgress,
              nutritionProgress = if (showNutrition) nutritionProgress else 0f,
@@ -945,6 +958,7 @@ internal fun HomeTopBar(
     modifier: Modifier = Modifier,
     greeting: String,
     userName: String,
+    avatar: Bitmap? = null,
     @Suppress("UNUSED_PARAMETER") greetingProgress: Float,
     sessionProgress: Float,
     nutritionProgress: Float,
@@ -1106,6 +1120,7 @@ internal fun HomeTopBar(
                     }
                     HomeBarAvatar(
                         userName = userName,
+                        avatar = avatar,
                         onClick = onNavigateToProfile,
                         modifier = Modifier.graphicsLayer {
                             alpha = avatarIn
@@ -1201,11 +1216,16 @@ private fun HomeBarInkAction(icon: ImageVector, contentDescription: String, onCl
 }
 
 /**
- * Avatar de la isla: círculo de 36 dp con filete y la inicial del nombre, en una zona táctil de 48 dp. Abre Perfil. Sin nombre
- * muestra la silueta KPKN Line.
+ * Avatar de la isla: círculo de 36 dp con filete y la foto de perfil o la inicial del nombre, en una zona táctil de 48 dp.
+ * Abre Perfil. Sin nombre ni foto muestra la silueta KPKN Line.
  */
 @Composable
-private fun HomeBarAvatar(userName: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun HomeBarAvatar(
+    userName: String,
+    avatar: Bitmap?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val initial = userName.trim().firstOrNull()?.uppercase().orEmpty()
     Box(
         modifier = modifier
@@ -1222,7 +1242,14 @@ private fun HomeBarAvatar(userName: String, onClick: () -> Unit, modifier: Modif
                 .border(1.dp, WizardColors.glassBorder, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            if (initial.isNotEmpty()) {
+            if (avatar != null) {
+                Image(
+                    bitmap = avatar.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            } else if (initial.isNotEmpty()) {
                 Text(text = initial, style = HomeTypography.avatarInitial, color = WizardColors.text)
             } else {
                 Icon(

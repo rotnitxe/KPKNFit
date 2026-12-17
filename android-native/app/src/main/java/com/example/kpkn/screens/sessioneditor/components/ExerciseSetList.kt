@@ -105,12 +105,21 @@ internal fun ExerciseSetList(
     val unilateral = exercise.isEffectivelyUnilateral()
     val orderedSides = if (exercise.unilateralSideOrder == UnilateralSideOrder.RIGHT_LEFT) listOf("R", "L") else listOf("L", "R")
     val sharedSides = exercise.unilateralIntensityMode == UnilateralIntensityMode.SHARED
-    val predictedWeights = remember(exercise.trainingMode, exercise.reference1RM, exercise.referenceTrainingMax, exercise.smartLoadBasis, exercise.loadReference, exercise.prFor1RM, exercise.sets) {
+    val predictedWeights = remember(
+        exercise.trainingMode,
+        exercise.reference1RM,
+        exercise.referenceTrainingMax,
+        exercise.smartLoadBasis,
+        exercise.loadReference,
+        exercise.prFor1RM,
+        exercise.apreBlock,
+        exercise.sets,
+    ) {
         buildMap<Pair<String, String?>, Double?> {
             exercise.sets.forEach { set ->
                 put(set.id to null, com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, null))
-                put(set.id to "L", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.leftTarget))
-                put(set.id to "R", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.rightTarget))
+                put(set.id to "L", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.leftTarget, side = "L"))
+                put(set.id to "R", com.example.kpkn.domain.calculations.calculateSuggestedLoadForTarget(exercise, set, set.rightTarget, side = "R"))
             }
         }
     }

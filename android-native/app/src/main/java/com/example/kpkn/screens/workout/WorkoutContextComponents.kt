@@ -268,8 +268,14 @@ internal fun WorkoutExerciseSetupContent(
     exerciseTag: String? = null,
 ) {
     var showNewProfileDialog by remember { mutableStateOf(false) }
-    var hasSetupChanges by remember { mutableStateOf(false) }
     val activeProfile = remember(activeProfileId, profiles) { profiles.firstOrNull { it.id == activeProfileId } }
+    val resolvedTagId = remember(exerciseTag, activeProfile) {
+        activeProfile?.tagId?.takeIf { it.isNotBlank() }
+            ?: exerciseTag?.takeIf { it.isNotBlank() }?.let { token ->
+                profiles.firstOrNull { it.setupLabel == token || it.tagId == token }?.tagId ?: token
+            }
+    }
+    var hasSetupChanges by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (profiles.isNotEmpty()) {
@@ -378,7 +384,7 @@ internal fun WorkoutExerciseSetupContent(
                         )
                         onSaveProfile(
                             activeProfile.copy(
-                                tagId = activeProfile.tagId ?: exerciseTag,
+                                tagId = activeProfile.tagId ?: resolvedTagId,
                                 baseLoadKg = mirrored.baseLoadKg,
                                 barWeightKg = mirrored.barWeightKg,
                                 setupDetails = mirrored,
@@ -462,7 +468,7 @@ internal fun WorkoutExerciseSetupContent(
                         WorkoutContextProfile(
                             id = java.util.UUID.randomUUID().toString(),
                             exerciseKey = "",
-                            tagId = exerciseTag,
+                            tagId = resolvedTagId,
                             setupDetails = mirroredSetup,
                             machineBrand = currentMachine.ifBlank { null },
                             baseLoadKg = mirroredSetup.baseLoadKg,
@@ -509,7 +515,7 @@ internal fun WorkoutExerciseSetupContent(
                                 id = java.util.UUID.randomUUID().toString(),
                                 exerciseKey = "", // Will be set by VM
                                 setupLabel = newLabel.ifBlank { "Nuevo Setup" },
-                                tagId = exerciseTag,
+                                tagId = resolvedTagId,
                                 setupDetails = mirroredSetup,
                                 baseLoadKg = mirroredSetup.baseLoadKg,
                                 barWeightKg = mirroredSetup.barWeightKg,

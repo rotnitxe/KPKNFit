@@ -126,7 +126,23 @@ class SessionEditorViewModel(
 
     internal fun saveWorkoutTag(tag: WorkoutTag) = repository.upsertWorkoutTag(tag)
 
-    internal fun deleteWorkoutTag(tagId: String) = repository.deleteWorkoutTag(tagId)
+    internal fun deleteWorkoutTag(tagId: String) {
+        val exerciseKey = repository.workoutTags.value[tagId]?.exerciseKey
+        repository.deleteWorkoutTag(tagId)
+        if (!exerciseKey.isNullOrBlank()) {
+            repository.getContextProfilesForExercise(exerciseKey)
+                .filter { it.tagId == tagId }
+                .forEach { repository.deleteContextProfile(it.id) }
+        }
+        updateSession { session ->
+            fun clearTag(ex: Exercise): Exercise =
+                if (ex.workoutTagId == tagId) ex.copy(workoutTagId = null) else ex
+            session.copy(
+                exercises = session.exercises.map(::clearTag),
+                parts = session.parts.map { part -> part.copy(exercises = part.exercises.map(::clearTag)) },
+            )
+        }
+    }
 
     internal fun saveSharedLoadReferences(exercise: Exercise): Exercise {
         val configurationId = sharedLoadConfigurationId(exercise) ?: return exercise

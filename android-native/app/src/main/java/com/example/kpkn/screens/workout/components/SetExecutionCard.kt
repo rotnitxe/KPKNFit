@@ -981,6 +981,7 @@ internal fun SetInputCardV2(
     persistedLoadModeBySet: Map<String, LoadModeV2> = emptyMap(),
     persistedLoadModeByExercise: Map<String, LoadModeV2> = emptyMap(),
     activeTag: String? = null,
+    canInheritAuthoredLoad: Boolean = true,
     activeSide: String? = null,
     sideLocked: Boolean = false,
     rmSuggestedWeight: Double? = null,
@@ -1085,6 +1086,7 @@ internal fun SetInputCardV2(
         calibrationWeight != null -> calibrationWeight.toLiveNumberString()
         exercise.trainingMode == TrainingMode.SOLO_RPE -> ""
         suggestedWeightText != null -> suggestedWeightText
+        !canInheritAuthoredLoad -> ""
         currentSet.targetPercentageRM != null -> {
             val baseText = liveRmValues(
                 exercise = exercise,
@@ -1193,7 +1195,7 @@ internal fun SetInputCardV2(
     val draftValueText = restoredDraft?.takeIf { it.isDirty && it.valueText != null }?.valueText
     val volumeReplacedTechnique = currentSet.techniqueScope() == SetTechniqueScope.VOLUME_REPLACED
     val initialTechniqueWeight = if (volumeReplacedTechnique) {
-        (currentSet.weight?.takeIf { it > 0 } ?: suggestedWeightText?.toDoubleOrNull()?.takeIf { it > 0 })?.toLiveNumberString()
+        (currentSet.weight?.takeIf { it > 0 } ?: suggestedWeightText?.replace(',', '.')?.toDoubleOrNull()?.takeIf { it > 0 })?.toLiveNumberString()
     } else null
     // Marked chains already store one three-rep follow-up per set.  An inline
     // editor plan still needs the original main-set target; its three-rep
@@ -1498,6 +1500,8 @@ internal fun SetInputCardV2(
         calibrationWeight.toLiveNumberString()
     } else if (suggestedGhostWeight != null) {
         suggestedGhostWeight.toLiveNumberString()
+    } else if (!canInheritAuthoredLoad) {
+        null
     } else if (liveMode == LiveSetCardMode.RM) {
         rmValues.weight?.toLiveNumberString()
             ?: sidePlanWeight?.takeIf { it > 0 }?.let {
@@ -1617,8 +1621,8 @@ internal fun SetInputCardV2(
         }
         if (panelRequest != null) onPanelRequestConsumed()
     }
-    var setNoteText by remember(exercise.id, setIndex, sideKey) {
-        mutableStateOf(restoredDraft?.notes.orEmpty())
+    var setNoteText by remember(exercise.id, setIndex, sideKey, activeTag, sessionCompletedSet) {
+        mutableStateOf(restoredDraft?.notes ?: sessionCompletedSet?.notes.orEmpty())
     }
     var loadModeMenuExpanded by remember(exercise.id, setIndex, sideKey) { mutableStateOf(false) }
     var dropSets by remember(exercise.id, setIndex, sideKey) {
@@ -2206,13 +2210,13 @@ internal fun SetInputCardV2(
             label = "KG",
             title = "Carga · kg",
             initialValue = reportWeightText.ifBlank {
-                plannedWeightGhost ?: thisSessionPreviousWorkingWeight?.takeIf { it > 0.0 }?.toLiveNumberString().orEmpty()
+                plannedWeightGhost ?: thisSessionPreviousWorkingWeight?.takeIf { it > 0.0 && canInheritAuthoredLoad }?.toLiveNumberString().orEmpty()
             },
             allowDecimal = true,
             stepDelta = cardKeyboardStepKg,
             kind = com.example.kpkn.domain.workout.LiveInputFieldKind.WEIGHT,
             previousValue = ghostSet?.weight?.takeIf { it > 0 }?.toLiveNumberString()
-                ?: thisSessionPreviousWorkingWeight?.takeIf { it > 0.0 }?.toLiveNumberString(),
+                ?: thisSessionPreviousWorkingWeight?.takeIf { it > 0.0 && canInheritAuthoredLoad }?.toLiveNumberString(),
         ),
         WorkoutKeyboardField(
             label = cardQtyUnitLabel,
@@ -4176,7 +4180,15 @@ internal fun SetInputCardV2(
                             listOf(DropSetEntry(0.0, 0))
                         }
                         restPauseEnabled = pauses.isNotEmpty() || restPauseEnabled
-                        restPauseSets = pauses.ifEmpty { listOf(RestPauseData(restTime = activeRestPauseSeconds, reps = 0, style = if (currentSet.isMyoReps()) "myo" else null)) }
+                        restPauseSets = pauses.ifEmpty {
+                            listOf(
+                                RestPauseData(
+                                    restTime = activeRestPauseSeconds,
+                                    reps = activeRestReps,
+                                    style = if (currentSet.isMyoReps()) "myo" else null,
+                                ),
+                            )
+                        }
                         cardFace = SetCardFace.Front
                     },
                 )
@@ -5359,7 +5371,12 @@ private fun Ref02QuantityInput(
             kind = qtyKind,
         )).let { base ->
             if (base.kind != qtyKind || base.allowColon != allowColon) {
-                base.copy(kind = qtyKind, allowColon = allowColon, initialValue = initialDockQty)
+                base.copy(
+                    kind = qtyKind,
+                    allowColon = allowColon,
+                    initialValue = initialDockQty,
+                    maxValue = com.example.kpkn.domain.workout.LiveInputDockEngine.defaultMaxValue(qtyKind),
+                )
             } else {
                 base.copy(initialValue = initialDockQty)
             }

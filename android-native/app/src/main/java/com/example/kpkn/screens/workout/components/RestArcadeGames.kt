@@ -353,8 +353,10 @@ internal class FlappyWorld(w: Float, h: Float, best: Int, random: Random, reduce
         speed = 150f + lvl * 60f
         next -= dt
         if (next <= 0f) {
-            val gapH = 168f - lvl * 42f
-            val mid = (lastGap + rnd(-110f, 110f) * (.5f + lvl * .5f)).coerceIn(gapH / 2f + 40f, h - gapH / 2f - 60f)
+            val gapH = minOf(168f - lvl * 42f, (h * 0.48f).coerceAtLeast(48f))
+            val minMid = (gapH / 2f + 24f).coerceAtMost(h / 2f)
+            val maxMid = (h - gapH / 2f - 24f).coerceAtLeast(minMid)
+            val mid = (lastGap + rnd(-110f, 110f) * (.5f + lvl * .5f)).coerceIn(minMid, maxMid)
             lastGap = mid
             cols += Column(w + 30f, mid, gapH, if (lvl > .5f && random.nextFloat() < .4f) rnd(18f, 34f) else 0f, rnd(0f, 6f))
             next = 1.55f - lvl * .25f
@@ -388,7 +390,7 @@ internal class FlappyWorld(w: Float, h: Float, best: Int, random: Random, reduce
                 burst(x, y, 12, GamePeach, 160f)
                 if (lives <= 0) return true
             }
-            y = y.coerceIn(20f, h - 30f); vy = -260f
+            y = y.coerceIn(20f, (h - 30f).coerceAtLeast(20f)); vy = -260f
         }
         stepEffects(dt)
         return false
@@ -457,8 +459,12 @@ internal class ShooterWorld(w: Float, h: Float, best: Int, random: Random, reduc
     override fun press(x: Float, y: Float) { drag = floatArrayOf(x, y, tx, ty) }
     override fun move(x: Float, y: Float) {
         val d = drag ?: return
-        tx = (d[2] + (x - d[0]) * 1.15f).coerceIn(16f, w - 16f)
-        ty = (d[3] + (y - d[1]) * 1.15f).coerceIn(h * .45f, h - 30f)
+        val minX = minOf(16f, w / 2f)
+        val maxX = (w - 16f).coerceAtLeast(minX)
+        val minY = (h * .45f).coerceAtMost(h / 2f)
+        val maxY = (h - 30f).coerceAtLeast(minY)
+        tx = (d[2] + (x - d[0]) * 1.15f).coerceIn(minX, maxX)
+        ty = (d[3] + (y - d[1]) * 1.15f).coerceIn(minY, maxY)
     }
     override fun release() { drag = null }
     override fun extra() = when {

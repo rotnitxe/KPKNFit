@@ -164,7 +164,7 @@ internal data class WorkoutKeyboardField(
     val kind: LiveInputFieldKind = LiveInputFieldKind.QUANTITY,
     val previousValue: String? = null,
     val minValue: Double = 0.0,
-    val maxValue: Double = 500.0,
+    val maxValue: Double = LiveInputDockEngine.defaultMaxValue(kind),
 )
 
 /**

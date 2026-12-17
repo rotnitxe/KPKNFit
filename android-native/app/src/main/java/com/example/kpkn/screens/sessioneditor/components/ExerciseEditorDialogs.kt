@@ -423,19 +423,30 @@ EditorSheetDialog(
                             onClick = {
                                 val name = newTagName.trim()
                                 if (name.isNotEmpty()) {
-                                    val now = java.time.Instant.now().toString()
-                                    val tag = com.example.kpkn.domain.workout.WorkoutTagResolver.withNormalized(
-                                        WorkoutTag(
-                                            id = java.util.UUID.randomUUID().toString(),
-                                            name = name,
-                                            exerciseKey = exercise.resolvedCanonicalExerciseId(),
-                                            createdAtIso = now,
-                                            lastUsedAtIso = now,
-                                        ),
-                                    )
-                                    onSaveTag(tag)
-                                    onUpdateExercise { it.copy(workoutTagId = tag.id) }
-                                    newTagName = ""
+                                    val existing = availableTags.firstOrNull {
+                                        com.example.kpkn.domain.workout.WorkoutTagResolver.identityMatches(it.name, null, name, null)
+                                    }
+                                    if (existing != null) {
+                                        onUpdateExercise { it.copy(workoutTagId = existing.id) }
+                                        newTagName = ""
+                                    } else {
+                                        val now = java.time.Instant.now().toString()
+                                        val isDefault = com.example.kpkn.domain.workout.WorkoutTagResolver.isDefaultName(name)
+                                        val tag = com.example.kpkn.domain.workout.WorkoutTagResolver.withNormalized(
+                                            WorkoutTag(
+                                                id = java.util.UUID.randomUUID().toString(),
+                                                name = name,
+                                                exerciseKey = exercise.resolvedCanonicalExerciseId(),
+                                                createdAtIso = now,
+                                                lastUsedAtIso = now,
+                                                isDefault = isDefault,
+                                                ownsUntaggedHistory = isDefault,
+                                            ),
+                                        )
+                                        onSaveTag(tag)
+                                        onUpdateExercise { it.copy(workoutTagId = tag.id) }
+                                        newTagName = ""
+                                    }
                                 }
                             },
                         )

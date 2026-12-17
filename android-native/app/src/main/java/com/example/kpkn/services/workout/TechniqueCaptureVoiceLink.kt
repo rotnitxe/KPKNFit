@@ -130,13 +130,23 @@ object TechniqueCaptureVoiceLink {
         if (!_recorderOpen.value) return false
         val spoken = lastGuideText ?: return false
         if (nowMs - lastGuideAtMs > windowMs) return false
-        val heard = normalize(transcript)
-        val guide = normalize(spoken)
-        if (heard.isBlank() || guide.isBlank()) return false
-        return heard == guide || guide.contains(heard) || heard.contains(guide)
+        val heardTokens = normalize(transcript).split(' ').filter { it.isNotBlank() }
+        val guideTokens = normalize(spoken).split(' ').filter { it.isNotBlank() }
+        if (heardTokens.isEmpty() || guideTokens.isEmpty()) return false
+        return containsTokenSubsequence(guideTokens, heardTokens) ||
+            containsTokenSubsequence(heardTokens, guideTokens)
     }
 
-    private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
+    private fun containsTokenSubsequence(haystack: List<String>, needle: List<String>): Boolean {
+        if (needle.size > haystack.size) return false
+        return (0..(haystack.size - needle.size)).any { start ->
+            haystack.subList(start, start + needle.size) == needle
+        }
+    }
+
+    private fun monotonicMs(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }
+            .getOrElse { System.nanoTime() / 1_000_000L }
 
     private fun normalize(text: String): String = Normalizer.normalize(
         text.lowercase(Locale.ROOT),

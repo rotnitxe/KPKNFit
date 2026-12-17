@@ -45,6 +45,7 @@ class WorkoutVoiceForegroundService : Service() {
     private val collectorsStarted = AtomicBoolean(false)
     @Volatile private var wakeLock: PowerManager.WakeLock? = null
     private val stopping = AtomicBoolean(false)
+    @Volatile private var latestStartId = 0
     /** True while the UI client has an active voice session, even during a mic pause/reconnect. */
     @Volatile private var sessionRequested = false
 
@@ -204,13 +205,16 @@ class WorkoutVoiceForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_START -> {
-                startAsForeground()
+                stopping.set(false)
+                val workoutPath = intent.getStringExtra(EXTRA_WORKOUT_PATH)
+                startAsForeground(workoutPath)
                 acquireWakeLock()
             }
-            ACTION_STOP -> stopCaptureAndSelf(origin = "self_destroy")
-            else -> stopCaptureAndSelf(origin = "self_destroy")
+            ACTION_STOP -> stopCaptureAndSelf(origin = "self_destroy", startId = startId)
+            else -> stopCaptureAndSelf(origin = "self_destroy", startId = startId)
         }
         return START_NOT_STICKY
     }
@@ -304,6 +308,7 @@ class WorkoutVoiceForegroundService : Service() {
     private fun stopCaptureAndSelf(
         reason: String = "voice_process_stopped",
         origin: String = "self_destroy",
+        startId: Int = latestStartId,
     ) {
         if (!stopping.compareAndSet(false, true)) return
         sessionRequested = false
@@ -326,12 +331,15 @@ class WorkoutVoiceForegroundService : Service() {
             pendingPrompts.clear()
             releaseWakeLock()
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            if (!stopSelfResult(startId)) {
+                stopSelf()
+            }
         }
     }
 
-    private fun startAsForeground() {
+    private fun startAsForeground(workoutPath: String? = null) {
         ensureChannel()
+        val resolvedPath = workoutPath?.takeIf { it.isNotBlank() } ?: currentWorkoutNotificationPath()
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_kpkn)
             .setContentTitle(getString(R.string.notif_voice_ongoing_title))
@@ -340,7 +348,7 @@ class WorkoutVoiceForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setContentIntent(KpknDeepLinks.pendingActivityIntent(this, REQUEST_CODE_OPEN, currentWorkoutNotificationPath()))
+            .setContentIntent(KpknDeepLinks.pendingActivityIntent(this, REQUEST_CODE_OPEN, resolvedPath))
             .addAction(
                 0,
                 getString(R.string.notif_voice_ongoing_stop),
@@ -436,9 +444,14 @@ class WorkoutVoiceForegroundService : Service() {
         private const val MAX_WAKE_LOCK_MS = 4 * 60 * 60 * 1_000L
         const val ACTION_START = "com.example.kpkn.action.START_WORKOUT_VOICE_FGS"
         const val ACTION_STOP = "com.example.kpkn.action.STOP_WORKOUT_VOICE_FGS"
+        const val EXTRA_WORKOUT_PATH = "extra_workout_path"
 
-        fun start(context: Context) {
-            val intent = Intent(context, WorkoutVoiceForegroundService::class.java).apply { action = ACTION_START }
+        fun start(context: Context, workoutPath: String? = null) {
+            val resolvedPath = workoutPath?.takeIf { it.isNotBlank() } ?: currentWorkoutNotificationPath()
+            val intent = Intent(context, WorkoutVoiceForegroundService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_WORKOUT_PATH, resolvedPath)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
         }
 

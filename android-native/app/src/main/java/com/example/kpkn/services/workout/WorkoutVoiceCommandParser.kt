@@ -432,12 +432,16 @@ object WorkoutVoiceCommandParser {
         tagNames: Set<String> = emptySet(),
         isCardioTimerActive: Boolean = false,
         captureActive: Boolean = false,
+        isMobilityPhase: Boolean = true,
+        isWarmupPhase: Boolean = true,
     ): VoiceSessionCommand {
+        if (transcript.isBlank()) return VoiceSessionCommand.Unknown("")
         // Los mishearings también afectan a los keywords de comandos ("metro corporal",
         // "reir", "la varra"); corregir antes de clasificar evita Unknowns evitables.
         // Solo correcciones deterministas (sin Levenshtein) para no tocar vocabulario
         // propio de comandos ("falta", "lado").
         val correctedTranscript = WorkoutVoiceMishearingCorrections.correctDeterministic(normalizeText(transcript))
+        if (correctedTranscript.isBlank()) return VoiceSessionCommand.Unknown("")
         val lower = correctedTranscript
 
         // La captura manda sobre cualquier espera: repetir «detener vídeo» nunca debe
@@ -504,7 +508,9 @@ object WorkoutVoiceCommandParser {
         if (matchesAnyKeyword(lower, START_MOBILITY_TIMER_KEYWORDS)) {
             return VoiceSessionCommand.StartMobilityTimer
         }
-        parseAdjustMobilityTimer(lower)?.let { return it }
+        if (isMobilityPhase || lower.contains("movilidad")) {
+            parseAdjustMobilityTimer(lower)?.let { return it }
+        }
 
         if (matchesAnyKeyword(lower, ADD_COMPLEMENTARY_MOBILITY_KEYWORDS)) {
             return VoiceSessionCommand.AddComplementaryMobilityVoice
@@ -518,7 +524,9 @@ object WorkoutVoiceCommandParser {
             return VoiceSessionCommand.QueryWarmupSuggestedWeight
         }
         parseTargetWorkingWeight(lower)?.let { return it }
-        parseWarmupReport(lower)?.let { return it }
+        if (isWarmupPhase || lower.contains("aprox") || lower.contains("calentamiento")) {
+            parseWarmupReport(lower)?.let { return it }
+        }
 
         if (STOP_SPEAKING_KEYWORDS.any { matchesAnyKeyword(lower, setOf(normalizeText(it))) }) {
             return VoiceSessionCommand.StopSpeaking
@@ -1413,6 +1421,13 @@ object WorkoutVoiceCommandParser {
 
     fun parseAdjustMobilityTimer(normalized: String): VoiceSessionCommand.AdjustMobilityTimer? {
         val lower = normalized
+        if (looksLikeSetRegistration(lower) ||
+            lower.contains("rest pause") || lower.contains("restpause") ||
+            lower.contains("drop set") || lower.contains("dropset") ||
+            lower.contains("reps") || lower.contains("repeticiones")
+        ) {
+            return null
+        }
         val isMobilityTimerContext = lower.contains("movilidad") || lower.contains("timer") || lower.contains("tiempo") || lower.contains("segundo")
         if (!isMobilityTimerContext) return null
 

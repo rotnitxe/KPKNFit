@@ -143,8 +143,19 @@ internal fun switchWorkoutSetDraftTagContext(
 ): Map<String, WorkoutSetDraft> {
     if (fromTagId == toTagId) return setDrafts
     val prefix = "${exerciseId}_"
+    val toSuffix = "#tag#${toTagId ?: "__untagged__"}"
     val next = setDrafts.toMutableMap()
-    setDrafts.keys.filter { it.startsWith(prefix) && "#tag#" !in it }.forEach { key ->
+    val baseKeys = buildSet {
+        setDrafts.keys.forEach { key ->
+            if (!key.startsWith(prefix)) return@forEach
+            if ("#tag#" !in key) {
+                add(key)
+            } else if (key.endsWith(toSuffix)) {
+                add(key.removeSuffix(toSuffix))
+            }
+        }
+    }
+    baseKeys.forEach { key ->
         val activeDraft = setDrafts[key]
         if (activeDraft != null && (activeDraft.tagId == fromTagId || activeDraft.tagId == null)) {
             next[tagScopedWorkoutSetDraftKey(key, fromTagId)] = activeDraft.copy(tagId = fromTagId)
@@ -299,13 +310,20 @@ internal fun isStackedTechniqueStillOpen(
     exercise: Exercise,
     setIdx: Int,
     completedSets: Map<String, CompletedSet>,
+    side: String? = null,
 ): Boolean {
-    val planned = exercise.sets.getOrNull(setIdx) ?: return false
-    val keys = com.example.kpkn.domain.workout.completionKeysForSet(
-        exercise.id,
-        setIdx,
-        exercise.expectedSidesForSetIndex(setIdx),
-    )
+    if (setIdx !in exercise.sets.indices) return false
+    val planned = exercise.sets[setIdx]
+    val normalizedSide = side?.takeIf { it.isNotBlank() }
+    val keys = if (normalizedSide != null) {
+        listOf(WorkoutStepRules.workingStepKey(exercise.id, setIdx, normalizedSide))
+    } else {
+        com.example.kpkn.domain.workout.completionKeysForSet(
+            exercise.id,
+            setIdx,
+            exercise.expectedSidesForSetIndex(setIdx),
+        )
+    }
     val logged = keys.mapNotNull(completedSets::get)
     if (logged.isEmpty() || logged.any { it.skipped }) return false
     if (logged.any { it.techniqueStatus == com.example.kpkn.data.models.RecordedTechniqueStatus.OPEN }) return true

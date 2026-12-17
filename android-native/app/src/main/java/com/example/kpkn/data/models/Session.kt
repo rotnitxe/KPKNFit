@@ -399,7 +399,11 @@ data class Exercise(
 )
 
 @Serializable
-data class ApreBlockReference(val xrmReps: Int, val setIds: List<String>)
+data class ApreBlockReference(
+    val xrmReps: Int,
+    val setIds: List<String>,
+    val incrementKg: Double? = null,
+)
 
 @Serializable
 data class MobilitySeries(

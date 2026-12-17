@@ -133,7 +133,7 @@ object SmartExerciseCreator {
         // Material: lo escrito (elegido o dicho en el nombre) manda; si no, el de la referencia confirmada; si no, desconocido.
         val parsedRestrictions = result?.parsed?.restrictions.orEmpty()
         val implementId = request.implementoId.takeIf { it.isNotBlank() } ?: parsedRestrictions["implement"]
-        val equipment: String? = implementId?.let { IMPLEMENTO_LABELS[it] } ?: reference?.equipment
+        val equipment: String? = implementId?.let { implementoLabel(it) } ?: reference?.equipment
         val stationId = request.estacionId ?: parsedRestrictions["station"]
             ?: reference?.catalogVariantChips?.firstNotNullOfOrNull { estacionIdFromLabel(it) }
         val lateralityId = request.lateralidadId ?: parsedRestrictions["laterality"]

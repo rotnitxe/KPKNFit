@@ -1052,7 +1052,8 @@ internal fun CardioSwipeToStart(
     ) {
         val maxPx = with(density) { (maxWidth - 60.dp).toPx() }.coerceAtLeast(1f)
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val fillWidthDp = with(density) { (offsetPx.value.toDp() + 62.dp).coerceIn(62.dp, maxWidth) }
+        val minFill = minOf(62.dp, maxWidth)
+        val fillWidthDp = with(density) { (offsetPx.value.toDp() + 62.dp).coerceIn(minFill, maxWidth) }
         val labelAlpha = (1f - (offsetPx.value / maxPx) * 1.3f).coerceIn(0f, 1f)
 
         Box(Modifier.fillMaxHeight().width(fillWidthDp).clip(RoundedCornerShape(31.dp)).background(Color(if (completed) 0xFF3A3936 else 0x18FFFFFF)))

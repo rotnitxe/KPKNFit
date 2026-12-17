@@ -10,7 +10,7 @@ import java.util.Locale
 object WorkoutVoiceInstantCommands {
 
     private val CONFIRM = listOf("si", "sí", "confirmar", "confirmado", "dale", "ok", "listo", "correcto")
-    private val CANCEL = listOf("no", "cancelar", "corregir", "borrar", "descartar")
+    private val CANCEL_PARTIAL = listOf("cancelar", "corregir", "borrar", "descartar")
     private val SKIP_REST = listOf(
         "saltar descanso", "saltar timer", "listo", "ya estoy", "continuar",
     )
@@ -25,27 +25,28 @@ object WorkoutVoiceInstantCommands {
         confirmWait: Boolean,
         restActive: Boolean,
     ): VoiceSessionCommand? {
-        val lower = normalize(partial)
-        if (lower.isBlank()) return null
+        val tokens = tokenize(partial)
+        if (tokens.isEmpty()) return null
 
-        if (STOP.any { lower == normalize(it) }) {
+        if (STOP.any { tokens == tokenize(it) }) {
             return VoiceSessionCommand.StopSpeaking
         }
 
         if (confirmWait) {
-            if (matchesExactOrPhrase(lower, CONFIRM)) return VoiceSessionCommand.Confirm
-            if (matchesExactOrPhrase(lower, CANCEL)) return VoiceSessionCommand.Cancel
+            if (matchesTokenPhrase(tokens, CONFIRM)) return VoiceSessionCommand.Confirm
+            // Do not instant-cancel on lone partial "no": wait for final so "no, era 70" reaches correction.
+            if (matchesTokenPhrase(tokens, CANCEL_PARTIAL)) return VoiceSessionCommand.Cancel
             return null
         }
 
         if (restActive) {
-            if (USE_ADAPTIVE.any { lower.contains(normalize(it)) }) {
+            if (matchesTokenPhrase(tokens, USE_ADAPTIVE)) {
                 return VoiceSessionCommand.UseAdaptiveRest
             }
-            if (SKIP_REST.any { lower.contains(normalize(it)) }) {
+            if (matchesTokenPhrase(tokens, SKIP_REST)) {
                 return VoiceSessionCommand.SkipRest
             }
-            if (UNDO.any { lower == normalize(it) || lower.contains(normalize(it)) }) {
+            if (matchesTokenPhrase(tokens, UNDO)) {
                 return VoiceSessionCommand.UndoLastSet
             }
         }
@@ -53,17 +54,21 @@ object WorkoutVoiceInstantCommands {
         return null
     }
 
-    private fun matchesExactOrPhrase(lower: String, keywords: List<String>): Boolean {
-        val tokens = lower.split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (tokens.size == 1) {
-            val t = tokens[0]
-            return keywords.any { normalize(it) == t }
-        }
+    private fun matchesTokenPhrase(tokens: List<String>, keywords: List<String>): Boolean {
+        if (tokens.isEmpty()) return false
         return keywords.any { kw ->
-            val n = normalize(kw)
-            lower == n || lower.contains(n)
+            val kwTokens = tokenize(kw)
+            if (kwTokens.isEmpty() || kwTokens.size > tokens.size) return@any false
+            (0..(tokens.size - kwTokens.size)).any { offset ->
+                tokens.subList(offset, offset + kwTokens.size) == kwTokens
+            }
         }
     }
+
+    private fun tokenize(text: String): List<String> =
+        normalize(text).replace(Regex("[^a-z0-9 ]"), " ")
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
 
     private fun normalize(text: String): String {
         val decomposed = Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)

@@ -123,10 +123,10 @@ class WorkoutVoiceMicRouter(
     fun release() {
         synchronized(routeLock) {
             acquired = false
-            clearCommunicationDeviceIfNeeded()
-            unregisterCallbackIfNeeded()
+            runCatching { clearCommunicationDeviceIfNeeded() }
+            runCatching { unregisterCallbackIfNeeded() }
             lastPreferredId = null
-            restoreAudioModeIfNeeded()
+            runCatching { restoreAudioModeIfNeeded() }
             _activeRouteLabel.value = null
         }
     }

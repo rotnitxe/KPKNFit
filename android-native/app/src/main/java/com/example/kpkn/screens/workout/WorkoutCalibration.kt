@@ -101,6 +101,7 @@ internal fun calibrationIncrement(
     customIncrementsKg: Map<String, Double> = emptyMap(),
     defaultStepKg: Double? = null,
 ): Double {
+    exercise.apreBlock?.incrementKg?.takeIf { it.isFinite() && it in 0.1..25.0 }?.let { return it }
     val key = exerciseLoadIncrementKey(exercise)
     customIncrementsKg[key]?.takeIf { it.isFinite() && it in 0.1..25.0 }?.let { return it }
     customIncrementsKg[exercise.id]?.takeIf { it.isFinite() && it in 0.1..25.0 }?.let { return it }
@@ -216,6 +217,7 @@ internal fun buildRecordedCalibration(
     state: WorkoutUiState, exercise: Exercise, index: Int, completed: CompletedSet,
     history: List<WorkoutLog>, accepted: List<AcceptedCalibrationReference>, now: Long,
     inventory: EquipmentInventory? = null,
+    settings: com.example.kpkn.data.models.Settings? = null,
 ): CalibrationDecisionRecord {
     val context = calibrationContextForSet(state, exercise, index, completed.side, completed)
     val source = RecordedCalibrationSet(completed.id, exercise.id, context,
@@ -232,13 +234,20 @@ internal fun buildRecordedCalibration(
         exercise.reference1RM?.takeIf { declarationMatches }?.let { DeclaredCalibrationOneRm(context, it) },
         exercise.prFor1RM?.takeIf { declarationMatches }?.let { DeclaredCalibrationPr(context, it.weight, it.reps) })
     val pending = pendingCalibrationSets(state, exercise, index, context)
+    val stepIncrementKg = calibrationIncrement(
+        exercise = exercise,
+        set = exercise.sets[index],
+        inventory = inventory ?: settings?.resolvedEquipmentInventory(),
+        customIncrementsKg = settings?.exerciseLoadIncrementsKg.orEmpty(),
+        defaultStepKg = settings?.let { com.example.kpkn.domain.calculations.LoadRounding.defaultStepKg(it) },
+    )
     val decision = CalibrationEngine.calibrate(source,
         pending, references, now,
         scope = exercise.sets[index].calibrationScope ?: CalibrationScope.SESSION,
-        equipment = CalibrationEquipment(calibrationIncrement(exercise, exercise.sets[index], inventory)))
+        equipment = CalibrationEquipment(stepIncrementKg))
     return CalibrationDecisionRecord(UUID.randomUUID().toString(), completed.id, calibrationExecutionId(state),
         state.programId.takeIf { it.isNotBlank() }, exercise.name, decision, createdAt = now,
-        loadIncrementKg = calibrationIncrement(exercise, exercise.sets[index], inventory),
+        loadIncrementKg = stepIncrementKg,
         pendingPrescriptions = pending.filter { it.context == context && !it.isCompleted && !it.isManuallyFixed }
             .associate { it.setId to CalibrationPendingPrescription(it.baseLoadKg, it.targetReps, it.targetRir) })
 }
@@ -260,8 +269,10 @@ internal fun needsCorrectedCalibrationRefresh(state: WorkoutUiState): Boolean =
 internal suspend fun refreshCorrectedCalibrations(
     previous: WorkoutUiState, next: WorkoutUiState, history: List<WorkoutLog>,
     inventory: EquipmentInventory? = null, now: Long = System.currentTimeMillis(),
+    settings: com.example.kpkn.data.models.Settings? = null,
     accepted: suspend (String) -> List<AcceptedCalibrationReference>,
 ): WorkoutUiState {
+    val effectiveInventory = inventory ?: settings?.resolvedEquipmentInventory()
     var result = next
     previous.calibrationDecisions.filter { it.status != CalibrationStatus.SUPERSEDED }
         .distinctBy { it.sourceSetId }.forEach { record ->
@@ -275,9 +286,9 @@ internal suspend fun refreshCorrectedCalibrations(
                 val exercise = calibrationExercises(next).firstOrNull { it.id == parsed?.exerciseId }
                 val replacement = if (exercise != null && parsed != null && updated != null && !updated.skipped &&
                     updated.performedPurpose()?.isAmrap == true) {
-                    buildRecordedApreCalibration(result, exercise, parsed.setIdx, updated, now, inventory)
+                    buildRecordedApreCalibration(result, exercise, parsed.setIdx, updated, now, effectiveInventory, settings)
                         ?: if (updated.performedPurpose() == SetPurpose.CALIBRATOR)
-                            buildRecordedCalibration(result, exercise, parsed.setIdx, updated, history, accepted(updated.id), now, inventory)
+                            buildRecordedCalibration(result, exercise, parsed.setIdx, updated, history, accepted(updated.id), now, effectiveInventory, settings)
                         else null
                 } else null
                 result = result.copy(calibrationDecisions = replaceRecordedCalibration(result.calibrationDecisions,
@@ -289,7 +300,7 @@ internal suspend fun refreshCorrectedCalibrations(
             val parsed = parseCompletedSetKey(key)
             val exercise = calibrationExercises(result).firstOrNull { it.id == parsed?.exerciseId }
             completed.copy(apreXrm = if (parsed != null && exercise != null && parsed.setIdx in exercise.sets.indices)
-                buildRecordedApreXrm(result, exercise, parsed.setIdx, completed, now, inventory) else null)
+                buildRecordedApreXrm(result, exercise, parsed.setIdx, completed, now, effectiveInventory, settings) else null)
         }
     }
     return result.copy(completedSets = corrected)

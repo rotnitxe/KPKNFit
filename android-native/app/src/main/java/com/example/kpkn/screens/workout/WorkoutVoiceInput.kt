@@ -327,8 +327,7 @@ internal fun extractFirstVoiceNumber(text: String): Double? {
     val tokens = normalized.split(' ').filter { it.isNotBlank() }
     val first = tokens.indexOfFirst { it.isVoiceNumberToken() }
     if (first < 0) return null
-    val last = tokens.indexOfLast { it.isVoiceNumberToken() }
-    return parseVoiceInteger(tokens.subList(first, last + 1))
+    return readVoiceNumberForward(tokens, first)?.first?.toSafeWholeNumber()?.toDouble()
 }
 
 internal fun extractFirstVoiceDecimalNumber(text: String): Double? {
@@ -336,8 +335,7 @@ internal fun extractFirstVoiceDecimalNumber(text: String): Double? {
     val tokens = normalized.split(' ').filter { it.isNotBlank() }
     val first = tokens.indexOfFirst { it.isVoiceNumberToken() }
     if (first < 0) return null
-    val last = tokens.indexOfLast { it.isVoiceNumberToken() }
-    return parseVoiceNumberTokens(tokens.subList(first, last + 1))
+    return readVoiceNumberForward(tokens, first)?.first
 }
 
 internal fun workoutVoiceSummary(
@@ -417,6 +415,8 @@ private fun normalizeWorkoutVoiceTranscriptString(transcript: String): String {
         .replace(Regex("""\bme quedaron (\w+) en (?:reserva|recamara)\b"""), "rir $1")
         .replace(Regex("""\bquedaban (\w+)(?: en (?:reserva|recamara))?\b"""), "rir $1")
         .replace(Regex("""\b(\w+) en (?:reserva|recamara)\b"""), "rir $1")
+        .replace(Regex("\\b(?:rest[\\s-]+pause|pausa[\\s-]+descanso)\\b"), "restpause")
+        .replace(Regex("\\bdrop[\\s-]+set\\b"), "dropset")
         .replace(Regex("[^a-z0-9.,% ]"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
